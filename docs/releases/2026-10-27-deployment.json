@@ -1,0 +1,57 @@
+{
+  "started_utc": "2026-10-27T11:45:32.158515+00:00",
+  "status": "verified_live",
+  "backup": "/Users/lennarddib/.local/share/repo-sync/.backups/release-20261027T114532Z-aa60ca93",
+  "log_offsets": {
+    "brain": 82085,
+    "agents": 113670
+  },
+  "installed_utc": "2026-10-27T11:45:32.224766+00:00",
+  "executable_sha256": "2496c387700f6227b0933142f6b1266c8598bf9a5bae91e0c3e324ae5dbbb3db",
+  "protected_configuration_hashes": {
+    "/Users/lennarddib/.config/repo-sync/repos.json": "3993765391de776bf96a8230a6fe6a28f84f7f843a86fd6728df3be8f146058d",
+    "/Users/lennarddib/Library/LaunchAgents/com.lennarddib.repo-sync.plist": "f5041621e0889f034a126f75819f282019d3a6659d5043da164e252eb9ec7ebf"
+  },
+  "verified_utc": "2026-10-27T11:47:26.762287+00:00",
+  "repositories": {
+    "brain": {
+      "head": "2f2a1239ad7fab5294dfe061c36f158f4c272c55",
+      "remote_heads": {
+        "origin": "2f2a1239ad7fab5294dfe061c36f158f4c272c55",
+        "mirror": "2f2a1239ad7fab5294dfe061c36f158f4c272c55"
+      },
+      "working_tree_clean": true,
+      "signing_enabled": "true",
+      "head_has_ssh_signature": true,
+      "latest_subject": "chore(sync): save vault changes"
+    },
+    "agents": {
+      "head": "303ca0fc7de4f9d6552b48d04b9bcda40f54910e",
+      "remote_heads": {
+        "origin": "303ca0fc7de4f9d6552b48d04b9bcda40f54910e",
+        "mirror": "303ca0fc7de4f9d6552b48d04b9bcda40f54910e"
+      },
+      "working_tree_clean": true,
+      "signing_enabled": "true",
+      "head_has_ssh_signature": true,
+      "latest_subject": "chore(sync): merge mirror",
+      "both_previous_histories_preserved": true
+    }
+  },
+  "scheduler": {
+    "last_exit_code": 0,
+    "interval_seconds": 900,
+    "definition_unchanged": true
+  },
+  "recorded_utc": "2026-10-27T11:49:31.902770+00:00",
+  "installed_file_hashes": {
+    "repo-sync.mjs": "2496c387700f6227b0933142f6b1266c8598bf9a5bae91e0c3e324ae5dbbb3db",
+    "repo-sync.test.mjs": "f17bce39e302781f22a5ecf070d5dbc59cb32c37287b5a73fdb2809f801f0ba4",
+    "README.md": "a262678ed699dd732efe9b42f6aa7745dfe14c29105c931ae5dcbc7166413a67",
+    "SPEC.md": "d7c98231b94fad917fbe60b9b513ccf97b14664c01db90104f59808bae2cddbe",
+    "AGENTS.md": "3d6fdfb555cad2e60f47930ae697ff0ddfe7d4e6c40930e0b00643e2330abfa3",
+    ".spec/lessons.md": "2480727f6703df26bf3fb5696a5a50a2a01c25632fe84625824bd8a41192ed67",
+    "docs/superpowers/plans/2026-10-26-fetch-merge-before-push.md": "a37df572160887eadd13fdc793e140b123e6e41d2204eb708c0fc0b7c4a63d09",
+    "docs/releases/2026-10-26-fetch-merge.md": "ea0374c5194cc1342d8d6b0c29fe93fa76a58abeb1a4716bacfce44718143446"
+  }
+}
