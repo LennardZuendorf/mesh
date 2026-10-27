@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "commandTimeoutSeconds": 120,
+  "repos": [
+    {
+      "id": "brain",
+      "path": "/Users/lennarddib/Documents/brain",
+      "branch": "main",
+      "commitMessage": "chore(sync): save vault changes",
+      "remotes": [
+        {"name": "origin", "url": "dib-travel@dib-travel.ghe.com:lennard-zundorf/brain.git"},
+        {"name": "mirror", "url": "https://github.com/lennardzundorfdib/brain.git"}
+      ]
+    }
+  ]
+}

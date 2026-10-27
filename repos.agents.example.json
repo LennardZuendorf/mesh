@@ -1,0 +1,19 @@
+{
+  "id": "agents",
+  "path": "/Users/lennarddib/Development/agents",
+  "branch": "main",
+  "commitMessage": "chore(shared): sync files",
+  "remotes": [
+    {"name": "origin", "url": "dib-travel@dib-travel.ghe.com:lennard-zundorf/agents.git"},
+    {"name": "mirror", "url": "https://github.com/lennardzundorfdib/agent-workspace.git"}
+  ],
+  "groups": [
+    {"path": "business-agent", "commitMessage": "chore(business-agent): sync files"},
+    {"path": "market-research-agent", "commitMessage": "chore(market-research-agent): sync files"},
+    {"path": "pa-agent", "commitMessage": "chore(pa-agent): sync files"},
+    {"path": "pm-agent", "commitMessage": "chore(pm-agent): sync files"},
+    {"path": "product-analytics-agent", "commitMessage": "chore(product-analytics-agent): sync files"},
+    {"path": "product-ops-agent", "commitMessage": "chore(product-ops-agent): sync files"},
+    {"path": "root-agent", "commitMessage": "chore(root-agent): sync files"}
+  ]
+}
