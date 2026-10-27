@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "commandTimeoutSeconds": 120,
+  "repos": [
+    {
+      "id": "brain",
+      "path": "/Users/you/Documents/brain",
+      "branch": "main",
+      "commitMessage": "chore(sync): save vault changes",
+      "remotes": [
+        {"name": "origin", "url": "git@git.example.com:you/brain.git"},
+        {"name": "mirror", "url": "https://github.com/you/brain.git"}
+      ]
+    }
+  ]
+}

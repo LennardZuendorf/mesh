@@ -1,0 +1,19 @@
+{
+  "id": "agents",
+  "path": "/Users/you/Development/agents",
+  "branch": "main",
+  "commitMessage": "chore(shared): sync files",
+  "remotes": [
+    {"name": "origin", "url": "git@git.example.com:you/agents.git"},
+    {"name": "mirror", "url": "https://github.com/you/agent-workspace.git"}
+  ],
+  "groups": [
+    {"path": "agent-one", "commitMessage": "chore(agent-one): sync files"},
+    {"path": "agent-two", "commitMessage": "chore(agent-two): sync files"},
+    {"path": "agent-five", "commitMessage": "chore(agent-five): sync files"},
+    {"path": "agent-six", "commitMessage": "chore(agent-six): sync files"},
+    {"path": "agent-three", "commitMessage": "chore(agent-three): sync files"},
+    {"path": "agent-four", "commitMessage": "chore(agent-four): sync files"},
+    {"path": "agent-root", "commitMessage": "chore(agent-root): sync files"}
+  ]
+}

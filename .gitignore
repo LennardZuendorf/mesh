@@ -1,0 +1,10 @@
+.DS_Store
+node_modules/
+coverage/
+.backups/
+.env
+.env.*
+repos.local.json
+.local/
+*.log
+*.lock
