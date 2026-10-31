@@ -47,3 +47,11 @@ The Agents merge preserves both the earlier local branch and mirror-only commit 
 Rollback files: `/Users/lennarddib/.local/share/repo-sync/.backups/release-20261027T114532Z-aa60ca93`.
 
 [Deployment evidence](2026-10-27-deployment.json) records installed hashes, protected configuration hashes, remote HEADs, and verification times.
+
+## Historical regression evidence
+
+These original lesson observations were relocated here during the documentation migration on 2026-10-29. They remain historical evidence rather than current test-count requirements.
+
+The approved reconciliation tests ran before production changes: 42 tests, 25 passed, 17 failed for absent fetch/merge/barrier behavior. Existing tests and the ignored-file preservation characterization passed.
+
+The new implementation passed 44 tests but the old installed version kept rejecting the Agents mirror until the approved release was actually installed. On deployment, a signed merge preserved the remote-only KPI commit and the local history, and both remote branch tips matched local HEAD.
