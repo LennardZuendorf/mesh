@@ -117,12 +117,29 @@ async function preflight(repo,git) {
   await git(['var','GIT_AUTHOR_IDENT']);await git(['var','GIT_COMMITTER_IDENT']);
   return (await git(['rev-parse','HEAD'])).trim();
 }
-async function changedPaths(git) {
+async function assertNoRecreatedDeletions(repo,git) {
+  const deleted=splitNul(await git(['diff','--cached','--diff-filter=D','--name-only','--no-renames','-z']));
+  for(const path of deleted) {
+    let present=false;
+    try {lstatSync(join(repo.path,path));present=true;}catch(e){if(e.code!=='ENOENT')throw e;}
+    if(present)throw new Error('Overlapping staged and unstaged paths; a staged deletion was recreated; commit or restage those paths explicitly first');
+  }
+}
+async function changedPaths(git,repo) {
+  await assertNoRecreatedDeletions(repo,git);
   const staged=splitNul(await git(['diff','--cached','--name-only','--no-renames','-z']));
   const working=[...splitNul(await git(['diff','--name-only','--no-renames','-z'])),...splitNul(await git(['ls-files','--others','--exclude-standard','-z']))];
   const stagedSet=new Set(staged);
   if(working.some(path=>stagedSet.has(path)))throw new Error('Overlapping staged and unstaged paths; commit or restage those paths explicitly first');
   return [...new Set([...staged,...working])].sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b)));
+}
+async function stagePaths(paths,git,env) {
+  const tracked=new Set(splitNul(await git(['ls-files','--cached','-z'],undefined,env)));
+  const untracked=new Set(splitNul(await git(['ls-files','--others','--exclude-standard','-z'],undefined,env)));
+  for(const [flag,candidates] of [['-u',tracked],['-A',untracked]]) {
+    const selected=paths.filter(path=>candidates.has(path));
+    if(selected.length)await git([...(env?['-c','core.splitIndex=false']:[]),'add',flag,'--pathspec-from-file=-','--pathspec-file-nul'],selected.join('\0')+'\0',env);
+  }
 }
 async function validateCandidate(paths,git,options) {
   if(paths.length===0)return;
@@ -135,7 +152,7 @@ async function validateCandidate(paths,git,options) {
   try {
     mkdirSync(objects,{mode:0o700});
     const env={GIT_INDEX_FILE:candidate,GIT_OBJECT_DIRECTORY:objects,GIT_ALTERNATE_OBJECT_DIRECTORIES:JSON.stringify(existingObjects)};
-    await git(['-c','core.splitIndex=false','add','-A','--pathspec-from-file=-','--pathspec-file-nul'],paths.join('\0')+'\0',env);
+    await stagePaths(paths,git,env);
     const entries=splitNul(await git(['ls-files','--stage','-z'],undefined,env));
     if(entries.some(entry=>entry.startsWith('160000 ')))throw new Error('Candidate snapshot contains a nested repository; real index and HEAD were not changed');
   }finally{for(const path of [candidate,candidate+'.lock'])try{unlinkSync(path);}catch(e){if(e.code!=='ENOENT')throw e;}rmSync(objects,{recursive:true,force:true});}
@@ -208,13 +225,13 @@ async function syncRepo(repo,config,options) {
     const git=async(args,input,env)=>{const result=await gitResult(args,input,env);if(result.code!==0)throw gitFailure([args[0]],result);return result.stdout;};
     const initial=await preflight(repo,git);
     if(options.dryRun){
-      const paths=await changedPaths(git);await validateCandidate(paths,git,options);
+      const paths=await changedPaths(git,repo);await validateCandidate(paths,git,options);
       log.write(`${repo.id}: dry-run: ${paths.length} changed paths; ${repo.groups?.length??0} explicit groups; HEAD ${initial}; would fetch and reconcile origin then mirror before pushing; remote state/auth/signing not tested`);return true;
     }
     const tips=await fetchRemoteTips(repo,git,log);
     for(const [name,sha] of tips){await assertSafeTree(git,`${name} fetched tree`,sha);await assertRelated(gitResult,initial,sha,name);}
     if(await preflight(repo,git)!==initial)throw new Error('Branch or HEAD moved during fetch; no local commits, merges, or pushes performed');
-    const paths=await changedPaths(git);
+    const paths=await changedPaths(git,repo);
     await validateCandidate(paths,git,options);
     const remaining=new Set(paths);
     const groups=[];
@@ -228,10 +245,12 @@ async function syncRepo(repo,config,options) {
       if(group.paths.length===0)continue;
       if((await git(['rev-parse','HEAD'])).trim()!==current||(await git(['symbolic-ref','--quiet','--short','HEAD'])).trim()!==repo.branch)throw new Error('Branch or HEAD moved concurrently; no further commits, merges, or pushes performed');
       const input=group.paths.join('\0')+'\0';
-      await git(['add','-A','--pathspec-from-file=-','--pathspec-file-nul'],input);
+      await assertNoRecreatedDeletions(repo,git);
+      await stagePaths(group.paths,git);
       if(splitNul(await git(['ls-files','--stage','-z'])).some(x=>x.startsWith('160000 ')))throw new Error('Gitlinks appeared after preflight; no further commits or pushes performed');
       const staged=new Set(splitNul(await git(['diff','--cached','--name-only','--no-renames','-z'])));
       if(group.paths.some(p=>staged.has(p))) {
+        await assertNoRecreatedDeletions(repo,git);
         await git(['commit','--only','--pathspec-from-file=-','--pathspec-file-nul','-m',group.message],input);
         current=(await git(['rev-parse','HEAD'])).trim();log.write(`${repo.id}: committed ${current} (${group.message})`);
       }
