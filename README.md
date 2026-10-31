@@ -1,4 +1,4 @@
-# Repo Sync
+# Meshed / Repo Sync
 
 Repo Sync fetches both configured remotes, saves local edits, merges both histories, and pushes one snapshot to `origin` and `mirror`.
 
@@ -21,11 +21,17 @@ The tests use disposable repositories and local bare remotes. They do not sync B
 
 **Running `node repo-sync.mjs` without explicit options uses the installed configuration and performs real fetches, commits, merges, and pushes against configured repositories. Use the test suite for development verification.**
 
-[Release review](docs/releases/2026-10-26-fetch-merge.md) records the version installed and verified live on 2026-10-27.
+[Recovery release](docs/releases/2026-10-30-sync-recovery.md) records the repaired version installed and verified live on 2026-10-31. [Earlier reconciliation evidence](docs/releases/2026-10-26-fetch-merge.md) remains historical.
 
 Make changes in this development project, then run the tests. Installing a development version into the running scheduler requires a separate reviewed release and explicit approval. Source publication and pushes require an explicit user request.
 
-[SPEC.md](SPEC.md) records the tool's behavior requirements. [The fetch-and-merge plan](docs/superpowers/plans/2026-10-26-fetch-merge-before-push.md) defines the current development change. [The project setup plan](docs/superpowers/plans/2026-10-22-repo-sync-development-project.md) records this development setup. [PLAN.md](PLAN.md), [REVIEW.md](REVIEW.md), [ACTIVATION.md](ACTIVATION.md), and [INTEGRATE-AGENTS.md](INTEGRATE-AGENTS.md) preserve historical implementation, activation, and integration records. `repos.brain.json` and `repos.agents.example.json` are copied installation references; the active configuration is outside this project.
+The [root product spec](docs/spec/product.md), [technical contract](docs/spec/tech.md), [operations contract](docs/spec/tech-operations.md) and [delivery state](docs/spec/plan.md) own current decisions. [SPEC.md](SPEC.md) is a compatibility entrypoint. [PLAN.md](PLAN.md), [REVIEW.md](REVIEW.md), [ACTIVATION.md](ACTIVATION.md), and [INTEGRATE-AGENTS.md](INTEGRATE-AGENTS.md) preserve historical implementation, activation and integration records. Configuration examples are installation references; the active configuration is outside this project.
+
+## Proposed Meshed application
+
+The approved [application direction](docs/spec/product.md#approved-application-direction), [planned architecture](docs/spec/tech.md#planned-application-architecture), and [feature sequence](docs/spec/plan.md#feature-sequence) describe Rust, daily history with checkpoint branches, file-management MCP, configurable destinations and a Tauri menu bar client. These features are unimplemented and require reviewed implementation plans. The executable and installed service use the Node behavior below.
+
+The spec workflow uses `vibe-spec root`, `vibe-spec lessons-for <tags>`, and `vibe-spec validate`. Durable specs live in `docs/spec/`; active feature designs and plans live in `docs/superpowers/specs/` and `docs/superpowers/plans/`. The root uses a flat layout. Completed feature documents retire after promotion; pending detailed proposals remain preserved locally for their later implementation branch. Resolve the root through the CLI rather than assuming a legacy folder.
 
 ## Installed tool reference
 
@@ -47,7 +53,7 @@ node --test "$HOME/.local/share/repo-sync/repo-sync.test.mjs"
 
 `--check` validates configuration only. `--dry-run` checks local repository state and reports the changed-path count and planned fetch/merge steps. It does not fetch, contact remotes, merge, change refs, or change the real index, object database, commits, or remote branches. Remote state, authentication, and signing are not tested. It writes diagnostic logs, temporary locks, and a disposable candidate index/object directory outside the repository.
 
-The following command operates on a real repository. After this development version is installed, it fetches, commits local edits, merges remote changes, and pushes. Run it only after approving the pending changes:
+The following command operates on a real repository. The installed CLI fetches, commits local edits, merges remote changes, and pushes. Run it only after approving the pending changes:
 
 ```bash
 node "$HOME/.local/share/repo-sync/repo-sync.mjs" --repo brain
@@ -57,14 +63,14 @@ Omit `--repo` to process every configured repository. One repository failure doe
 
 ## What each cycle does
 
-This fetch-and-merge version was installed and verified live on 2026-10-27. Brain and Agents each reached both configured remotes; see the release review for exact commit IDs and deployment evidence.
+The repaired Node version was installed and verified live on 2026-10-31. Brain and Agents each reached both configured remotes; see the dated recovery release for exact commit IDs and deployment evidence. This is a recorded observation, not a continuing health guarantee.
 
 1. Acquire the runner lock before loading configuration, then the repository lock before inspecting Git state.
 2. Check the canonical root, configured attached branch, operation state, index, exact remote URLs, and commit identity.
 3. Fetch the configured branch from `origin`, then `mirror`, with tags and submodule recursion disabled. Capture both fetched commit IDs. Attempt both fetches for diagnostics. If either fails, stop this repository before any local commit, merge, or push. Other repositories still run.
 4. Reject fetched trees containing gitlinks and histories without a common ancestor. Recheck the local branch and HEAD after network waits.
 5. Collect staged, unstaged, and eligible untracked paths. Refuse overlapping staged and unstaged versions. Existing ignore rules apply; already-tracked files remain eligible.
-6. Validate the complete local candidate using disposable index/object storage before real staging or commits. Stage explicit literal paths and commit each configured group separately, then remaining shared paths. Preserve hooks and signing.
+6. Validate the complete local candidate using disposable index/object storage before real staging or commits. Stage tracked updates with `git add -u`, including deletions beneath ignored directories, and stage eligible new paths separately. Preserve already-staged deletions and reject recreated deleted paths, including dangling symlinks, before validation, group staging and each group commit. Use explicit literal paths, commit each configured group separately, then remaining shared paths. Preserve hooks and signing.
 7. Require a clean index and working tree. Merge the captured `origin` tip, then the captured `mirror` tip. Already-incorporated tips need no change, descendants fast-forward, and nonconflicting divergence creates normal merge commits. Explicit fetch and merge provide pull behavior without fetching a different tip midway through reconciliation.
 8. Protect ignored files from overwrite. If a merge conflicts or fails, push neither remote and preserve Git state and files for manual recovery. Do not automatically abort, reset, stash, rebase, or choose a conflict winner.
 9. After each merge and before pushing, recheck the branch, expected HEAD, cleanliness, operation state, and complete tree. Stop if concurrent edits or unsafe Git state appear.
@@ -110,7 +116,9 @@ To remove the schedule after stopping it, remove only `~/Library/LaunchAgents/co
 - Private lock directory: `~/.local/state/repo-sync/`.
 - `runner.lock` serializes the configuration runner. `repo-<canonical-path-sha256>.lock` protects one repository.
 
-Locks contain a PID, token, and creation time. The tool never removes a pre-existing lock. After a crash, stop the LaunchAgent, inspect the lock, and confirm the recorded process is absent before manually removing that exact stale lock. PID reuse is possible. Do not remove a lock based only on its age. Never remove `.git/index.lock` through this tool.
+Locks contain a PID, token, and creation time. The tool never removes a pre-existing lock. A migration or coordination operation may deliberately retain exclusion after its process exits. Inspect ownership and recovery records, then use that operation's verified release protocol after explicit approval. PID absence and lock age do not authorize removal. Never remove `.git/index.lock` through this tool.
+
+For retained exclusions that pin installed executable or configuration hashes, recover against the original inputs before changing them. Hold the runner exclusion across the approved retained-lock release and installation so no sync starts between those operations. Preserve private runtime capabilities and generated/local-only files through repository ignore rules before allowing synchronization to resume.
 
 For a fetch failure, the cycle attempts both fetches, logs their outcomes, and stops that repository before local commits, merges, or pushes. Restore connectivity or credentials; a later cycle retries. For a signing or hook failure, restore the existing policy or agent; the tool never bypasses it. For overlapping staged and unstaged versions, review and explicitly commit or restage those paths before retrying.
 
@@ -125,7 +133,7 @@ Logs append locally. Archive older log files during host maintenance if they gro
 - `repo-sync.mjs`: the single executable used by every repository.
 - `repo-sync.test.mjs`: integration tests using temporary local repositories.
 - `repos.brain.json`: Brain configuration example and initial installed registration.
-- `repos.agents.example.json`: one repository entry to append after Agents is repaired.
-- `INTEGRATE-AGENTS.md`: handoff instructions for the other session.
+- `repos.agents.example.json`: reference repository entry; Agents is registered in the installed configuration.
+- `INTEGRATE-AGENTS.md`: historical Agents registration and handoff instructions.
 
 The current ChatGPT placeholder folders are not sync targets. The canonical paths are `~/Documents/brain` and `~/Development/agents`.

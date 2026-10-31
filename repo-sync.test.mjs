@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, renameSync, symlinkSync, realpathSync, readdirSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, renameSync, symlinkSync, realpathSync, readdirSync, lstatSync, readlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve, dirname} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -71,6 +71,64 @@ test('commits edits additions deletions and odd names; excludes ignored files', 
   const paths=f.git(f.repo,'ls-tree','-rz','--name-only','HEAD').split('\0');
   assert.ok(paths.includes('hö g\nfile.txt')); assert.ok(!paths.includes('.env')); assert.ok(!paths.includes('delete.txt'));
   assert.equal(f.git(f.repo,'log','-1','--format=%s'),'chore(sync): save changes');
+});
+for(const kind of ['file','symlink'])for(const staged of [false,true])test(`ignored parent deletion commits without including ignored siblings (${kind}, ${staged?'staged':'unstaged'})`, t => {
+  const f=fixture(t),directory=join(f.repo,'.claude/skills'),path='.claude/skills/deleted\nentry';
+  mkdirSync(directory,{recursive:true});
+  if(kind==='symlink')symlinkSync('/missing-target',join(f.repo,path));else writeFileSync(join(f.repo,path),'formerly tracked\n');
+  f.git(f.repo,'add','.');f.git(f.repo,'commit','-m','chore: track old skill');
+  if(staged)f.git(f.repo,'rm','--',path);else rmSync(join(f.repo,path));
+  mkdirSync(directory,{recursive:true});writeFileSync(join(directory,'private.txt'),'keep private\n');
+  writeFileSync(join(f.repo,'.gitignore'),'.env\nignored/\n.claude/skills/\n');writeFileSync(join(f.repo,'new\nfile.txt'),'eligible\n');
+  const before=head(f),index=readFileSync(join(f.repo,'.git/index')),tips=remoteHeads(f),objects=readdirSync(join(f.repo,'.git/objects'),{recursive:true}).sort();
+  const dry=f.invoke('--dry-run');assert.equal(dry.status,0,dry.stdout+dry.stderr);
+  assert.equal(head(f),before);assert.deepEqual(readFileSync(join(f.repo,'.git/index')),index);assert.deepEqual(remoteHeads(f),tips);
+  assert.deepEqual(readdirSync(join(f.repo,'.git/objects'),{recursive:true}).sort(),objects);
+  const result=f.invoke();assert.equal(result.status,0,result.stdout+result.stderr);allEqual(f);
+  const paths=f.git(f.repo,'ls-tree','-rz','--name-only','HEAD').split('\0');
+  assert.ok(!paths.includes(path));assert.ok(!paths.includes('.claude/skills/private.txt'));assert.ok(paths.includes('new\nfile.txt'));
+  assert.equal(f.git(f.repo,'show','HEAD:new\nfile.txt'),'eligible');assert.equal(readFileSync(join(directory,'private.txt'),'utf8'),'keep private\n');
+  assert.equal(f.git(f.repo,'status','--porcelain'),'');
+});
+for(const kind of ['file','symlink'])test(`recreated ignored staged deletion refuses overlapping versions (${kind})`, t => {
+  const f=fixture(t),directory=join(f.repo,'.claude/skills'),path='.claude/skills/recreated';
+  mkdirSync(directory,{recursive:true});writeFileSync(join(f.repo,path),'tracked before\n');f.git(f.repo,'add','.');f.git(f.repo,'commit','-m','chore: track old skill');
+  f.git(f.repo,'rm','--',path);mkdirSync(directory,{recursive:true});
+  writeFileSync(join(f.repo,'.gitignore'),'.env\nignored/\n.claude/skills/\n');
+  if(kind==='symlink')symlinkSync('/missing-secret',join(f.repo,path));else writeFileSync(join(f.repo,path),'recreated secret\n');
+  const before=head(f),index=readFileSync(join(f.repo,'.git/index')),tips=remoteHeads(f);
+  for(const args of [['--dry-run'],[]]){
+    const result=f.invoke(...args);assert.equal(result.status,1,result.stdout+result.stderr);assert.match(result.stdout,/overlap|staged.*unstaged/i);
+    assert.equal(head(f),before);assert.deepEqual(readFileSync(join(f.repo,'.git/index')),index);assert.deepEqual(remoteHeads(f),tips);
+    if(kind==='symlink'){assert.ok(lstatSync(join(f.repo,path)).isSymbolicLink());assert.equal(readlinkSync(join(f.repo,path)),'/missing-secret');}
+    else assert.equal(readFileSync(join(f.repo,path),'utf8'),'recreated secret\n');
+  }
+});
+test('tracked ignored edits and prestaged additions preserve grouped snapshots', t => {
+  const f=fixture(t),directory=join(f.repo,'.claude/skills');mkdirSync(directory,{recursive:true});mkdirSync(join(f.repo,'other'));
+  writeFileSync(join(directory,'tracked.txt'),'old\n');f.git(f.repo,'add','.');f.git(f.repo,'commit','-m','chore: track old skill');
+  writeFileSync(join(f.repo,'.gitignore'),'.env\nignored/\n.claude/skills/\n');writeFileSync(join(directory,'tracked.txt'),'tracked edit\n');
+  writeFileSync(join(directory,'approved\nnew.txt'),'prestaged\n');f.git(f.repo,'add','-f','--','.claude/skills/approved\nnew.txt');
+  writeFileSync(join(directory,'private.txt'),'keep private\n');writeFileSync(join(f.repo,'other/new.txt'),'other staged\n');f.git(f.repo,'add','other/new.txt');
+  const evidence=join(f.dir,'staged-evidence');writeFileSync(join(f.repo,'.git/hooks/pre-commit'),`#!/bin/sh\nGIT_INDEX_FILE=${shellQuote(join(f.repo,'.git/index'))} git show :other/new.txt >> ${shellQuote(evidence)}\n`,{mode:0o700});
+  f.config.repos[0].groups=[{path:'.claude',commitMessage:'chore(skills): sync files'},{path:'other',commitMessage:'chore(other): sync files'}];f.save();
+  const result=f.invoke();assert.equal(result.status,0,result.stdout+result.stderr);allEqual(f);
+  assert.equal(f.git(f.repo,'show','HEAD:.claude/skills/tracked.txt'),'tracked edit');assert.equal(f.git(f.repo,'show','HEAD:.claude/skills/approved\nnew.txt'),'prestaged');
+  assert.equal(readFileSync(join(directory,'private.txt'),'utf8'),'keep private\n');assert.ok(!f.git(f.repo,'ls-tree','-rz','--name-only','HEAD').split('\0').includes('.claude/skills/private.txt'));
+  assert.equal(readFileSync(evidence,'utf8'),'other staged\nother staged\nother staged\n');
+  assert.deepEqual(f.git(f.repo,'log','-3','--format=%s').split('\n'),['chore(sync): save changes','chore(other): sync files','chore(skills): sync files']);
+  assert.equal(f.git(f.repo,'status','--porcelain'),'');
+});
+for(const ignored of [true,false])test(`recreated deletion between groups blocks the later commit and both pushes (${ignored?'ignored':'not ignored'})`, t => {
+  const f=fixture(t),path='.claude/skills/recreated',directory=join(f.repo,'.claude/skills');mkdirSync(directory,{recursive:true});mkdirSync(join(f.repo,'a'));
+  writeFileSync(join(f.repo,path),'tracked before\n');f.git(f.repo,'add','.');f.git(f.repo,'commit','-m','chore: track old skill');f.git(f.repo,'rm','--',path);
+  writeFileSync(join(f.repo,'.gitignore'),'.env\nignored/\n'+(ignored?'.claude/skills/\n':''));writeFileSync(join(f.repo,'a/new.txt'),'first group\n');
+  writeFileSync(join(f.repo,'.git/hooks/post-commit'),'#!/bin/sh\nmkdir -p .claude/skills\nprintf "concurrent secret\\n" > .claude/skills/recreated\n',{mode:0o700});
+  f.config.repos[0].groups=[{path:'a',commitMessage:'chore(a): sync files'},{path:'.claude',commitMessage:'chore(skills): sync files'}];f.save();
+  const tips=remoteHeads(f),result=f.invoke();assert.equal(result.status,1,result.stdout+result.stderr);assert.match(result.stdout,/overlap|staged.*unstaged/i);
+  assert.deepEqual(remoteHeads(f),tips);assert.equal(f.git(f.repo,'log','-1','--format=%s'),'chore(a): sync files');
+  assert.equal(f.git(f.repo,'show',`HEAD:${path}`),'tracked before');assert.equal(readFileSync(join(f.repo,path),'utf8'),'concurrent secret\n');
+  assert.equal(f.git(f.repo,'diff','--cached','--name-only','--diff-filter=D'),path);
 });
 test('failed fetch leaves local state and both remotes untouched while attempting the other fetch', t => {
   const f=fixture(t),offline=f.remotes[0].url+'.offline';
@@ -222,6 +280,16 @@ test('mirror-only commit reaches local and origin', t => {
   const f=fixture(t),remote=advance(f,'mirror',{'remote.txt':'mirror\n'});
   const r=f.invoke();assert.equal(r.status,0,r.stdout+r.stderr);assert.equal(head(f),remote);allEqual(f);
   assert.equal(readFileSync(join(f.repo,'remote.txt'),'utf8'),'mirror\n');
+});
+for(const name of ['origin','mirror'])test(`merged PR on ${name} reaches both remotes and preserves local edits`, t => {
+  const f=fixture(t),clone=writer(f,name);f.git(clone,'switch','-c','feature');
+  writeFileSync(join(clone,'pr.txt'),'merged PR\n');f.git(clone,'add','.');f.git(clone,'commit','-m','feat: PR change');
+  f.git(clone,'switch','main');f.git(clone,'merge','--no-ff','-m','Merge pull request', 'feature');
+  const merged=f.git(clone,'rev-parse','HEAD');assert.equal(f.git(clone,'rev-list','--parents','-n','1',merged).split(' ').length,3);
+  f.git(clone,'push','origin','main');writeFileSync(join(f.repo,'local.txt'),'local pending\n');
+  const r=f.invoke();assert.equal(r.status,0,r.stdout+r.stderr);allEqual(f);f.git(f.repo,'merge-base','--is-ancestor',merged,'HEAD');
+  assert.equal(readFileSync(join(f.repo,'pr.txt'),'utf8'),'merged PR\n');assert.equal(readFileSync(join(f.repo,'local.txt'),'utf8'),'local pending\n');
+  const snapshot=head(f),retry=f.invoke();assert.equal(retry.status,0,retry.stdout+retry.stderr);assert.equal(head(f),snapshot);allEqual(f);
 });
 test('both remote histories merge in origin then mirror order regardless of config order', t => {
   const f=fixture(t),origin=advance(f,'origin',{'origin.txt':'origin\n'}),mirror=advance(f,'mirror',{'mirror.txt':'mirror\n'});

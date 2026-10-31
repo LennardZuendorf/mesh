@@ -1,0 +1,55 @@
+---
+type: entrypoint
+scope: product
+children: []
+updated: 2026-10-31
+---
+
+# Meshed — Product
+
+Meshed protects explicitly configured local folders and reconciles their Git history with configured destinations. The root spec separates the running service from the approved application direction. [Technical contracts](tech.md) describe implementation; [delivery state](plan.md) identifies what exists.
+
+## Running service
+
+The current product is the Node.js Repo Sync CLI with a per-user macOS schedule. It saves eligible local changes and reconciles one configured branch with exactly `origin` and `mirror`. Either destination may receive independent commits or merged PRs. A successful cycle incorporates both captured histories and publishes the same resulting commit to both destinations.
+
+- **Preserve work.** Keep tracked source, ignored files, staged versions, unrelated staged groups, signing, hooks and credential policy intact. Reject ambiguous overlapping versions.
+- **Fetch before saving.** Both fetches must succeed and pass validation before synchronization creates a local commit, merges or pushes. Other repositories may still run when one is blocked.
+- **Reconcile both destinations.** Support fast-forwards, nonconflicting divergence and two-parent PR merges at either remote. Conflicts preserve files and Git operation state and block publication for that repository.
+- **Protect private content.** Repository ignore policy controls eligible additions. Recovery must check relocated runtime, generated output and archive boundaries before synchronization resumes.
+- **Recover partial delivery.** Failed pushes retain accepted commits. Later cycles fetch current tips and reconcile through normal history.
+- **Report observed outcomes.** A skip, dry run, empty stderr, clean local tree or passing source test does not establish convergence. Operational recovery requires the installed version, a completed scheduler result and independently checked destination heads.
+
+The CLI provides configuration checks, repository selection, local dry runs and scheduler rendering. The schedule attempts synchronization every 15 minutes while logged in and awake. Sleeping intervals are skipped. An occupied coordination lock produces a reported skip; age or an absent process does not authorize removal.
+
+## Approved application direction
+
+The operator approved the following direction on 2026-10-28. Rust, the daemon, new history policy, MCP and desktop UI are unimplemented. Detailed implementation plans require review and explicit approval before code.
+
+1. **Recover recent work.** Capture eligible changes every 15 minutes and verify every enabled destination before reporting full checkpoint synchronization.
+2. **Keep daily history.** Create at most one automatic content commit per changed repository per calendar day. Preserve independent commits and reconciliation merges. Empty days need no content commit.
+3. **Retain checkpoints.** Keep at least the most recent 24 elapsed hours. Expiry requires verified daily coverage and replacement-epoch delivery at every required destination. Blocked publication extends retention.
+4. **Preserve work and Git policy.** Carry the running safety contract into every writer. Fetch and validate enabled reconciliation destinations before synchronization commits/integration. Publish with normal fast-forward pushes.
+5. **Control destinations locally.** Enroll canonical folders, select daily branches, configure destinations and pause/resume through Meshed. Preview and validate changes before activation. Removing a destination retains its data.
+6. **Show verified state.** Distinguish pending, running, paused, blocked, offline, partial and confirmed synchronization. Show checkpoint and daily-publication status separately.
+7. **Manage granted files through MCP.** Permit bounded reads, revision-checked writes, moves and recoverable deletion within enrolled roots. Coordinate writes with synchronization. Reject escapes and Git metadata writes.
+8. **Recover interruptions.** Use Git history, operation markers and owned refs. Retain already-created publications after partial delivery and expose incomplete destinations.
+9. **Migrate through review.** Keep the installation until an approved cutover previews configuration, branch changes, permissions and rollback. Exactly one backend owns scheduling afterward.
+
+## Planned boundaries
+
+- One Meshed writer device owns a repository/destination set. Independent human/agent changes on daily branches remain supported. Multiple Meshed writers need a later coordination contract.
+- Source folders use checkpoint branches; a separate managed worktree publishes daily history. Existing published history remains valid.
+- Proposed day boundaries use `Europe/Stockholm`; retention uses elapsed UTC time across daylight-saving changes. Publication catches up after sleep/downtime.
+- MCP uses local stdio with grants per root/operation. Recovery storage stays outside synced roots. Moves stay within one granted root and filesystem and require an absent destination.
+- The Tauri menu bar application controls the same service. It does not create another scheduler or Git writer. A separate web client needs its own design.
+
+| Surface | Owns | Boundary |
+|---|---|---|
+| Sync engine | Configured roots, saves, reconciliation and delivery | No arbitrary discovery or automatic conflict selection |
+| Local control | Validated configuration, pause/resume and observed status | Existing credentials and SSH-agent approval remain authoritative |
+| File MCP | Explicitly granted local operations | No arbitrary shell or Git metadata access |
+| Desktop | Status, controls and recovery guidance | One shared service owns mutations |
+| Migration/recovery | Preview, owned exclusion and rollback evidence | No automatic lock reclamation or history cleanup |
+
+Product approval does not establish implementation, installation or remote-retention approval. Dated release records grant no authority for later operations. See [delivery gates](plan.md#verification-and-release-gates) and [operations](tech-operations.md).

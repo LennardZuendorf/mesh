@@ -56,7 +56,7 @@ Status: ACTIVE. The operator explicitly approved the first signed sync and verif
 - All seven supplied Agents commit groups preserved.
 - Existing scheduler file unchanged. No reload or second schedule created.
 - Central integration suite: 26 passed, 0 failed. Agents dry run: 603 paths, 7 explicit groups.
-- Existing unrelated spec errors remain: `.spec/features/agents-framework/product.md` and `tech.md` are missing. These predate the repair.
+- Existing unrelated spec errors remained in the Agents project's then-configured spec root: `features/agents-framework/product.md` and `tech.md` were missing. These predated the repair; this historical entry does not refer to Meshed's current spec root.
 
 ### Agents group commits
 

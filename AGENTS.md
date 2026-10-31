@@ -2,16 +2,27 @@
 
 - Operate only on explicitly configured canonical repository roots and expected remotes.
 - Acquire exclusion before reading state used for writes. Remove only owned locks.
+- Recover retained exclusions against their original input pins before replacing installed source; hold runner exclusion throughout.
+- Classify pending paths and protect private runtime/generated artifacts before releasing a retained exclusion; preserve existing ignore exceptions and local files.
+- For inspected migration recovery, verify canonical producer paths and archive boundaries against both base-relative change sets; validate the complete combined tree privately.
 - Preserve signing, hooks, source contents, ignored files, and unrelated staged groups.
 - Use literal NUL-delimited paths. Use canonical paths in lock tests.
+- Pass NUL-delimited paths directly to `check-ignore`; that command rejects global literal-pathspecs mode.
 - Reject overlapping staged/unstaged versions. Validate the entire candidate in private index/object storage before committing groups.
+- Stage tracked updates separately from eligible additions. Refuse recreated staged deletions, including dangling symlinks, before group staging and commits.
 - Remove inherited Git routing variables before running Git.
 - Fetch both configured branch tips successfully before local commits, merges, or pushes. Validate fetched trees and history first.
 - Reconcile only captured configured origin/mirror tips, in that order, using fast-forwards or normal nonconflicting merges on a clean tree. Protect ignored files.
 - Never force-push, rebase, reset, autostash, auto-abort, select a conflict winner, clear Git locks, or repair nested repositories. Preserve failed merge state and block pushes.
+- User-approved exception (2026-10-28): use `--force-with-lease=<owned-ref>:<expected-oid>` only with an empty source deletion refspec for exact Meshed-owned checkpoint refs. Require the youngest checkpoint to be at least 24 elapsed hours old, verified daily coverage and new-epoch delivery at every required destination, matching ownership/tips, and no pending or unexpected manual work. Never use this exception for branch updates, daily-history rewrites, broad pruning, or foreign refs. Disposable tests require implementation approval; live use requires the separate ship approval.
 - Disable rerere replay per merge; `--no-rerere-autoupdate` alone is insufficient. Reject custom per-branch mergeOptions before changing repository state.
 - Test with disposable repositories. Keep real commit/push and scheduler activation behind the user's ship gate.
-- Record failed commands, reverted changes, and defects in `.spec/lessons.md`.
+- Record failed commands, reverted changes, and defects in `docs/spec/lessons.md`.
+- Compound current contracts in the root; preserve unfinished proposals and unit IDs, and validate the exact publication tree before PR creation.
+- Resolve the spec root with `vibe-spec root`; use `docs/spec/` for durable docs and `docs/superpowers/{specs,plans}/` for active feature designs/plans. Run `vibe-spec validate`; preserve unit IDs and approvals when migrating documentation.
+- Check optional workflow and skill paths before reading them; locate missing named skills before retrying.
+- Require a clean resolved checkpoint containing verified daily publication before checkpoint-epoch rollover.
+- Keep covered checkpoint boundaries separate from daily publication parents; test multi-day catch-up with independent remote work.
 - Pin the verified SSH agent socket for Git transport and scheduled signing. Test actual Git children, not just ssh-add.
 
 ## Development project rules
@@ -21,7 +32,7 @@
 - Do not run the executable against its default live configuration during development checks. Use disposable test repositories.
 - Install a development version or change the running scheduler only after a reviewed release and explicit approval.
 - Create commits only on an explicit user request. The development remote is `https://github.com/LennardZuendorf/meshed.git`, branch `main`.
-- Read `.spec/lessons.md`. Inspect the actual configuration keys, count sync attempts by terminal events, and inspect stdout failures as well as stderr. Resume from Git history and operation markers, not a separate state file.
+- Read `docs/spec/lessons.md`. Inspect the actual configuration keys, count sync attempts by terminal events, and inspect stdout failures as well as stderr. Resume from Git history and operation markers, not a separate state file.
 - Before claiming an operational fix, verify the installed hash, a completed scheduler exit, and live remote branch heads; passing source tests alone are insufficient.
-- Git metadata may require separate sandbox elevation even when project files are writable; inspect state before retrying an authorized operation.
+- Git metadata and signing-agent access may require separate sandbox elevation even when project files are writable; inspect HEAD/index before retrying an authorized signed operation.
 - Filter the final empty record when parsing NUL-terminated Git output.

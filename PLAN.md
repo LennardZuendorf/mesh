@@ -1,6 +1,6 @@
 # Central Repo Sync Implementation Plan
 
-This is the historical implementation plan from 2026-10-22. The [development project setup plan](docs/superpowers/plans/2026-10-22-repo-sync-development-project.md) covers the source project created on 2026-10-26.
+This is the historical implementation plan from 2026-10-22. The [root delivery state](docs/spec/plan.md) now owns the delivered source-project and reconciliation surfaces; the [development guide](README.md#development) records their current location.
 
 > Use superpowers:executing-plans inline, test-driven-development, and one independent final review.
 
@@ -15,7 +15,7 @@ This is the historical implementation plan from 2026-10-22. The [development pro
 - `repos.brain.json`: actual Brain configuration, not an activation.
 - `repos.agents.example.json`: Agents configuration with per-agent groups, disabled until explicitly integrated.
 - `README.md`: usage, Brain enablement, Agents registration, scheduler setup, logs and failure recovery.
-- `.spec/lessons.md`: verified findings from this implementation.
+- `docs/spec/lessons.md`: verified findings from this implementation.
 - `AGENTS.md`: small active-rules digest for this central tool.
 
 ## repo-sync/1 — Runner (R1–R4)
