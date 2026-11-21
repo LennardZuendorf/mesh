@@ -1,70 +1,60 @@
 # Lessons
 
 ### Canonical paths in lock fixtures
-
 **Pattern:** A lock-exclusion test used macOS's `/var` alias while the runner hashed its canonical `/private/var` path. It placed a lock at the wrong name.
 **Rule:** Canonicalize fixture repository paths before constructing a pre-existing lock. Prove exclusion through unchanged HEAD and preserved lock bytes.
 **Tags:** repo-sync, locks, filesystem, testing
 **Date:** 2026-10-21
 
 ### Preserve staged versions
-
 **Pattern:** A file staged with version B and then reverted to HEAD's version A in the working tree lost B during automatic staging.
 **Rule:** Reject overlapping staged and unstaged paths before writing any real index. Never silently choose one version.
 **Tags:** repo-sync, filesystem
 **Date:** 2026-10-21
 
 ### Validate the whole candidate before grouped commits
-
 **Pattern:** An earlier group committed before a later untracked nested repository became a gitlink.
 **Rule:** Stage all proposed paths in an exclusive temporary index first. Reject gitlinks before any real index or HEAD changes. Use private temporary object storage too, so validation does not write the real object database.
 **Tags:** repo-sync, git, filesystem
 **Date:** 2026-10-21
 
 ### Sanitize inherited Git routing
-
 **Pattern:** GIT_DIR plus GIT_WORK_TREE made another clone's metadata appear to belong to the configured working tree.
 **Rule:** Remove repository-routing, index, object-directory and per-command config override variables before invoking Git. Add temporary overrides only inside the explicitly owned candidate-validation operation.
 **Tags:** repo-sync, git
 **Date:** 2026-10-21
 
 ### Repository identity and nested Git
-
 **Pattern:** An empty ChatGPT folder differed from the real vault. Directory-case and nested-repository assumptions produced incorrect initial diagnoses.
 **Rule:** Check canonical top-level, index entries, directory identity, and remote SHAs. A nested Git directory alone does not prove missing parent-tracked files.
 **Tags:** repo-sync, git
 **Date:** 2026-10-21
 
 ### Initial test and command failures
-
 **Pattern:** The new CLI was absent during the required initial test run. Host discovery also tried history before HEAD existed and encountered absent optional paths. Exa discovery omitted a required schema field twice. macOS denied a sandboxed crontab read; the approved read-only retry confirmed no crontab.
 **Rule:** Distinguish intentional TDD failures, missing optional resources, and access failures from repository defects. Check HEAD and path existence first. Supply both Exa `query` and `objective`. Never infer an empty schedule from a denied read.
 **Tags:** repo-sync, testing
 **Date:** 2026-10-21
 
 ### Automatic permission review timeout
-
 **Pattern:** The first central-file installation request timed out during automatic permission review. It did not execute. One permitted retry succeeded.
 **Rule:** Treat a permission-review timeout as an incomplete action, not evidence that the action is unsafe or installed. Retry only as authorized, then verify real installed outputs.
 **Tags:** repo-sync, tooling
 **Date:** 2026-10-21
 
 ### Verify scheduler activation and remote authentication separately
-
 **Pattern:** On 2026-10-22, launchctl reported no shared sync service and the production log directory was absent. GitHub mirror remained at aed20b95bc1ce356f3215162fea78c6289cabaa5. Enterprise SSH verification failed with Permission denied (publickey).
 **Rule:** Installed code and passing dry runs do not prove an active scheduler, successful remote pushes, or unattended SSH access. Report those states separately.
 **Tags:** repo-sync, operations
 **Date:** 2026-10-22
 
 ### Pin the active SSH agent in Git transport and launchd
-
 **Pattern:** Bitwarden exposed the expected key and direct SSH authenticated, but Git SSH children received the empty system launchd agent socket and denied publickey authentication. Explicit IdentityAgent authenticated immediately. The old LaunchAgent renderer also omitted SSH_AUTH_SOCK.
 **Rule:** Configure a verified absolute sshAuthSock. Pin IdentityAgent for transport and SSH_AUTH_SOCK for signing and the job environment. Preserve signing and require normal Bitwarden approval. Test the actual Git child environment and signed commits, not only ssh-add.
 **Tags:** repo-sync, git
 **Date:** 2026-10-22
 
 ### Activation regression evidence
-
 **Pattern:** Direct SSH and a temporary signed commit succeeded while Git transport denied publickey because its child selected a different socket. An environment-printing SSH wrapper proved the distinction; attempting to substitute /usr/bin/env directly was not a valid SSH-argument probe. The new sshAuthSock regression initially failed on the missing schema field.
 **Rule:** Trace the actual child environment with a compatible wrapper, then test explicit IdentityAgent and LaunchAgent EnvironmentVariables. Verify both remote SHAs and launchd's actual exit code. Passing tests and a dry run alone do not prove a live sync.
 **Tags:** repo-sync, operations
@@ -74,126 +64,108 @@
 
 
 ### Thread discovery limits
-
 **Pattern:** `list_threads({limit:60})` failed because the tool accepts at most 50 entries. The retry with `limit:50` succeeded.
 **Rule:** Keep `list_threads` requests at 50 entries or fewer. Validate tool results before using their contents.
 **Tags:** repo-sync, tooling
 **Date:** 2026-10-22
 
 ### Inspect configuration keys before audit scripts
-
 **Pattern:** A read-only status script assumed a `repositories` key and failed with `KeyError: 'repositories'`. The installed configuration uses `repos`; the corrected script succeeded.
 **Rule:** Inspect the actual configuration schema before writing an audit parser. Do not infer field names from prose.
 **Tags:** repo-sync, configuration, workflow
 **Date:** 2026-10-26
 
 ### Use terminal events to count sync attempts
-
 **Pattern:** A 60-second grouping heuristic merged nearby activation runs. The logs also advanced during the audit. Successful cached remote refs did not reflect later remote-side changes, and an empty scheduler stderr file concealed push failures logged on stdout.
 **Rule:** Count each repository attempt at its mirror result or repository-level failure. Freeze the audit endpoint, separate scheduler duplicates and dry runs, and count individual commit events. Treat cached refs and empty stderr as insufficient evidence of current remote health.
 **Tags:** repo-sync
 **Date:** 2026-10-26
 
 ### Independent writes to a push mirror
-
 **Pattern:** The Agents GitHub mirror received commit `8669868` after the last common snapshot. The local scheduler then rejected pushes because that remote work was absent locally.
 **Rule:** The original push-only version required manual reconciliation; this is superseded by the approved captured-tip fetch-and-merge cycle. Preserve both histories, inspect actual ancestry, and never treat cached refs as current remote evidence. Convert timestamps with `Europe/Stockholm` to account for daylight saving changes.
 **Tags:** repo-sync
 **Date:** 2026-10-26
 
 ### Codex project registration capability
-
 **Pattern:** Codex project tools exposed listing and membership changes but no project creation. Computer Use denied access to `com.openai.codex` for safety reasons.
 **Rule:** Prepare and verify the source folder, then have the user add it through Codex. Do not bypass the app restriction or edit Codex's internal registration files.
 **Tags:** repo-sync, tooling
 **Date:** 2026-10-26
 
 ### Fetch-and-merge test-first evidence
-
 **Pattern:** The approved reconciliation regressions failed for missing fetch, merge and barrier behavior before implementation; existing preservation checks passed. Exact counts are retained in the [release evidence](../releases/2026-10-26-fetch-merge.md#historical-regression-evidence).
 **Rule:** Use disposable writers and bare remotes to prove both histories converge, and use branch/index/file assertions to prove failed reconciliation cannot push or discard work. Keep the already-held ignored-file guarantee as a regression when adding merges.
 **Tags:** repo-sync, git, testing
 **Date:** 2026-10-26
 
 ### Reconciliation safety boundaries
-
 **Pattern:** Remote-only commits caused repeated push rejection. The new cycle fetches both branch tips, validates the captured trees, then saves and merges before pushing. Fetch failure must not create a partial local save, and conflicts must not trigger an automatic abort that could discard concurrent edits.
 **Rule:** Require both fetches, merge immutable validated tips on a clean tree, protect ignored files with `--no-overwrite-ignore`, preserve conflict state, and use Git history/operation markers for resumption. Recheck branch/HEAD and tree after merges and before pushes.
 **Tags:** repo-sync, git
 **Date:** 2026-10-26
 
 ### Disable saved resolution replay, not only index autoupdate
-
 **Pattern:** Independent review and a failing regression showed that `--no-rerere-autoupdate` leaves the index unmerged but still replaces conflict file content with an old cached resolution. The focused regression initially failed with `remembered resolution` instead of the two conflict sides.
 **Rule:** Run syncer merges with command-scoped `rerere.enabled=false`, keep conflict files and merge state intact, and preserve the repository's saved rerere configuration. Verify the behavior with a genuinely trained disposable rerere cache.
 **Tags:** repo-sync, filesystem
 **Date:** 2026-10-26
 
 ### Reject hidden branch merge strategies
-
 **Pattern:** A failing regression using `branch.main.mergeOptions=-s ours` showed that Git could report a successful two-parent merge and push it while omitting the remote tree's changes.
 **Rule:** Refuse non-empty custom per-branch mergeOptions during preflight instead of silently choosing a configured winner. Preserve the setting for manual review; do not change user Git configuration.
 **Tags:** repo-sync, git
 **Date:** 2026-10-26
 
 ### Verify the installed release and real convergence
-
 **Pattern:** Passing development checks did not update the installed service. Installing the approved release restored convergence while preserving both histories. Exact counts and deployment observations are retained in the [release evidence](../releases/2026-10-26-fetch-merge.md#historical-regression-evidence).
 **Rule:** Distinguish tested source from installed code. Acquire runner exclusion, preserve a rollback copy, verify the installed hash, and prove a real completed scheduler cycle plus exact remote heads before claiming an operational fix.
 **Tags:** repo-sync, operations
 **Date:** 2026-10-27
 
 ### Git metadata has a separate sandbox boundary
-
 **Pattern:** Publication had write access to the project directory, but `git remote add origin` failed with `could not lock config file .git/config: Operation not permitted` before making a Git change.
 **Rule:** Check actual Git state after a sandbox denial and retry the user-authorized metadata operation with the required elevation. Parent directory write permission does not prove `.git` metadata is writable.
 **Tags:** repo-sync, locks, git
 **Date:** 2026-10-27
 
 ### Ignore the final empty NUL record
-
 **Pattern:** The initial publication check split NUL-terminated `git ls-files --stage -z` output and counted the final empty record as a file. The assertion stopped after remote setup and staging, before committing.
 **Rule:** Filter the empty terminator record when parsing NUL-delimited Git output. Resume from inspected state rather than repeating an already-completed remote addition.
 **Tags:** repo-sync, filesystem
 **Date:** 2026-10-27
 
 ### Check optional workflow and skill paths before reading
-
 **Pattern:** Rewrite discovery used `ls` with an absent optional `.agents/skills/vibe` directory, which returned exit 1. A research skill lookup also failed before the skill was located and read successfully.
 **Rule:** Test optional workflow paths for existence before reading them. Locate a missing named skill before retrying. An absent optional workflow is not a repository defect; a present unreadable or corrupt cursor must stop workflow execution.
 **Tags:** repo-sync, filesystem, workflow
 **Date:** 2026-10-28
 
 ### Make ownership and rollover preconditions explicit
-
 **Pattern:** Independent review of the Rust proposal found ambiguous device ownership, unspecified cross-volume/overwrite move behavior, and incomplete ordering between daily integration and checkpoint rollover.
 **Rule:** State the supported writer topology and filesystem move contract. Require a clean resolved source checkpoint containing verified daily publication before preparing an equivalent-tree epoch rollover. Preserve old refs and defer on any mismatch.
 **Tags:** design, checkpoint-retention, filesystem
 **Date:** 2026-10-28
 
 ### Check implementation-plan seams before execution
-
 **Pattern:** Plan review found a daily delta incorrectly based on the publication parent instead of the covered checkpoint boundary, test-name filters that selected none of their intended cases, incompatible shared status types, and unsafe copy/recheck/unlink assumptions for external file writers. Planning also repeated an absent optional workflow probe, and several patch applications failed on stale context without changing files.
 **Rule:** Keep checkpoint boundaries separate from publication parents and test multi-day catch-up with independent remote edits. Check shared types and actual selected test names. Preserve displaced or moved inodes through durable recovery records instead of claiming an unavailable filesystem compare-and-swap. Check optional paths first; inspect actual file state after a patch failure before retrying.
 **Tags:** planning, recovery, git-history, filesystem-races
 **Date:** 2026-10-28
 
 ### Validate rollover delivery and migration action boundaries
-
 **Pattern:** Final plan review found that rollover could retire old remote refs before delivering the new epoch, that a fresh preview timestamp could invalidate an unchanged migration digest, and that a worker cycle would deadlock if migration kept its locks while waiting. Several later documentation patches also failed on mismatched or out-of-order contexts; one batched call had completed its first edit before a later patch failed.
 **Rule:** Verify the new epoch at every destination before retirement. Bind approval to frozen preview data, compare explicit action before/after states, and release only owned locks before resuming the worker. After any failed multi-edit call, inspect which edits actually completed before retrying; generate narrow patches from current text.
 **Tags:** planning, rollover, migration, locks
 **Date:** 2026-10-28
 
 ### Separate retention policy approval from plan approval
-
 **Pattern:** Independent review found that an expected-tip lease for deleting expired remote refs still conflicts with the active blanket no-force rule. General plan approval cannot silently authorize that exception.
 **Rule:** Keep remote deletion disabled until the user separately and explicitly approves the deletion-only policy. Preserve remote checkpoints while that decision is pending; keep live activation behind the ship gate.
 **Tags:** approval, git-retention
 **Date:** 2026-10-28
 
 ### Record each approval gate's current state
-
 **Pattern:** After the user approved the deletion-only exception, generic policy-approval wording in feature contracts still read as a pending request beside the dated authorization record.
 **Rule:** State fulfilled authorization with its date and scope. Keep implementation approval, runtime opt-in, and live ship approval distinct from that fulfilled gate.
 **Tags:** approval, documentation
@@ -276,3 +248,33 @@
 **Rule:** Inspect HEAD and index after a signing failure, then retry the authorized signed commit with agent-socket sandbox access. Preserve the configured socket, hooks and signing policy; never create an unsigned fallback.
 **Tags:** repo-sync, git, signing, sandbox, publication
 **Date:** 2026-10-31
+
+### Rebaseline preserved port plans and their client seams
+**Pattern:** Plans preserved before the Node repair still pinned a historical suite/toolchain, omitted newer staging cases and bypassed the engine selector in a custom-environment test. Review also found request-ID deduplication conflicting with the protocol, no snapshot watermark and an unassigned daemon/history adapter. Initial discovery again passed an absent optional directory to `rg`, which exited 2; a review probe also used a missing skill path and exited 1. A link audit caught a new interface link pointing to an assumed heading rather than its actual producer heading. Later review found a retry API with no key handoff and a registry mode call ordered before daemon startup.
+**Rule:** Compare port plans with current source and actual test names, not dated counts. Route every service invocation through the selected engine and adapt executable identity explicitly. Use client/key/payload replay, a snapshot sequence for subscription recovery and a producing unit for every cross-feature adapter. Check producer headings and local link anchors after edits. Test optional search roots before passing them to discovery.
+**Tags:** repo-sync, planning, parity, protocol, validation, workflow
+**Date:** 2026-11-01
+
+### Keep shared visual identity canonical and follow artifact links
+**Pattern:** The cyberpunk direction needed a shared design contract while the desktop proposal still prescribed a neutral visual style. Discovery guessed a `tauri-application-plan.md` filename instead of following the existing plan link; `rg` exited 2 before the correct artifact was read. Review also found wording that could confuse a neutral base brand mark with required native tray status variants.
+**Rule:** Store cross-cutting visual tokens and rationale in the root design document, then reference it from feature specs and implementation plans. Resolve proposal paths from metadata or existing links before searching. Preserve stable unit IDs and distinguish a generated concept from production vector/icon assets and rendered acceptance evidence. Allow clear monochrome tray state variants without requiring brand color to interpret them.
+**Tags:** design, documentation, planning, workflow, validation
+**Date:** 2026-11-02
+
+### Verify the same roots, processes and binaries
+**Pattern:** The port reproduced a lexical versus physical root mismatch, lost stdin after output EOF, and overflowed a test stack with inline buffers. APFS path aliases, Git fixture maintenance and ambient signing obscured isolated failures. Tool and review probes assumed missing shims, report paths or copied relative links. A test-only rebuild changed the executable hash, and the unit audit initially counted only plans with YAML unit lists.
+**Rule:** Verify both root resolutions before Git. Keep stdin independent, bound output and observe cleanup with live descendant tests. Isolate fixture Git policy, distinguish filesystem limits from failures, and capture exact artifacts and commands after they exist. Compare both suites by case name against a fixed binary and count stable units from their headings.
+**Tags:** repo-sync, git, rust, filesystem, processes, testing, workflow
+**Date:** 2026-11-20
+
+### Keep unfinished proposals outside the publication snapshot
+**Pattern:** Pre-merge drift rejected twelve retained feature artifacts, including six unfinished proposal pairs, although root validation passed. Snapshot validation then caught four root links into excluded proposals. A sandboxed remote probe failed DNS; the approved network retry fetched the same base successfully. A no-index whitespace audit initially misread the normal differences exit code 1 as a defect. The compatibility entrypoint also still described the implemented Rust engine as planned.
+**Rule:** Preserve unfinished proposals with hashes and stable IDs before preparing an exact publication manifest. Remove stale root links from that snapshot, describe source and deployment separately, and run drift plus link checks on the same tree that will be published. Interpret no-index diff status with its diagnostics.
+**Tags:** repo-sync, spec, publication, parity
+**Date:** 2026-11-21
+
+### Check launchd admission separately from job execution
+**Pattern:** The isolated scheduler rehearsal's first sandboxed bootstrap returned `Bootstrap failed: 5: Input/output error`. Plist lint and absence of the temporary job confirmed no successful activation; a narrow unsandboxed retry then completed the disposable cycle/failure/rollback checks.
+**Rule:** Verify plist validity and the exact temporary label before retrying scheduler admission. Record the tested binary hash, observed exits and cleanup; keep disposable rehearsal evidence separate from installed-runtime or live-remote claims.
+**Tags:** repo-sync, operations, scheduler, testing
+**Date:** 2026-11-21
