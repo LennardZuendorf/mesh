@@ -18,7 +18,7 @@
 - Disable rerere replay per merge; `--no-rerere-autoupdate` alone is insufficient. Reject custom per-branch mergeOptions before changing repository state.
 - Test with disposable repositories. Keep real commit/push and scheduler activation behind the user's ship gate.
 - Record failed commands, reverted changes, and defects in `docs/spec/lessons.md`.
-- Compound current contracts in the root; preserve unfinished proposals, hashes and unit IDs outside the publication snapshot; validate that exact tree and its links before PR creation.
+- Compound current contracts in the root; preserve unfinished proposals, hashes and unit IDs outside the publication snapshot; validate that exact tree and its links before PR creation. Run history-aware validation in the actual signed checkout too.
 - Resolve the spec root with `vibe-spec root`; use `docs/spec/` for durable docs and `docs/superpowers/{specs,plans}/` for active feature designs/plans. Run `vibe-spec validate`; preserve unit IDs and approvals when migrating documentation.
 - Check optional workflow and skill paths before reading them; locate missing named skills before retrying.
 - Require a clean resolved checkpoint containing verified daily publication before checkpoint-epoch rollover.

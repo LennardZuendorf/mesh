@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: operations
 covers: exclusion, recovery, privacy, release, observed status
-updated: 2026-11-20
+updated: 2026-11-21
 ---
 
 # Meshed — Operations and recovery

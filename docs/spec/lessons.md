@@ -278,3 +278,15 @@
 **Rule:** Verify plist validity and the exact temporary label before retrying scheduler admission. Record the tested binary hash, observed exits and cleanup; keep disposable rehearsal evidence separate from installed-runtime or live-remote claims.
 **Tags:** repo-sync, operations, scheduler, testing
 **Date:** 2026-11-21
+
+### Separate unavailable branch rules from empty checks
+**Pattern:** After the signed parity PR was published, GitHub's branch-rules endpoint returned HTTP 403 with `Upgrade to GitHub Pro or make this repository public to enable this feature.` Exact-head status, workflow and signature queries still succeeded.
+**Rule:** Report hosted checks and rule visibility separately. An empty status list does not prove checks are required or passed. Preserve the reviewed publication tree and record postpublication inspection limits without inferring approval or bypassing account restrictions.
+**Tags:** repo-sync, publication, github, validation
+**Date:** 2026-11-21
+
+### Validate signed history as well as archived content
+**Pattern:** The archive snapshot passed spec checks, but validation in the actual signed checkout found SF29 warnings for two root documents whose `updated:` dates preceded their publication commit.
+**Rule:** Keep edited spec dates current and run history-aware validation in the actual signed checkout. Use the exact committed archive for publication drift when unfinished proposals remain local; archive-only validation cannot inspect commit dates.
+**Tags:** repo-sync, spec, publication, validation
+**Date:** 2026-11-21
