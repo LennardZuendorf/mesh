@@ -1,0 +1,160 @@
+---
+type: entrypoint
+scope: design
+name: Meshed
+description: Cyberpunk identity for a precise local synchronization utility.
+design_format: google-labs-code/design.md-compatible
+children: []
+updated: 2026-11-21
+colors:
+  primary: "#35E7FF"
+  secondary: "#F36BFF"
+  neutral: "#080B12"
+  surface: "#111827"
+  surface-raised: "#1A2435"
+  border: "#64748B"
+  divider: "#263345"
+  on-surface: "#EDF5FF"
+  muted: "#9AAEC8"
+  on-primary: "#080B12"
+  success: "#62E5AE"
+  warning: "#FFD166"
+  danger: "#FF718E"
+  paused: "#A5AFC2"
+typography:
+  title:
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: 22px
+    fontWeight: 600
+    lineHeight: 1.25
+  body:
+    fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: 13px
+    fontWeight: 400
+    lineHeight: 1.5
+  label:
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: 12px
+    fontWeight: 600
+    lineHeight: 1.4
+    letterSpacing: 0.04em
+  data:
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 1.5
+rounded:
+  none: 0px
+  sm: 4px
+  md: 8px
+spacing:
+  xs: 4px
+  sm: 8px
+  md: 12px
+  lg: 16px
+  xl: 24px
+  xxl: 32px
+components:
+  button-primary:
+    backgroundColor: "{colors.primary}"
+    textColor: "{colors.on-primary}"
+    typography: "{typography.body}"
+    rounded: "{rounded.sm}"
+    padding: "{spacing.sm}"
+    height: 32px
+  button-secondary:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.body}"
+    rounded: "{rounded.sm}"
+    padding: "{spacing.sm}"
+    height: 32px
+  status-badge:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.muted}"
+    typography: "{typography.label}"
+    rounded: "{rounded.sm}"
+    padding: "{spacing.xs}"
+  panel:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.md}"
+    padding: "{spacing.lg}"
+---
+
+# Meshed — Design
+
+**Product:** [product.md](product.md). **Architecture:** [tech.md](tech.md). **Delivery:** [plan.md](plan.md).
+
+## Overview
+
+Meshed uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
+
+The user selected the cyberpunk direction and the angular circuit **M**. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
+
+### Identity
+
+Use the angular **M**, circuit motif and squared lowercase `meshed` wordmark from the [selected concept](assets/meshed-logo-circuit-concept.png). The saved image is a concept sheet generated with the built-in image tool, not a production icon or vector master. Redraw the chosen mark as a vector and make an optically simplified monochrome variant for the menu bar; remove interior detail that merges at small sizes. Keep the wordmark out of tiny icons.
+
+## Colors
+
+Use `neutral` for the canvas, `surface` for contained content and `surface-raised` for raised panels. `on-surface` and `muted` are readable foregrounds; `divider` is decorative separation only. Identifying control boundaries use `border`, not the low-contrast divider token.
+
+Use cyan `primary` for primary actions, focus and activity. Use magenta `secondary` sparingly for brand details or selection accents. Neither accent establishes successful synchronization. A cyan-filled control uses `on-primary` text; do not put white text on a bright neon fill.
+
+| Daemon state | Color role | Required additional cue |
+|---|---|---|
+| Synchronized | success | Confirmation icon and explicit label |
+| Running | primary | Activity icon and explicit label |
+| Pending | muted | Pending icon and explicit label |
+| Partial | warning | Incomplete-delivery icon and explicit label |
+| Blocked | danger | Attention icon and explicit label |
+| Paused | paused | Pause icon and explicit label |
+| Unavailable | muted | Disconnected icon and explicit label |
+
+Clients render the daemon's authoritative state. Cached success, a skip or an attractive green accent cannot override unavailable or incomplete verification. Apply foreground roles on opaque surfaces; any new fill/foreground pair needs its own contrast check.
+
+## Typography
+
+Use the title role for short headings, label for compact section labels and data for refs, SHAs, timestamps and aligned numbers. Use the system body role for explanations, controls and errors. Reserve uppercase for short section labels; keep repository names, refs and messages in their original case. Use tabular figures for changing numeric values. Do not shrink operational text below the data/body roles or use ornamental display lettering for long messages. The logo wordmark is artwork, not the body font.
+
+## Layout
+
+Use the spacing scale consistently. Prefer compact aligned rows, clear grouping and one obvious primary action per section. Keep controls at least 32px high in the custom UI and allow rows/content to grow when text wraps. Long paths and errors must remain inspectable; decoration cannot consume their space. Scope screen layouts and navigation to the linked feature design.
+
+## Elevation & Depth
+
+Use opaque tonal layers and one-pixel borders. Reserve subtle edge glow for a focused or selected accent, never for body text. Avoid full-surface bloom, translucent text backdrops and ornamental layers that reduce readability. Keyboard focus uses a visible solid outline with separation from the control; glow is supplementary.
+
+## Shapes
+
+Use small radii for controls and restrained clipped-corner accents for branding or panel framing. Keep hit regions rectangular and predictable. Keep real macOS menus, dialogs and window controls recognizable. The custom window defaults to the dark palette; system-owned chrome and template menu bar icons follow macOS appearance.
+
+## Components
+
+| Pattern | Use when | Rule |
+|---|---|---|
+| Primary/secondary buttons | A section offers an action | Use the canonical foreground/fill pairing and clear labels |
+| Status badge | A verified operational state is shown | Pair the semantic color with text and an icon |
+| Panel or data row | Related facts need grouping | Use tonal hierarchy and aligned labels before ornament |
+| Monospace identifier | Exact technical identity matters | Preserve case and provide access to the complete value |
+| Attention message | Work is blocked or incomplete | State the cause and available action in plain language |
+
+The theme never changes authorization, status precedence, preview/apply semantics or the distinction between quitting the UI and pausing synchronization.
+
+## Do's and Don'ts
+
+- Keep neon accents sparse, shapes deliberate and operational copy plain. Use actual state labels rather than fictional terminal jargon.
+- Meet [text contrast of at least 4.5:1](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) for ordinary UI text and [3:1 for identifying controls, focus indicators and meaningful graphics](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). Check actual foreground/background combinations, not isolated swatches.
+- Preserve keyboard operation, visible focus, readable errors and accessible names. Never encode a state or action with color alone.
+- Use only brief purposeful transitions. Respect reduced motion by removing nonessential animation; avoid continuous pulses, scan lines, glitch effects, flicker, fake terminal streams and animated backgrounds.
+- Keep the base brand mark legible in monochrome and both menu bar appearances. Native tray status may use monochrome variants, badges or adjacent labels; never require neon color to distinguish states.
+- Keep all runtime presentation assets local. Do not add remote font loads or a styling dependency merely to express this identity.
+
+## Feature Design Index
+
+| Feature | Design detail |
+|---|---|
+| Tauri application | Retained local `tauri-application` design and implementation plan; see the [delivery sequence](plan.md#feature-sequence) |
+
+This flat root follows the token-plus-prose [DESIGN.md format](https://github.com/google-labs-code/design.md). Feature flows stay in the existing Superpowers artifacts; this identity update does not create a fallback feature folder.

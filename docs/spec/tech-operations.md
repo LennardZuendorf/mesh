@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: operations
 covers: exclusion, recovery, privacy, release, observed status
-updated: 2026-10-31
+updated: 2026-11-21
 ---
 
 # Meshed — Operations and recovery
@@ -40,7 +40,7 @@ Validate the complete combined tree privately: real producer/consumer tests, rou
 
 Development source, installed executable/configuration and scheduler/runtime are separate boundaries. Plans and passing tests prove neither installation nor execution. Do not run the development CLI against its default live configuration for checks.
 
-The source gate runs both Node syntax checks, the full integration suite, `vibe-spec validate`, `vibe-spec check-drift --pre-merge` and diff whitespace checks on the publication tree. Use disposable repositories/bare remotes with isolated state/logs. Verify test selection and CLI output separately from orchestration return values.
+The source gate runs both Node syntax checks, the full shared integration suite against both engines, Rust workspace tests, formatting, Clippy and a locked build. Run `vibe-spec validate`, `vibe-spec check-drift --pre-merge` and diff whitespace checks on the publication tree. Use disposable repositories and bare remotes with isolated state and logs. Verify test selection and CLI output separately from orchestration return values.
 
 Implementation approval precedes code; reviewed ship approval precedes installed changes, scheduler activation and live writes. Bind concrete previews to exact before/after inputs. Keep rollback material, credentials, capability values, runtime state and private recovery helpers outside published source.
 

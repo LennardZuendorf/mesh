@@ -2,12 +2,12 @@
 type: entrypoint
 scope: technical
 children: [tech-operations.md]
-updated: 2026-10-31
+updated: 2026-11-21
 ---
 
 # Meshed — Technical contract
 
-This is the implementation contract for the [product](product.md). The running engine is Node.js. Planned architecture records approved direction and planning choices, not delivered code. [Operations](tech-operations.md) governs exclusion, recovery, release and evidence across every component.
+This is the implementation contract for the [product](product.md). Node.js runs the installed service. The native Rust engine implements the same version 1 configuration and Git workflow in the development project. [Operations](tech-operations.md) governs exclusion, recovery, release and evidence across every component. The shared [design contract](design.md) owns presentation conventions for the planned clients.
 
 ## Implemented surfaces
 
@@ -15,17 +15,21 @@ This is the implementation contract for the [product](product.md). The running e
 |---|---|
 | +code: `repo-sync.mjs` | Configuration, exclusion, Git process policy, grouped saves, reconciliation and CLI |
 | +code: `repo-sync.test.mjs` | Disposable repositories/bare remotes; preservation, failure and PR-merge regressions |
+| `crates/meshed-core` | Native Git subprocesses, lock receipts, candidate validation and version 1 reconciliation |
+| `crates/meshed-cli` | Native CLI, LaunchAgent rendering and signal handling |
 | `repos.brain.json`, `repos.agents.example.json` | Installation examples; active configuration stays outside source |
 | `README.md` | Operating commands and schedule/recovery instructions |
 | `docs/releases/` | Dated source, installation and runtime evidence |
 
-Node.js 24 or newer and `/usr/bin/git` run the CLI without npm dependencies. Development and the installed executable are separate copies. No Rust workspace, daemon, Tauri frontend or MCP implementation exists.
+Both engines use `/usr/bin/git`. The Node CLI requires Node.js 24 or newer. Rust development uses the pinned toolchain and Cargo lockfile. The [parity checks](../operators/rust-parity.md) cover both engines.
 
 ## Configuration and identity — R1
 
 Use strict version-1 JSON: `version`, `repos`, optional `commandTimeoutSeconds` and optional absolute `sshAuthSock`. Reject unknown keys. Each entry provides a unique ID, absolute root, attached branch, Conventional Commit subject, exactly `origin` and `mirror` with expected URLs, and optional nonoverlapping relative-directory groups. HTTPS URLs cannot contain credentials.
 
 Before staging, verify canonical root, attached branch, exact fetch/push URLs, author/committer identity, operation markers and index. Reject unmerged entries, gitlinks, occupied Git operation/index locks and nonempty `branch.<branch>.mergeOptions`. Custom merge options can silently select `ours`; preserve the operator's configuration for review.
+
+Reject configured parent segments when lexical and physical resolution select different roots. The Rust engine uses the verified canonical root for the repository lock and Git working directory.
 
 ## Exclusion and process policy — R2, R5
 
@@ -35,7 +39,7 @@ Remove inherited Git routing/index/object/config overrides before invoking Git. 
 
 ## Local saves and path safety — R3
 
-Collect cached, working-tree and eligible untracked paths with NUL-delimited output and literal pathspec input. Filter the terminal empty record and sort by locale-independent byte comparison. Preserve ignored files and tracked files beneath ignored parents. Current JavaScript paths decode as UTF-8; arbitrary Unix filename-byte support remains future parity work.
+Collect cached, working-tree and eligible untracked paths with NUL-delimited output and literal pathspec input. Filter the terminal empty record and sort by locale-independent byte comparison. Preserve ignored files and tracked files beneath ignored parents. Rust carries raw Unix path bytes through Git and the filesystem. JavaScript decodes Git output as UTF-8.
 
 Refuse staged/unstaged overlap. Use `lstat` to detect recreated cached deletions, including dangling symlinks; only `ENOENT` proves absence. Guard before candidate validation, before staging each real group and immediately before its selected commit. A previous group's hook may recreate the next group's path.
 
@@ -60,7 +64,7 @@ Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, 
 
 Repository failures do not stop other entries. Any repository/remote failure yields nonzero exit. An occupied coordination lock reports a skip and can exit successfully; a skip never proves synchronization. Failures may appear on stdout as well as stderr. Count attempts by terminal events rather than duplicate scheduler copies.
 
-Run both Node syntax checks and the entire disposable integration suite before source completion. Future ports preserve all current scenarios; dated counts are not fixed parity targets. Operational claims also require [live verification](tech-operations.md#release-and-observed-status).
+Run both Node syntax checks and the entire disposable integration suite with JavaScript selected by default and Rust selected explicitly. Run workspace Rust tests, formatting and Clippy. Dated counts are evidence for their source revision. Operational claims also require [live verification](tech-operations.md#release-and-observed-status).
 
 ## Planned application architecture
 
