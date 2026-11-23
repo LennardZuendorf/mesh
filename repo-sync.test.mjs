@@ -6,8 +6,15 @@ import {join, resolve, dirname} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 
-const script = resolve(import.meta.dirname, 'repo-sync.mjs');
-function fixture(t) {
+const script = realpathSync(resolve(import.meta.dirname, 'repo-sync.mjs'));
+function engineCommand(env = process.env) {
+  const engine=env.MESHED_ENGINE ?? 'js';
+  if(engine==='js') return {executable:realpathSync(process.execPath),prefixArgs:[script]};
+  if(engine==='rust') return {executable:realpathSync(env.MESHED_BIN ?? resolve(import.meta.dirname,'target/debug/meshed')),prefixArgs:[]};
+  throw new Error(`Unknown engine: ${engine}`);
+}
+function fixture(t, {preflight = true, preflightEnv = process.env} = {}) {
+  if (preflight) engineCommand(preflightEnv);
   const dir = mkdtempSync(join(tmpdir(), 'repo-sync-test-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   const env = {...process.env, HOME:join(dir,'home'), GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null'};
@@ -38,8 +45,9 @@ function fixture(t) {
   const configPath=join(dir,'repos.json');
   const save=() => writeFileSync(configPath,JSON.stringify(config));
   save();
-  const invoke=(...args) => spawnSync(process.execPath,[script,'--config',configPath,'--state-dir',join(dir,'state'),'--log-dir',join(dir,'logs'),...args],{env,encoding:'utf8',timeout:20000});
-  return {dir,env,git,repo,remotes,config,configPath,save,invoke};
+  const invokeWithEnv=(args,overrides={}) => {const selectedEnv={...env,...overrides};const {executable,prefixArgs}=engineCommand(selectedEnv);return spawnSync(executable,[...prefixArgs,'--config',configPath,'--state-dir',join(dir,'state'),'--log-dir',join(dir,'logs'),...args],{env:selectedEnv,encoding:'utf8',timeout:20000});};
+  const invoke=(...args) => invokeWithEnv(args);
+  return {dir,env,git,repo,remotes,config,configPath,save,invoke,invokeWithEnv};
 }
 const head = f => f.git(f.repo,'rev-parse','HEAD');
 function allEqual(f) {const sha=head(f); for(const r of f.remotes) assert.equal(f.git(f.dir,'--git-dir',r.url,'rev-parse','main'),sha);}
@@ -59,7 +67,30 @@ function advance(f,name,files) {
 const remoteHeads=f=>f.remotes.map(r=>remoteHead(f,r.name));
 const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
 
-test('CLI exists as the central standalone entry point', () => assert.ok(existsSync(script),'central CLI has not been implemented'));
+test('engine_selector_preserves_js_default_and_runs_selected_rust_binary', t => {
+  const f=fixture(t,{preflight:false}), bin=join(f.dir,'recorder');
+  writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "$@"\n', {mode:0o755});
+  assert.deepEqual(engineCommand({}), {executable:realpathSync(process.execPath),prefixArgs:[script]});
+  const r=f.invokeWithEnv(['--check'], {MESHED_ENGINE:'rust',MESHED_BIN:bin});
+  assert.equal(r.status,0,r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n'),['--config',f.configPath,'--state-dir',join(f.dir,'state'),'--log-dir',join(f.dir,'logs'),'--check']);
+});
+test('engine_selector_routes_custom_environment_invocations', t => {
+  const f=fixture(t,{preflight:false}), bin=join(f.dir,'recorder');
+  writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "$GIT_DIR" "$GIT_WORK_TREE" "$@"\n', {mode:0o755});
+  const r=f.invokeWithEnv([], {MESHED_ENGINE:'rust',MESHED_BIN:bin,GIT_DIR:join(f.dir,'foreign','.git'),GIT_WORK_TREE:f.repo});
+  assert.equal(r.status,0,r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n'),[join(f.dir,'foreign','.git'),f.repo,'--config',f.configPath,'--state-dir',join(f.dir,'state'),'--log-dir',join(f.dir,'logs')]);
+});
+test('engine_selector_rejects_unknown_or_missing_binary', t => {
+  assert.throws(()=>fixture(t,{preflightEnv:{MESHED_ENGINE:'unknown'}}), /engine/i);
+  assert.throws(()=>fixture(t,{preflightEnv:{MESHED_ENGINE:'rust',MESHED_BIN:'/nonexistent/meshed'}}), /ENOENT|binary/i);
+  const f=fixture(t,{preflight:false});
+  assert.throws(()=>f.invokeWithEnv([], {MESHED_ENGINE:'unknown'}), /engine/i);
+  assert.throws(()=>f.invokeWithEnv([], {MESHED_ENGINE:'rust',MESHED_BIN:join(f.dir,'missing')}), /ENOENT|binary/i);
+});
+
+test('CLI exists as the central standalone entry point', () => assert.ok(existsSync(engineCommand().executable),'selected CLI has not been implemented'));
 test('commits edits additions deletions and odd names; excludes ignored files', t => {
   const f=fixture(t); const before=head(f);
   writeFileSync(join(f.repo,'tracked.txt'),'after\n');
@@ -216,8 +247,10 @@ test('rejects a symlink log destination', t => {
   const r=f.invoke();assert.equal(r.status,1,r.stdout+r.stderr);assert.equal(readFileSync(other,'utf8'),'preserve');
 });
 test('renders a valid launch agent with absolute paths and 900 second interval', t => {
-  const f=fixture(t);const r=f.invoke('--render-launch-agent');assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/<integer>900<\/integer>/);assert.ok(r.stdout.includes(process.execPath));
+  const f=fixture(t);const r=f.invoke('--render-launch-agent');assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/<integer>900<\/integer>/);
   const plist=join(f.dir,'test.plist');writeFileSync(plist,r.stdout);const lint=spawnSync('/usr/bin/plutil',['-lint',plist],{encoding:'utf8'});assert.equal(lint.status,0,lint.stdout+lint.stderr);
+  const parsed=spawnSync('/usr/bin/plutil',['-convert','json','-o','-',plist],{encoding:'utf8'});assert.equal(parsed.status,0,parsed.stderr);
+  const {executable,prefixArgs}=engineCommand(f.env);assert.deepEqual(JSON.parse(parsed.stdout).ProgramArguments,[executable,...prefixArgs,'--config',f.configPath,'--state-dir',join(f.dir,'state'),'--log-dir',join(f.dir,'logs')]);
 });
 test('launch agent pins the configured SSH agent socket for signing and transport', t => {
   const f=fixture(t);f.config.sshAuthSock=join(f.dir,'bitwarden-agent.sock');f.save();
@@ -267,7 +300,7 @@ test('inherited Git routing variables cannot redirect writes into another clone'
   f.git(foreign,'config','user.name','Fixture');f.git(foreign,'config','user.email','fixture@example.test');f.git(foreign,'config','commit.gpgsign','false');
   f.git(foreign,'remote','set-url','origin',f.remotes[0].url);f.git(foreign,'remote','add','mirror',f.remotes[1].url);
   const initial=head(f),foreignHead=f.git(foreign,'rev-parse','HEAD');writeFileSync(join(f.repo,'tracked.txt'),'configured repo only\n');
-  const r=spawnSync(process.execPath,[script,'--config',f.configPath,'--state-dir',join(f.dir,'state'),'--log-dir',join(f.dir,'logs')],{env:{...f.env,GIT_DIR:join(foreign,'.git'),GIT_WORK_TREE:f.repo},encoding:'utf8',timeout:20000});
+  const r=f.invokeWithEnv([],{GIT_DIR:join(foreign,'.git'),GIT_WORK_TREE:f.repo});
   assert.equal(r.status,0,r.stdout+r.stderr);assert.notEqual(head(f),initial);assert.equal(f.git(foreign,'rev-parse','HEAD'),foreignHead);allEqual(f);
 });
 

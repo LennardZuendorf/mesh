@@ -18,12 +18,18 @@
 - Disable rerere replay per merge; `--no-rerere-autoupdate` alone is insufficient. Reject custom per-branch mergeOptions before changing repository state.
 - Test with disposable repositories. Keep real commit/push and scheduler activation behind the user's ship gate.
 - Record failed commands, reverted changes, and defects in `docs/spec/lessons.md`.
-- Compound current contracts in the root; preserve unfinished proposals and unit IDs, and validate the exact publication tree before PR creation.
+- Compound current contracts in the root; preserve unfinished proposals, hashes and unit IDs outside the publication snapshot; validate that exact tree and its links before PR creation. Run history-aware validation in the actual signed checkout too.
 - Resolve the spec root with `vibe-spec root`; use `docs/spec/` for durable docs and `docs/superpowers/{specs,plans}/` for active feature designs/plans. Run `vibe-spec validate`; preserve unit IDs and approvals when migrating documentation.
 - Check optional workflow and skill paths before reading them; locate missing named skills before retrying.
 - Require a clean resolved checkpoint containing verified daily publication before checkpoint-epoch rollover.
 - Keep covered checkpoint boundaries separate from daily publication parents; test multi-day catch-up with independent remote work.
 - Pin the verified SSH agent socket for Git transport and scheduled signing. Test actual Git children, not just ssh-add.
+- Rebaseline port plans against every current test; route custom-environment service invocations through the selected engine and adapt executable-identity assertions explicitly.
+- Reject configured parent segments when lexical and physical resolution select different roots. Use the verified canonical path for the repository lock and Git subprocesses.
+- Drive Git stdin independently of output EOF, bound combined capture before append, and use heap buffers for nested async calls. Test process cleanup with bounded waits and live descendants.
+- Verify shared parity by case name against a fixed binary. Distinguish filesystem capability limits from passing worktree tests and preserve actual Git byte transport coverage.
+- Use client/idempotency-key/payload for mutation replay, and carry snapshot sequence through event subscription. Assign each cross-feature adapter to a producing unit.
+- Keep shared visual tokens in the root design spec; follow exact feature artifact links and verify real icon/accessibility evidence separately from concept images.
 
 ## Development project rules
 
@@ -33,6 +39,6 @@
 - Install a development version or change the running scheduler only after a reviewed release and explicit approval.
 - Create commits only on an explicit user request. The development remote is `https://github.com/LennardZuendorf/meshed.git`, branch `main`.
 - Read `docs/spec/lessons.md`. Inspect the actual configuration keys, count sync attempts by terminal events, and inspect stdout failures as well as stderr. Resume from Git history and operation markers, not a separate state file.
-- Before claiming an operational fix, verify the installed hash, a completed scheduler exit, and live remote branch heads; passing source tests alone are insufficient.
+- Before claiming an operational fix, verify the installed hash, a completed scheduler exit, and live remote branch heads; source tests or disposable scheduler rehearsals alone are insufficient.
 - Git metadata and signing-agent access may require separate sandbox elevation even when project files are writable; inspect HEAD/index before retrying an authorized signed operation.
 - Filter the final empty record when parsing NUL-terminated Git output.

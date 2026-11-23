@@ -2,12 +2,12 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-10-31
+updated: 2026-11-21
 ---
 
 # Meshed — Product
 
-Meshed protects explicitly configured local folders and reconciles their Git history with configured destinations. The root spec separates the running service from the approved application direction. [Technical contracts](tech.md) describe implementation; [delivery state](plan.md) identifies what exists.
+Meshed protects explicitly configured local folders and reconciles their Git history with configured destinations. The root spec separates the running service from the approved application direction. [Technical contracts](tech.md) describe implementation; [design language](design.md) governs the planned visual identity; [delivery state](plan.md) identifies what exists.
 
 ## Running service
 
@@ -22,9 +22,11 @@ The current product is the Node.js Repo Sync CLI with a per-user macOS schedule.
 
 The CLI provides configuration checks, repository selection, local dry runs and scheduler rendering. The schedule attempts synchronization every 15 minutes while logged in and awake. Sleeping intervals are skipped. An occupied coordination lock produces a reported skip; age or an absent process does not authorize removal.
 
+The native Rust CLI implements the same version 1 sync operations in the development project. Its [parity checks](../operators/rust-parity.md) exercise the same scenarios against both engines. The [release gates](plan.md#verification-and-release-gates) control deployment.
+
 ## Approved application direction
 
-The operator approved the following direction on 2026-10-28. Rust, the daemon, new history policy, MCP and desktop UI are unimplemented. Detailed implementation plans require review and explicit approval before code.
+The operator approved the following direction on 2026-10-28. The daemon, new history policy, MCP and desktop UI require their own reviewed implementation plans and approvals.
 
 1. **Recover recent work.** Capture eligible changes every 15 minutes and verify every enabled destination before reporting full checkpoint synchronization.
 2. **Keep daily history.** Create at most one automatic content commit per changed repository per calendar day. Preserve independent commits and reconciliation merges. Empty days need no content commit.
@@ -35,6 +37,8 @@ The operator approved the following direction on 2026-10-28. Rust, the daemon, n
 7. **Manage granted files through MCP.** Permit bounded reads, revision-checked writes, moves and recoverable deletion within enrolled roots. Coordinate writes with synchronization. Reject escapes and Git metadata writes.
 8. **Recover interruptions.** Use Git history, operation markers and owned refs. Retain already-created publications after partial delivery and expose incomplete destinations.
 9. **Migrate through review.** Keep the installation until an approved cutover previews configuration, branch changes, permissions and rollback. Exactly one backend owns scheduling afterward.
+
+The planned application embraces a cyberpunk identity built around the selected angular circuit **M** and squared wordmark. Dark surfaces and electric accents support clear, accessible operation. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
 
 ## Planned boundaries
 
