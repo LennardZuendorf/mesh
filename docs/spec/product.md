@@ -2,12 +2,12 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-11-21
+updated: 2026-11-22
 ---
 
 # Meshed — Product
 
-Meshed protects explicitly configured local folders and reconciles their Git history with configured destinations. The root spec separates the running service from the approved application direction. [Technical contracts](tech.md) describe implementation; [design language](design.md) governs the planned visual identity; [delivery state](plan.md) identifies what exists.
+Meshed is evolving into a file sync and access engine for enrolled folders. People and agents work with files through MCP and the CLI. Meshed uses Git internally for history, comparison and recovery. [Technical contracts](tech.md) describe implementation. [Design language](design.md) governs presentation. [Delivery state](plan.md) identifies what exists.
 
 ## Running service
 
@@ -40,20 +40,31 @@ The operator approved the following direction on 2026-10-28. The daemon, new his
 
 The planned application embraces a cyberpunk identity built around the selected angular circuit **M** and squared wordmark. Dark surfaces and electric accents support clear, accessible operation. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
 
+## Cloud sync and remote file access direction
+
+- Enroll an ordinary local folder or an existing Git repository. Meshed watches for changes and catches up when connectivity returns. A plain folder works without Git commands, GitHub credentials, or a GitHub repository. Existing Git workflows can opt into GitHub synchronization per folder.
+- Create, read, update, and delete granted files through the same interface in MCP and the CLI. Each supported mutation applies in full or leaves the file state unchanged. Clients use file paths and revision identifiers. Meshed manages commits, refs, and transport internally.
+- Select the best authorized source for each operation using availability, freshness, and write authority. Report which source answered and what revision it used. Show when a change is committed and when each copy has received it.
+- When the device is offline, the target behavior is to commit an authorized change in Meshed's cloud copy if the cloud can safely accept writes. Keep the revision available for comparison and recovery. Sync it back to the device when it reconnects. Preserve conflicting versions for review.
+- Use a small Rust TUI and macOS menu bar app to show local activity, cloud delivery, optional GitHub delivery and actionable failures. Clients read the service's status and do not schedule their own work.
+
+The proposed first release uses a self-hosted cloud service, cloud reads, and writes through a reachable device. Cloud commits are the next capability. The [delivery plan](plan.md#feature-sequence) records the order and acceptance gates.
+
 ## Planned boundaries
 
-- One Meshed writer device owns a repository/destination set. Independent human/agent changes on daily branches remain supported. Multiple Meshed writers need a later coordination contract.
+- The first release assigns one Meshed writer device to each folder and its destinations. The cloud write design must establish write authority per folder. Independent human and agent changes on daily branches remain supported.
 - Source folders use checkpoint branches; a separate managed worktree publishes daily history. Existing published history remains valid.
 - Proposed day boundaries use `Europe/Stockholm`; retention uses elapsed UTC time across daylight-saving changes. Publication catches up after sleep/downtime.
-- MCP uses local stdio with grants per root/operation. Recovery storage stays outside synced roots. Moves stay within one granted root and filesystem and require an absent destination.
-- The Tauri menu bar application controls the same service. It does not create another scheduler or Git writer. A separate web client needs its own design.
+- File operations use grants per root and operation. Local MCP uses stdio and remote access uses the authenticated gateway. Recovery storage stays outside synced roots. Moves stay within one granted root and filesystem and require an absent destination.
+- The TUI and macOS menu bar show status from the same service. The approved desktop proposal retains richer controls for separate review after the minimal status view.
 
 | Surface | Owns | Boundary |
 |---|---|---|
 | Sync engine | Configured roots, saves, reconciliation and delivery | No arbitrary discovery or automatic conflict selection |
 | Local control | Validated configuration, pause/resume and observed status | Existing credentials and SSH-agent approval remain authoritative |
-| File MCP | Explicitly granted local operations | No arbitrary shell or Git metadata access |
-| Desktop | Status, controls and recovery guidance | One shared service owns mutations |
+| File MCP and CLI | Granted file operations with source and revision | First release routes mutations to the connected device |
+| Cloud copy | Verified revisions for remote access, comparison and recovery | Cloud mutations require a reviewed write authority and reconnect contract |
+| TUI and menu bar | Status and recovery guidance | One shared service owns scheduling |
 | Migration/recovery | Preview, owned exclusion and rollback evidence | No automatic lock reclamation or history cleanup |
 
 Product approval does not establish implementation, installation or remote-retention approval. Dated release records grant no authority for later operations. See [delivery gates](plan.md#verification-and-release-gates) and [operations](tech-operations.md).
