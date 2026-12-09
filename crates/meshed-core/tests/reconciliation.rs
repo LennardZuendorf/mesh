@@ -291,3 +291,67 @@ async fn unix_non_utf8_filename_survives_reconcile() {
         .unwrap();
     assert!(out.stdout.split(|b| *b == 0).any(|p| p == b"raw-\xff"));
 }
+#[tokio::test]
+async fn case_aliased_addition_publishes_in_its_index_group_on_first_run() {
+    let mut f = fixture();
+    let upper = f.repo.join("Agents");
+    let lower = f.repo.join("agents");
+    fs::create_dir(&upper).unwrap();
+    fs::write(upper.join("anchor"), "keep").unwrap();
+    fs::write(upper.join("old"), "old task").unwrap();
+    git(&f.repo, &["add", "Agents"]);
+    git(&f.repo, &["commit", "-m", "seed tasks"]);
+    let base = git(&f.repo, &["rev-parse", "HEAD"]);
+    let aliased = lower.is_dir();
+    if aliased {
+        fs::rename(&upper, f.repo.join("temporary")).unwrap();
+        fs::rename(f.repo.join("temporary"), &lower).unwrap();
+    } else {
+        fs::create_dir(&lower).unwrap();
+    }
+    fs::remove_file(upper.join("old")).unwrap();
+    fs::write(lower.join("new"), "new task").unwrap();
+    fs::write(f.repo.join("tracked"), "already staged").unwrap();
+    git(&f.repo, &["add", "tracked"]);
+    assert_eq!(
+        git(&f.repo, &["ls-files", "--others", "--exclude-standard"]),
+        "agents/new"
+    );
+    f.config.repos[0].groups.push(meshed_core::Group {
+        path: "Agents".into(),
+        commit_message: "sync tasks".into(),
+    });
+    let SyncReport::Published { head } = run(&f).await else {
+        panic!("one sync must publish both groups");
+    };
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD~2"]), base);
+    assert_eq!(
+        git(&f.repo, &["log", "-2", "--format=%s"]),
+        "chore: sync\nsync tasks"
+    );
+    let tasks = git(
+        &f.repo,
+        &["diff", "--no-renames", "--name-only", "HEAD~2", "HEAD~1"],
+    );
+    let other = git(
+        &f.repo,
+        &["diff", "--no-renames", "--name-only", "HEAD~1", "HEAD"],
+    );
+    if aliased {
+        assert_eq!(tasks, "Agents/new\nAgents/old");
+        assert_eq!(other, "tracked");
+        assert_eq!(git(&f.repo, &["show", "HEAD:Agents/new"]), "new task");
+    } else {
+        assert_eq!(tasks, "Agents/old");
+        assert_eq!(other, "agents/new\ntracked");
+        assert_eq!(git(&f.repo, &["show", "HEAD:agents/new"]), "new task");
+    }
+    assert_eq!(git(&f.repo, &["show", "HEAD:tracked"]), "already staged");
+    assert!(git(&f.repo, &["status", "--porcelain"]).is_empty());
+    for r in &f.config.repos[0].remotes {
+        assert_eq!(
+            git(f._dir.path(), &["--git-dir", &r.url, "rev-parse", "main"]),
+            head
+        );
+    }
+}

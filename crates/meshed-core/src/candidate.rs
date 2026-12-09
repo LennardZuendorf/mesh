@@ -1,12 +1,12 @@
 use crate::git::{GitRunner, OperationContext, run_git};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
     io::Write,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::OpenOptionsExt,
+        fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
     time::Duration,
@@ -165,11 +165,21 @@ pub async fn changed_paths<R: GitRunner>(g: &RepoGit<'_, R>) -> Result<Vec<OsStr
         .into_iter()
         .collect())
 }
+// Git can retain a tracked directory's spelling when adding a file discovered
+// under another spelling on a case-insensitive filesystem.
+fn directory_entry(repo: &Path, path: &OsStr) -> Result<(u64, u64, OsString), String> {
+    let path = Path::new(path);
+    let name = path.file_name().ok_or("Missing filename in Git path")?;
+    let parent = fs::metadata(repo.join(path.parent().ok_or("Missing parent in Git path")?))
+        .map_err(|e| e.to_string())?;
+    Ok((parent.dev(), parent.ino(), name.into()))
+}
+
 pub async fn stage_paths<R: GitRunner>(
     g: &RepoGit<'_, R>,
     paths: &[OsString],
     env: &[(OsString, OsString)],
-) -> Result<(), String> {
+) -> Result<BTreeMap<OsString, OsString>, String> {
     let tracked: BTreeSet<_> = split_nul(
         &g.checked(&args(&["ls-files", "--cached", "-z"]), None, env)
             .await?,
@@ -186,8 +196,17 @@ pub async fn stage_paths<R: GitRunner>(
     )
     .into_iter()
     .collect();
-    for (flag, set) in [("-u", tracked), ("-A", untracked)] {
-        let selected: Vec<_> = paths.iter().filter(|p| set.contains(*p)).cloned().collect();
+    let updates: Vec<_> = paths
+        .iter()
+        .filter(|p| tracked.contains(*p))
+        .cloned()
+        .collect();
+    let additions: Vec<_> = paths
+        .iter()
+        .filter(|p| untracked.contains(*p))
+        .cloned()
+        .collect();
+    for (flag, selected) in [("-u", &updates), ("-A", &additions)] {
         if !selected.is_empty() {
             let mut a = if env.is_empty() {
                 vec![]
@@ -200,10 +219,53 @@ pub async fn stage_paths<R: GitRunner>(
                 "--pathspec-from-file=-",
                 "--pathspec-file-nul",
             ]));
-            g.checked(&a, Some(&paths_input(&selected)), env).await?;
+            g.checked(&a, Some(&paths_input(selected)), env).await?;
         }
     }
-    Ok(())
+    let entries = g
+        .checked(&args(&["ls-files", "--stage", "-z"]), None, env)
+        .await?;
+    if git_has_gitlink(&entries) {
+        return Err("Staged snapshot contains a gitlink (nested repository)".into());
+    }
+
+    let mut aliases = BTreeMap::new();
+    if !additions.is_empty() {
+        let mut new_names = BTreeSet::new();
+        for entry in entries.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let tab = entry
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or("Invalid Git index entry")?;
+            let name = OsStr::from_bytes(&entry[tab + 1..]);
+            if !tracked.contains(name) {
+                new_names.insert(name);
+            }
+        }
+        let unmatched: Vec<_> = additions
+            .iter()
+            .filter(|p| !new_names.remove(p.as_os_str()))
+            .collect();
+        let mut by_entry = BTreeMap::new();
+        for name in new_names {
+            if by_entry
+                .insert(directory_entry(g.repo, name)?, name)
+                .is_some()
+            {
+                return Err("Ambiguous directory spelling in staged index".into());
+            }
+        }
+        for path in unmatched {
+            let name = by_entry
+                .remove(&directory_entry(g.repo, path)?)
+                .ok_or("Addition did not match a new Git index entry")?;
+            aliases.insert(path.clone(), name.into());
+        }
+        if !by_entry.is_empty() {
+            return Err("Unexpected new entries in staged index".into());
+        }
+    }
+    Ok(aliases)
 }
 fn quote_alt(p: &OsStr) -> OsString {
     let mut b = vec![b'"'];
@@ -224,9 +286,9 @@ pub async fn validate_candidate<R: GitRunner>(
     g: &RepoGit<'_, R>,
     state: &Path,
     paths: &[OsString],
-) -> Result<(), String> {
+) -> Result<BTreeMap<OsString, OsString>, String> {
     if paths.is_empty() {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     let index = path_output(
         g.checked(
@@ -274,12 +336,5 @@ pub async fn validate_candidate<R: GitRunner>(
             quote_alt(objects.as_os_str()),
         ),
     ];
-    stage_paths(g, paths, &env).await?;
-    let entries = g
-        .checked(&args(&["ls-files", "--stage", "-z"]), None, &env)
-        .await?;
-    if git_has_gitlink(&entries) {
-        return Err("Candidate snapshot contains a nested repository".into());
-    }
-    Ok(())
+    stage_paths(g, paths, &env).await
 }

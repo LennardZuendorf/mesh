@@ -243,10 +243,10 @@ async fn cycle<R: GitRunner>(
         );
     }
     let paths = changed_paths(g).await?;
-    validate_candidate(g, o.state_dir, &paths).await?;
+    let aliases = validate_candidate(g, o.state_dir, &paths).await?;
     let mut grouped: Vec<Vec<OsString>> = vec![Vec::new(); r.groups.len() + 1];
     for path in paths {
-        let bytes = path.as_bytes();
+        let bytes = aliases.get(&path).unwrap_or(&path).as_bytes();
         let index = r
             .groups
             .iter()
@@ -282,15 +282,17 @@ async fn cycle<R: GitRunner>(
             return Err("Branch or HEAD moved concurrently; no further commits, merges, or pushes performed".into());
         }
         assert_no_recreated_deletions(g).await?;
-        stage_paths(g, &paths, &[]).await?;
-        let index = g
-            .checked(&args(&["ls-files", "--stage", "-z"]), None, &[])
-            .await?;
-        if git_has_gitlink(&index) {
-            return Err(
-                "Gitlinks appeared after preflight; no further commits or pushes performed".into(),
-            );
+        let staged_aliases = stage_paths(g, &paths, &[]).await?;
+        if paths
+            .iter()
+            .any(|p| staged_aliases.get(p) != aliases.get(p))
+        {
+            return Err("Staged path spelling changed since candidate validation".into());
         }
+        let commit_paths: Vec<_> = paths
+            .into_iter()
+            .map(|p| aliases.get(&p).cloned().unwrap_or(p))
+            .collect();
         let staged: BTreeSet<_> = split_nul(
             &g.checked(
                 &args(&["diff", "--cached", "--name-only", "--no-renames", "-z"]),
@@ -301,7 +303,7 @@ async fn cycle<R: GitRunner>(
         )
         .into_iter()
         .collect();
-        if paths.iter().any(|p| staged.contains(p)) {
+        if commit_paths.iter().any(|p| staged.contains(p)) {
             assert_no_recreated_deletions(g).await?;
             let mut a = args(&[
                 "commit",
@@ -311,7 +313,8 @@ async fn cycle<R: GitRunner>(
                 "-m",
             ]);
             a.push(message.into());
-            g.checked(&a, Some(&paths_input(&paths)), &[]).await?;
+            g.checked(&a, Some(&paths_input(&commit_paths)), &[])
+                .await?;
             current = head(g).await?;
             line(
                 file,
