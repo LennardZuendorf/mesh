@@ -2,7 +2,7 @@
 type: entrypoint
 scope: technical
 children: [tech-operations.md]
-updated: 2026-11-21
+updated: 2026-12-09
 ---
 
 # Meshed — Technical contract
@@ -68,7 +68,11 @@ Run both Node syntax checks and the entire disposable integration suite with Jav
 
 ## Planned application architecture
 
-The direction is a Rust core and one per-user daemon, with a thin CLI, local stdio MCP adapter and Tauri menu bar client. They share an authenticated owner-only Unix-socket protocol and one repository queue. Clients never start separate schedulers. No network HTTP control endpoint belongs to the first release.
+One long-running per-user daemon owns the Rust sync engine, schedule and repository queue. The CLI, Tauri menu bar client, terminal UI and later local stdio MCP adapter communicate with it over an authenticated owner-only Unix socket. The first release keeps control local to that socket.
+
+The daemon/registry milestone provides a structured status snapshot and ordered updates. For each repository, report the current phase, each destination’s observed outcome and failure reason if present, and the last verified delivery time when known. When one destination accepts a commit and another rejects it, the repository result is partial.
+
+The read-only status clients subscribe from the snapshot sequence so a change between reading and subscribing is recoverable. On disconnect, wake, daemon restart or a sequence gap, mark the previous observation stale and obtain a fresh snapshot before reporting current state. Closing a subscription leaves Git work and the schedule running. The daily-history milestone later adds checkpoint and daily-publication observations.
 
 Use the Git CLI to preserve transport, signing, credentials and hooks. Resolve supported toolchain/dependency releases against official documentation at implementation and retain lockfiles. Historical machine versions are not requirements. Proposed choices include Tauri v2, the official Rust MCP SDK and TypeScript/Vite.
 

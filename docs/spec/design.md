@@ -5,7 +5,7 @@ name: Meshed
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
-updated: 2026-11-21
+updated: 2026-12-09
 colors:
   primary: "#35E7FF"
   secondary: "#F36BFF"
@@ -114,6 +114,8 @@ Use cyan `primary` for primary actions, focus and activity. Use magenta `seconda
 
 Clients render the daemon's authoritative state. Cached success, a skip or an attractive green accent cannot override unavailable or incomplete verification. Apply foreground roles on opaque surfaces; any new fill/foreground pair needs its own contrast check.
 
+The menu bar icon signals when a repository needs attention. Its menu names the affected repository and destination and shows the last verified time when known. The terminal UI supports keyboard selection of a repository to inspect its phase, destination outcomes and failure reason. Use the same state labels on both surfaces. A disconnected view labels prior observations as stale. Keep those labels legible with terminal colors disabled and with a monochrome menu bar icon.
+
 ## Typography
 
 Use the title role for short headings, label for compact section labels and data for refs, SHAs, timestamps and aligned numbers. Use the system body role for explanations, controls and errors. Reserve uppercase for short section labels; keep repository names, refs and messages in their original case. Use tabular figures for changing numeric values. Do not shrink operational text below the data/body roles or use ornamental display lettering for long messages. The logo wordmark is artwork, not the body font.
@@ -155,6 +157,7 @@ The theme never changes authorization, status precedence, preview/apply semantic
 
 | Feature | Design detail |
 |---|---|
-| Tauri application | Retained local `tauri-application` design and implementation plan; see the [delivery sequence](plan.md#feature-sequence) |
+| Read-only status clients | Tauri menu bar summary and terminal repository detail follow the shared status rules above |
+| Later desktop controls | The retained local `tauri-application` proposal covers the broader desktop experience. The [delivery sequence](plan.md#feature-sequence) places its controls after file-management MCP. |
 
 This flat root follows the token-plus-prose [DESIGN.md format](https://github.com/google-labs-code/design.md). Feature flows stay in the existing Superpowers artifacts; this identity update does not create a fallback feature folder.
