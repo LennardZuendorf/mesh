@@ -1,5 +1,7 @@
 # Meshed
 
+<img src="docs/assets/icon-512.png" alt="Meshed icon" width="96" align="right" />
+
 Meshed keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
 
 ## How syncing works today
