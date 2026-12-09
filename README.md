@@ -1,27 +1,60 @@
 # Meshed
 
-Meshed synchronizes a Git working folder with two configured remotes. It fetches both histories, saves eligible local edits, reconciles the captured tips, and pushes the same resulting commit to `origin` and `mirror`.
+Meshed keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
 
-The native Rust CLI now implements the version 1 sync engine alongside the existing Node CLI. The daemon, daily checkpoint history, file MCP and Tauri menu bar application remain planned. The installed service remains a separate Node deployment.
+## How syncing works today
 
-## Safety
+The Node.js CLI and the native Rust CLI implement the same version 1 sync workflow. A normal sync invocation runs one cycle. On macOS, a per-user LaunchAgent can run it every 15 minutes while you’re logged in and the Mac is awake.
 
-Meshed preserves hooks, signing, ignored files and independent remote history. It refuses ambiguous staged/unstaged versions, unsafe repository state and custom branch merge strategies. Conflicts preserve files and Git operation state for manual recovery. Failed pushes retain accepted commits for the next cycle.
+1. Fetch the configured branch from both remotes and validate both tips. If either fetch fails, the cycle stops for that repository before creating a commit.
+2. Save eligible local changes using the repository’s ignore rules, commit hooks, and signing policy. If a file has overlapping staged and unstaged changes, Meshed stops so you can choose what to keep.
+3. Merge the captured `origin` tip, then the captured `mirror` tip. If a merge conflicts, Meshed leaves the files and Git merge state available for resolution and skips both pushes.
+4. Push the resulting commit to each destination independently. If `origin` accepts it and `mirror` rejects it, Meshed reports the failure and keeps the accepted work. The next cycle fetches both tips again.
 
-**Running either CLI without explicit options loads the installed configuration and can create commits, merge histories and push real repositories. Use disposable repositories for development.**
+If one repository fails, Meshed continues with the others and exits with a nonzero status. An occupied sync lock can produce a successful exit with a skipped run. Check the per-destination results to confirm delivery. [Operations and recovery](docs/operators/operations.md)
+
+## Planned status clients
+
+The next architectural step after Rust parity is one long-running, per-user Rust daemon. It will own the repository registry, Git work, and schedule. Its first clients will be two read-only views of the same status feed.
+
+| Surface | What you’ll see |
+| --- | --- |
+| macOS menu bar (Tauri) | An icon signals that a repository needs attention. Open the menu to see the affected repository and destination, and when delivery was last verified. |
+| Terminal UI | Select a repository to see its current sync phase, the result for each destination, and the reason a delivery failed. |
+
+If only `mirror` rejects a push, the menu bar will flag the repository and the terminal will show which push succeeded. After sleep or a lost connection, both views will mark the previous observation as stale until the daemon supplies a fresh snapshot. Closing both clients will leave the current run and the next scheduled cycle intact.
+
+The status clients come immediately after the daemon and registry. Daily history, file-management MCP, desktop controls, and a reviewed cutover follow in that order. [Delivery milestones](docs/spec/plan.md#feature-sequence) · [Technical contract](docs/spec/tech.md#planned-application-architecture) · [Design language](docs/spec/design.md)
+
+## Configure and run
+
+From the repository root, validate the included example with Node.js 24 or newer. This command checks the configuration schema without accessing the example repository or contacting its remotes.
+
+```sh
+node repo-sync.mjs --config ./repos.brain.json --check
+```
+
+For a local trial, copy the example to a private location outside the checkout. Set the repository ID, absolute path to a disposable Git working folder, attached branch, commit message, and expected URLs for its `origin` and `mirror` remotes. The second example shows how to group changes by directory within one repository entry. [Full configuration example](repos.brain.json) · [Grouped repository entry](repos.agents.example.json)
+
+Replace the paths below with your trial configuration and private state and log directories. A dry run checks local state and change eligibility. It uses temporary locks, validation storage, and logs. A dry run leaves remote reachability, authentication, and signing untested.
+
+```sh
+node repo-sync.mjs --config /absolute/path/repos.json \
+  --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
+```
+
+**Running either CLI without arguments loads the default configuration at `~/.config/repo-sync/repos.json` and can commit, merge, and push every configured repository.** Review the pending changes and destinations before a normal run. Pass `--repo ID` to select one repository. Both CLIs support the same options. The operations guide covers LaunchAgent setup, SSH-agent selection, logs, and recovery. [Operator guide](docs/operators/operations.md)
 
 <a id="development"></a>
 
 ## Build and verify
 
-The combined checks below require macOS (the shared LaunchAgent tests use `/usr/bin/plutil`), Node.js 24 or newer, `/usr/bin/git`, and the Rust toolchain pinned in `rust-toolchain.toml`. Cargo uses the checked-in lockfile; no npm packages are required.
+The full checks use macOS, Node.js 24 or newer, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile. The Node CLI uses only built-in modules.
 
 ```sh
-git clone https://github.com/LennardZuendorf/meshed.git
-cd meshed
 node --check repo-sync.mjs
 node --check repo-sync.test.mjs
-node --test repo-sync.test.mjs
+env -u MESHED_ENGINE -u MESHED_BIN node --test repo-sync.test.mjs
 cargo build --workspace --locked
 MESHED_ENGINE=rust node --test repo-sync.test.mjs
 cargo test --workspace --locked
@@ -29,40 +62,15 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-The shared integration suite runs against disposable repositories and local bare remotes. JavaScript is the default; `MESHED_ENGINE=rust` selects `target/debug/meshed`. Set `MESHED_BIN` to an absolute executable path for a custom Cargo target directory. See [parity verification and filesystem limits](docs/operators/rust-parity.md).
+The shared tests use disposable working folders and local bare remotes. The Rust run uses `target/debug/meshed` by default. Set `MESHED_BIN` to the absolute executable path if you use a custom Cargo target directory. You can also use the built executable in place of `node repo-sync.mjs` in the configuration examples above. [Parity checks and platform limits](docs/operators/rust-parity.md)
 
-## Configure and run
+## Repository guide
 
-Use the version 1 schema in [repos.brain.json](repos.brain.json) and [repos.agents.example.json](repos.agents.example.json) as installation references. Replace their machine-specific paths, identity and remote URLs with reviewed values. Keep active configuration and credentials outside this repository.
+| Path | Contents |
+| --- | --- |
+| [meshed-core](crates/meshed-core) | Rust configuration, Git processes, locks, change validation, and reconciliation |
+| [meshed-cli](crates/meshed-cli) | Rust command-line entry point and LaunchAgent rendering |
+| [repo-sync.mjs](repo-sync.mjs) and [repo-sync.test.mjs](repo-sync.test.mjs) | Node engine and shared integration suite |
+| [Product spec](docs/spec/product.md) and [operations contract](docs/spec/tech-operations.md) | Product direction, sync guarantees, recovery, and release gates |
 
-Both CLIs accept `--config`, `--state-dir`, `--log-dir`, `--repo`, `--check`, `--dry-run` and `--render-launch-agent`.
-
-```sh
-# Validate an explicitly selected configuration.
-./target/debug/meshed --config /absolute/path/repos.json --check
-
-# Inspect local eligibility without contacting remotes.
-./target/debug/meshed --config /absolute/path/repos.json \
-  --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
-```
-
-`--check` validates configuration only. `--dry-run` checks local repository state and candidate eligibility. It writes diagnostic logs, owned locks and disposable validation storage, but does not fetch, merge, commit or push. Neither mode proves remote reachability, authentication or signing.
-
-A normal run omits `--check` and `--dry-run`. Review pending changes and configured destinations before enabling it. One repository failure does not prevent other entries from running; any repository or remote failure yields a nonzero exit. An occupied coordination lock reports a successful skip, which does not prove synchronization.
-
-See the [operations guide](docs/operators/operations.md) for the Node installation, fifteen-minute LaunchAgent, SSH-agent pinning, logs and recovery. Installation, scheduler changes and live migration require separate release approval. Source publication does not activate the Rust engine.
-
-## Architecture and direction
-
-- [Product](docs/spec/product.md), [technical contract](docs/spec/tech.md) and [operations contract](docs/spec/tech-operations.md) define current behavior and safety requirements.
-- [Delivery state](docs/spec/plan.md) separates implemented source from future features and live release gates.
-- [Design language](docs/spec/design.md) defines the approved cyberpunk direction for the planned desktop. The circuit M concept is reference material; production icons and accessibility acceptance remain future work.
-- [Rust source release](docs/releases/2026-11-21-rust-parity.md) records this publication scope. [Recovery evidence](docs/releases/2026-10-30-sync-recovery.md) records the earlier Node deployment.
-
-`repo-sync.mjs` is the Node engine. `crates/meshed-core` owns native configuration, Git processes, exclusion, candidate validation and reconciliation. `crates/meshed-cli` owns native CLI orchestration and LaunchAgent rendering. `repo-sync.test.mjs` exercises both engines.
-
-## Specification workflow
-
-The existing `.vibe/spec.json` selects the flat root at `docs/spec/`. Resolve it with `vibe-spec root`; use `vibe-spec lessons-for <tags>`, `vibe-spec validate` and `vibe-spec check-drift --pre-merge`. Existing workflow defaults remain unchanged.
-
-Durable decisions live in the root spec. Detailed feature designs/plans belong in `docs/superpowers/{specs,plans}/` on their implementation branches. Six unfinished proposal pairs remain preserved locally outside this publication; their stable feature/unit IDs and approval state remain authoritative. [SPEC.md](SPEC.md) is the compatibility entrypoint. Earlier root plans, activation and integration notes remain historical evidence.
+The durable spec lives in `docs/spec/`. Run `vibe-spec root` to locate it and `vibe-spec validate` to check it. Feature designs and implementation plans live under `docs/superpowers/{specs,plans}/` on their implementation branches. [Spec entry point](SPEC.md)
