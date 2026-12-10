@@ -1,59 +1,49 @@
 # Lessons
-
 ### Canonical paths in lock fixtures
 **Pattern:** A lock-exclusion test used macOS's `/var` alias while the runner hashed its canonical `/private/var` path. It placed a lock at the wrong name.
 **Rule:** Canonicalize fixture repository paths before constructing a pre-existing lock. Prove exclusion through unchanged HEAD and preserved lock bytes.
 **Tags:** repo-sync, locks, filesystem, testing
 **Date:** 2026-10-21
-
 ### Preserve staged versions
 **Pattern:** A file staged with version B and then reverted to HEAD's version A in the working tree lost B during automatic staging.
 **Rule:** Reject overlapping staged and unstaged paths before writing any real index. Never silently choose one version.
 **Tags:** repo-sync, filesystem
 **Date:** 2026-10-21
-
 ### Validate the whole candidate before grouped commits
 **Pattern:** An earlier group committed before a later untracked nested repository became a gitlink.
 **Rule:** Stage all proposed paths in an exclusive temporary index first. Reject gitlinks before any real index or HEAD changes. Use private temporary object storage too, so validation does not write the real object database.
 **Tags:** repo-sync, git, filesystem
 **Date:** 2026-10-21
-
 ### Sanitize inherited Git routing
 **Pattern:** GIT_DIR plus GIT_WORK_TREE made another clone's metadata appear to belong to the configured working tree.
 **Rule:** Remove repository-routing, index, object-directory and per-command config override variables before invoking Git. Add temporary overrides only inside the explicitly owned candidate-validation operation.
 **Tags:** repo-sync, git
 **Date:** 2026-10-21
-
 ### Repository identity and nested Git
 **Pattern:** An empty ChatGPT folder differed from the real vault. Directory-case and nested-repository assumptions produced incorrect initial diagnoses.
 **Rule:** Check canonical top-level, index entries, directory identity, and remote SHAs. A nested Git directory alone does not prove missing parent-tracked files.
 **Tags:** repo-sync, git
 **Date:** 2026-10-21
-
 ### Initial test and command failures
 **Pattern:** The new CLI was absent during the required initial test run. Host discovery also tried history before HEAD existed and encountered absent optional paths. Exa discovery omitted a required schema field twice. macOS denied a sandboxed crontab read; the approved read-only retry confirmed no crontab.
 **Rule:** Distinguish intentional TDD failures, missing optional resources, and access failures from repository defects. Check HEAD and path existence first. Supply both Exa `query` and `objective`. Never infer an empty schedule from a denied read.
 **Tags:** repo-sync, testing
 **Date:** 2026-10-21
-
 ### Automatic permission review timeout
 **Pattern:** The first central-file installation request timed out during automatic permission review. It did not execute. One permitted retry succeeded.
 **Rule:** Treat a permission-review timeout as an incomplete action, not evidence that the action is unsafe or installed. Retry only as authorized, then verify real installed outputs.
 **Tags:** repo-sync, tooling
 **Date:** 2026-10-21
-
 ### Verify scheduler activation and remote authentication separately
 **Pattern:** On 2026-10-22, launchctl reported no shared sync service and the production log directory was absent. GitHub mirror remained at aed20b95bc1ce356f3215162fea78c6289cabaa5. Enterprise SSH verification failed with Permission denied (publickey).
 **Rule:** Installed code and passing dry runs do not prove an active scheduler, successful remote pushes, or unattended SSH access. Report those states separately.
 **Tags:** repo-sync, operations
 **Date:** 2026-10-22
-
 ### Pin the active SSH agent in Git transport and launchd
 **Pattern:** Bitwarden exposed the expected key and direct SSH authenticated, but Git SSH children received the empty system launchd agent socket and denied publickey authentication. Explicit IdentityAgent authenticated immediately. The old LaunchAgent renderer also omitted SSH_AUTH_SOCK.
 **Rule:** Configure a verified absolute sshAuthSock. Pin IdentityAgent for transport and SSH_AUTH_SOCK for signing and the job environment. Preserve signing and require normal Bitwarden approval. Test the actual Git child environment and signed commits, not only ssh-add.
 **Tags:** repo-sync, git
 **Date:** 2026-10-22
-
 ### Activation regression evidence
 **Pattern:** Direct SSH and a temporary signed commit succeeded while Git transport denied publickey because its child selected a different socket. An environment-printing SSH wrapper proved the distinction; attempting to substitute /usr/bin/env directly was not a valid SSH-argument probe. The new sshAuthSock regression initially failed on the missing schema field.
 **Rule:** Trace the actual child environment with a compatible wrapper, then test explicit IdentityAgent and LaunchAgent EnvironmentVariables. Verify both remote SHAs and launchd's actual exit code. Passing tests and a dry run alone do not prove a live sync.
@@ -61,68 +51,56 @@
 **Date:** 2026-10-22
 
 ## Development setup and operational audit lessons
-
-
 ### Thread discovery limits
 **Pattern:** `list_threads({limit:60})` failed because the tool accepts at most 50 entries. The retry with `limit:50` succeeded.
 **Rule:** Keep `list_threads` requests at 50 entries or fewer. Validate tool results before using their contents.
 **Tags:** repo-sync, tooling
 **Date:** 2026-10-22
-
 ### Inspect configuration keys before audit scripts
 **Pattern:** A read-only status script assumed a `repositories` key and failed with `KeyError: 'repositories'`. The installed configuration uses `repos`; the corrected script succeeded.
 **Rule:** Inspect the actual configuration schema before writing an audit parser. Do not infer field names from prose.
 **Tags:** repo-sync, configuration, workflow
 **Date:** 2026-10-26
-
 ### Use terminal events to count sync attempts
 **Pattern:** A 60-second grouping heuristic merged nearby activation runs. The logs also advanced during the audit. Successful cached remote refs did not reflect later remote-side changes, and an empty scheduler stderr file concealed push failures logged on stdout.
 **Rule:** Count each repository attempt at its mirror result or repository-level failure. Freeze the audit endpoint, separate scheduler duplicates and dry runs, and count individual commit events. Treat cached refs and empty stderr as insufficient evidence of current remote health.
 **Tags:** repo-sync
 **Date:** 2026-10-26
-
 ### Independent writes to a push mirror
 **Pattern:** The Agents GitHub mirror received commit `8669868` after the last common snapshot. The local scheduler then rejected pushes because that remote work was absent locally.
 **Rule:** The original push-only version required manual reconciliation; this is superseded by the approved captured-tip fetch-and-merge cycle. Preserve both histories, inspect actual ancestry, and never treat cached refs as current remote evidence. Convert timestamps with `Europe/Stockholm` to account for daylight saving changes.
 **Tags:** repo-sync
 **Date:** 2026-10-26
-
 ### Codex project registration capability
 **Pattern:** Codex project tools exposed listing and membership changes but no project creation. Computer Use denied access to `com.openai.codex` for safety reasons.
 **Rule:** Prepare and verify the source folder, then have the user add it through Codex. Do not bypass the app restriction or edit Codex's internal registration files.
 **Tags:** repo-sync, tooling
 **Date:** 2026-10-26
-
 ### Fetch-and-merge test-first evidence
 **Pattern:** The approved reconciliation regressions failed for missing fetch, merge and barrier behavior before implementation; existing preservation checks passed. Exact counts are retained in the [release evidence](../releases/2026-10-26-fetch-merge.md#historical-regression-evidence).
 **Rule:** Use disposable writers and bare remotes to prove both histories converge, and use branch/index/file assertions to prove failed reconciliation cannot push or discard work. Keep the already-held ignored-file guarantee as a regression when adding merges.
 **Tags:** repo-sync, git, testing
 **Date:** 2026-10-26
-
 ### Reconciliation safety boundaries
 **Pattern:** Remote-only commits caused repeated push rejection. The new cycle fetches both branch tips, validates the captured trees, then saves and merges before pushing. Fetch failure must not create a partial local save, and conflicts must not trigger an automatic abort that could discard concurrent edits.
 **Rule:** Require both fetches, merge immutable validated tips on a clean tree, protect ignored files with `--no-overwrite-ignore`, preserve conflict state, and use Git history/operation markers for resumption. Recheck branch/HEAD and tree after merges and before pushes.
 **Tags:** repo-sync, git
 **Date:** 2026-10-26
-
 ### Disable saved resolution replay, not only index autoupdate
 **Pattern:** Independent review and a failing regression showed that `--no-rerere-autoupdate` leaves the index unmerged but still replaces conflict file content with an old cached resolution. The focused regression initially failed with `remembered resolution` instead of the two conflict sides.
 **Rule:** Run syncer merges with command-scoped `rerere.enabled=false`, keep conflict files and merge state intact, and preserve the repository's saved rerere configuration. Verify the behavior with a genuinely trained disposable rerere cache.
 **Tags:** repo-sync, filesystem
 **Date:** 2026-10-26
-
 ### Reject hidden branch merge strategies
 **Pattern:** A failing regression using `branch.main.mergeOptions=-s ours` showed that Git could report a successful two-parent merge and push it while omitting the remote tree's changes.
 **Rule:** Refuse non-empty custom per-branch mergeOptions during preflight instead of silently choosing a configured winner. Preserve the setting for manual review; do not change user Git configuration.
 **Tags:** repo-sync, git
 **Date:** 2026-10-26
-
 ### Verify the installed release and real convergence
 **Pattern:** Passing development checks did not update the installed service. Installing the approved release restored convergence while preserving both histories. Exact counts and deployment observations are retained in the [release evidence](../releases/2026-10-26-fetch-merge.md#historical-regression-evidence).
 **Rule:** Distinguish tested source from installed code. Acquire runner exclusion, preserve a rollback copy, verify the installed hash, and prove a real completed scheduler cycle plus exact remote heads before claiming an operational fix.
 **Tags:** repo-sync, operations
 **Date:** 2026-10-27
-
 ### Git metadata has a separate sandbox boundary
 **Pattern:** Publication had write access to the project directory, but `git remote add origin` failed with `could not lock config file .git/config: Operation not permitted` before making a Git change.
 **Rule:** Check actual Git state after a sandbox denial and retry the user-authorized metadata operation with the required elevation. Parent directory write permission does not prove `.git` metadata is writable.
@@ -273,6 +251,12 @@
 **Tags:** repo-sync, spec, publication, parity
 **Date:** 2026-11-21
 
+### Verify live Git access before a scheduler swap
+**Pattern:** The approved Rust candidate and all local pins matched. Both `origin` heads matched their local branches, while both configured GitHub mirror probes returned `Repository not found`. The GitHub connector could see both repositories. An SSH identity probe stopped at its scheme assertion because the mirror URLs use HTTPS with the macOS Keychain helper.
+**Rule:** Check the actual URL scheme before probing credentials. Verify every required branch through the installed Git transport before replacing the scheduler. Treat connector visibility as separate evidence. Preserve the running job and pending work when live transport cannot satisfy the approved cutover.
+**Tags:** repo-sync, operations, release, credentials, git
+**Date:** 2026-11-21
+
 ### Check launchd admission separately from job execution
 **Pattern:** The isolated scheduler rehearsal's first sandboxed bootstrap returned `Bootstrap failed: 5: Input/output error`. Plist lint and absence of the temporary job confirmed no successful activation; a narrow unsandboxed retry then completed the disposable cycle/failure/rollback checks.
 **Rule:** Verify plist validity and the exact temporary label before retrying scheduler admission. Record the tested binary hash, observed exits and cleanup; keep disposable rehearsal evidence separate from installed-runtime or live-remote claims.
@@ -290,3 +274,27 @@
 **Rule:** Keep edited spec dates current and run history-aware validation in the actual signed checkout. Use the exact committed archive for publication drift when unfinished proposals remain local; archive-only validation cannot inspect commit dates.
 **Tags:** repo-sync, spec, publication, validation
 **Date:** 2026-11-21
+
+### Rebase roadmap edits on the current spec
+**Pattern:** A batched roadmap update failed to match a release-gate bullet. Review caught continuous sync depending on an undelivered checkpoint producer, storage treating all verified commits as checkpoints, and enrollment wording that could imply keeping the source worktree on its original branch.
+**Rule:** Re-read the exact section after a failed patch. Verify feature IDs, dependencies and links. Keep storage receipts independent of history policy. State which existing branch refs survive enrollment and when the approved checkpoint branch switch occurs.
+**Tags:** repo-sync, planning, spec, validation
+**Date:** 2026-11-21
+
+### Continue checks when RTK tracking is unavailable
+**Pattern:** The installed RTK binary reported its version, but the tracking database failed to open in the restricted environment.
+**Rule:** Verify the binary and tracking separately. Run the underlying read-only commands when the tracking database cannot initialize.
+**Tags:** repo-sync, workflow, verification
+**Date:** 2026-11-21
+
+### Check signing inputs and use ordinary script names
+**Pattern:** A signature probe lacked a local allowed-signers file. A snapshot-copy loop used zsh's special `path` variable, which changed `PATH` and stopped `cp`.
+**Rule:** Verify SSH signatures with the configured public signing key and a temporary allowed-signers file when needed. Use task-specific shell variable names and inspect partial snapshot state before retrying.
+**Tags:** repo-sync, publication, signing, workflow
+**Date:** 2026-11-22
+
+### Verify PR metadata after a connector fallback
+**Pattern:** The PR update connector reported a missing repository field even though the call supplied its declared parameter. The PR body stayed unchanged.
+**Rule:** Read the current PR before retrying a failed write. For connector input errors, use the authenticated CLI with a body file, pin the PR head and base, and read the saved body back.
+**Tags:** repo-sync, github, publication, workflow
+**Date:** 2026-11-22
