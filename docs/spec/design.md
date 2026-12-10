@@ -5,7 +5,7 @@ name: Meshed
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
-updated: 2026-12-09
+updated: 2026-12-10
 colors:
   primary: "#35E7FF"
   secondary: "#F36BFF"
@@ -152,6 +152,12 @@ The theme never changes authorization, status precedence, preview/apply semantic
 - Use only brief purposeful transitions. Respect reduced motion by removing nonessential animation; avoid continuous pulses, scan lines, glitch effects, flicker, fake terminal streams and animated backgrounds.
 - Keep the base brand mark legible in monochrome and both menu bar appearances. Native tray status may use monochrome variants, badges or adjacent labels; never require neon color to distinguish states.
 - Keep all runtime presentation assets local. Do not add remote font loads or a styling dependency merely to express this identity.
+
+## Status surfaces
+
+The terminal and macOS clients read the same daemon state. Show local connectivity and pending changes, the last verified cloud revision and time, and optional GitHub delivery separately. Show stale state and the reason for a failure in text. The first view fits the most important state and last verified time, with details one action away.
+
+The Rust TUI follows the user's terminal palette and keeps every state readable with colors disabled. The menu bar uses a simplified template icon, an accessible status name and compact native labels. Closing either client leaves the service running.
 
 ## Feature Design Index
 

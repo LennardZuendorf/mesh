@@ -1,13 +1,13 @@
 ---
 type: entrypoint
 scope: technical
-children: [tech-operations.md]
-updated: 2026-12-09
+children: [tech-operations.md, tech-release.md, tech-cloud.md]
+updated: 2026-12-10
 ---
 
 # Meshed — Technical contract
 
-This is the implementation contract for the [product](product.md). Node.js runs the installed service. The native Rust engine implements the same version 1 configuration and Git workflow in the development project. [Operations](tech-operations.md) governs exclusion, recovery, release and evidence across every component. The shared [design contract](design.md) owns presentation conventions for the planned clients.
+This is the implementation contract for the [product](product.md). Node.js runs the installed service. The native Rust engine implements the same version 1 configuration and Git workflow in the development project. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
 
 ## Implemented surfaces
 
@@ -64,19 +64,21 @@ Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, 
 
 Repository failures do not stop other entries. Any repository/remote failure yields nonzero exit. An occupied coordination lock reports a skip and can exit successfully; a skip never proves synchronization. Failures may appear on stdout as well as stderr. Count attempts by terminal events rather than duplicate scheduler copies.
 
-Run both Node syntax checks and the entire disposable integration suite with JavaScript selected by default and Rust selected explicitly. Run workspace Rust tests, formatting and Clippy. Dated counts are evidence for their source revision. Operational claims also require [live verification](tech-operations.md#release-and-observed-status).
+The [release contract](tech-release.md) defines source verification and the evidence required for installed execution and live delivery.
 
 ## Planned application architecture
 
-One long-running per-user daemon owns the Rust sync engine, schedule and repository queue. The CLI, Tauri menu bar client, terminal UI and later local stdio MCP adapter communicate with it over an authenticated owner-only Unix socket. The first release keeps control local to that socket.
+One long-running per-user daemon owns the Rust sync engine, schedule and repository queue. The CLI, Tauri menu bar client, terminal UI and later local stdio MCP adapter communicate with it over an authenticated owner-only Unix socket. Local control stays private to that socket. The separate [cloud gateway](tech-cloud.md) authenticates remote clients and routes requests.
 
 The daemon/registry milestone provides a structured status snapshot and ordered updates. For each repository, report the current phase, each destination’s observed outcome and failure reason if present, and the last verified delivery time when known. When one destination accepts a commit and another rejects it, the repository result is partial.
 
 The read-only status clients subscribe from the snapshot sequence so a change between reading and subscribing is recoverable. On disconnect, wake, daemon restart or a sequence gap, mark the previous observation stale and obtain a fresh snapshot before reporting current state. Closing a subscription leaves Git work and the schedule running. The daily-history milestone later adds checkpoint and daily-publication observations.
 
-Use the Git CLI to preserve transport, signing, credentials and hooks. Resolve supported toolchain/dependency releases against official documentation at implementation and retain lockfiles. Historical machine versions are not requirements. Proposed choices include Tauri v2, the official Rust MCP SDK and TypeScript/Vite.
+Use the Git CLI to preserve transport, signing, credentials and hooks. Resolve supported toolchain/dependency releases against official documentation at implementation and retain lockfiles. Historical machine versions are not requirements. Use Rust for both status clients. Revisit the retained Tauri and web UI proposal for the minimal native menu bar increment. Choose the host framework and applicable official Rust MCP SDK during feature design.
 
-The registry generalizes version-1 dual destinations into an ordered enabled-target list. Target changes use revision-bound previews and exact URL/ref, identity, ancestry, transport and namespace checks. Enabled reconciliation targets form the fetch barrier; all required targets participate in full-success evidence. Reject overlapping enrollment and independent source worktrees sharing a Git common directory. Credentials stay in existing Git/SSH systems.
+The MCP and CLI file interfaces use enrolled roots, paths, and opaque revisions. Git stores and transports file history behind that interface. The [cloud contract](tech-cloud.md) stages a live-device writer first and defines the invariants for later cloud commits.
+
+The registry generalizes version-1 dual destinations into an ordered enabled-target list. Target changes use revision-bound previews and exact URL/ref, identity, ancestry, transport and namespace checks. Reject overlapping enrollment and independent source worktrees sharing a Git common directory. Credentials stay in existing Git/SSH systems. The [cloud contract](tech-cloud.md#synchronization-and-publication) defines fetch barriers and delivery for the new layout.
 
 One writer device owns source checkpoint branches and a separate publisher worktree. Capture immutable checkpoint boundaries, reconcile daily branches in order and apply checkpoint ranges with three-way conflict detection. Keep covered checkpoint baselines separate from publication parents. Never replace the publisher's full tree or merge checkpoint ancestry into daily history.
 
@@ -84,6 +86,6 @@ Git history, markers and owned refs establish idempotent publication. Reconcile 
 
 The 2026-10-28 policy exception permits only exact, owned, fully covered checkpoint-ref deletion after the youngest checkpoint is at least 24 elapsed hours old: `--force-with-lease=<owned-ref>:<expected-oid>` with an empty-source deletion refspec, never a branch update. Require verified replacement-epoch delivery, matching ownership/tips and no pending/unexpected work. Local deletion compares the old OID. Retention remains unimplemented, opt-in, disabled by default and subject to implementation and separate live ship approval. No broad pruning or daily-history rewrite is authorized.
 
-The planned file service uses descriptor-scoped roots, per-operation grants, revision checks, exclusive temporary outputs and the shared queue. Reject traversal, symlink escapes and Git metadata access. Moves stay same-root/same-filesystem to an absent destination; unsupported moves fail without copy/delete fallback. Recoverable deletion requires durable ownership of content/metadata outside synced roots before removal. Interruption tests must prove a recoverable copy remains.
+The planned file service uses descriptor-scoped roots, per-operation grants, revision checks, exclusive temporary outputs and the shared queue. Reject traversal, symlink escapes and Git metadata access. Moves stay same-root/same-filesystem to an absent destination; unsupported moves fail without copy/delete fallback. Recoverable deletion requires durable ownership of content/metadata outside synced roots before removal. Interruption tests must prove a recoverable copy remains. Remote clients use the [same grants and mutation authority](tech-cloud.md#file-routing).
 
 Reviewed cutover previews branch/permission/configuration changes, preserves original executable/configuration and hands scheduling to one backend under exclusion. Rollback checks later edits and branch/worktree/remote state; it cannot blindly restart legacy sync on a checkpoint branch. The [delivery sequence](plan.md#feature-sequence) retains implementation gates.

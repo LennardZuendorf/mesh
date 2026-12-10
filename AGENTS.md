@@ -24,11 +24,16 @@
 - Require a clean resolved checkpoint containing verified daily publication before checkpoint-epoch rollover.
 - Keep covered checkpoint boundaries separate from daily publication parents; test multi-day catch-up with independent remote work.
 - Pin the verified SSH agent socket for Git transport and scheduled signing. Test actual Git children, not just ssh-add.
+- Verify all required live branches through their configured Git transport before a scheduler swap. Connector visibility does not prove that the installed Git credentials can reach a mirror.
 - Rebaseline port plans against every current test; route custom-environment service invocations through the selected engine and adapt executable-identity assertions explicitly.
 - Reject configured parent segments when lexical and physical resolution select different roots. Use the verified canonical path for the repository lock and Git subprocesses.
 - Drive Git stdin independently of output EOF, bound combined capture before append, and use heap buffers for nested async calls. Test process cleanup with bounded waits and live descendants.
 - Verify shared parity by case name against a fixed binary. Distinguish filesystem capability limits from passing worktree tests and preserve actual Git byte transport coverage.
 - Use client/idempotency-key/payload for mutation replay, and carry snapshot sequence through event subscription. Assign each cross-feature adapter to a producing unit.
+- Keep cloud Git receipts independent of checkpoint policy. Verify that named feature gates deliver each producer before a downstream consumer starts.
+- Use the underlying read-only commands if the RTK tracking database cannot initialize.
+- Check SSH commit signatures with an explicit allowed-signers file. Use task-specific shell variables and inspect a partial publication copy before retrying.
+- Pin the PR head and base before falling back to the authenticated CLI for connector input errors. Verify the saved metadata afterward.
 - Keep shared visual tokens in the root design spec; follow exact feature artifact links and verify real icon/accessibility evidence separately from concept images.
 
 ## Development project rules
