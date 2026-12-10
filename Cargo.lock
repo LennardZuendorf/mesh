@@ -309,6 +309,7 @@ dependencies = [
  "libc",
  "meshed-core",
  "serde_json",
+ "sha2",
  "tempfile",
  "time",
  "tokio",

@@ -6,7 +6,7 @@ Meshed keeps a local Git folder and two remotes in sync. You can edit files loca
 
 ## How syncing works today
 
-The Node.js CLI and the native Rust CLI implement the same version 1 sync workflow. A normal sync invocation runs one cycle. On macOS, a per-user LaunchAgent can run it every 15 minutes while you’re logged in and the Mac is awake.
+The Rust CLI implements the version 1 sync workflow. A normal sync invocation runs one cycle. On macOS, a per-user LaunchAgent can run it every 15 minutes while you’re logged in and the Mac is awake.
 
 1. Fetch the configured branch from both remotes and validate both tips. If either fetch fails, the cycle stops for that repository before creating a commit.
 2. Save eligible local changes using the repository’s ignore rules, commit hooks, and signing policy. If a file has overlapping staged and unstaged changes, Meshed stops so you can choose what to keep.
@@ -30,10 +30,10 @@ The status clients come immediately after the daemon and registry. Daily history
 
 ## Configure and run
 
-From the repository root, validate the included example with Node.js 24 or newer. This command checks the configuration schema without accessing the example repository or contacting its remotes.
+From the repository root, validate the included example with the pinned Rust toolchain. This command checks the configuration schema without accessing the example repository or contacting its remotes.
 
 ```sh
-node repo-sync.mjs --config ./repos.brain.json --check
+cargo run --locked --bin meshed -- --config ./repos.brain.json --check
 ```
 
 For a local trial, copy the example to a private location outside the checkout. Set the repository ID, absolute path to a disposable Git working folder, attached branch, commit message, and expected URLs for its `origin` and `mirror` remotes. The second example shows how to group changes by directory within one repository entry. [Full configuration example](repos.brain.json) · [Grouped repository entry](repos.agents.example.json)
@@ -41,30 +41,26 @@ For a local trial, copy the example to a private location outside the checkout. 
 Replace the paths below with your trial configuration and private state and log directories. A dry run checks local state and change eligibility. It uses temporary locks, validation storage, and logs. A dry run leaves remote reachability, authentication, and signing untested.
 
 ```sh
-node repo-sync.mjs --config /absolute/path/repos.json \
+cargo run --locked --bin meshed -- --config /absolute/path/repos.json \
   --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
 ```
 
-**Running either CLI without arguments loads the default configuration at `~/.config/repo-sync/repos.json` and can commit, merge, and push every configured repository.** Review the pending changes and destinations before a normal run. Pass `--repo ID` to select one repository. Both CLIs support the same options. The operations guide covers LaunchAgent setup, SSH-agent selection, logs, and recovery. [Operator guide](docs/operators/operations.md)
+**Running the CLI without arguments loads the default configuration at `~/.config/repo-sync/repos.json` and can commit, merge, and push every configured repository.** Review the pending changes and destinations before a normal run. Pass `--repo ID` to select one repository. The operations guide covers LaunchAgent setup, SSH-agent selection, logs, and recovery. [Operator guide](docs/operators/operations.md)
 
 <a id="development"></a>
 
 ## Build and verify
 
-The full checks use macOS, Node.js 24 or newer, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile. The Node CLI uses only built-in modules.
+The full checks use macOS, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile.
 
 ```sh
-node --check repo-sync.mjs
-node --check repo-sync.test.mjs
-env -u MESHED_ENGINE -u MESHED_BIN node --test repo-sync.test.mjs
 cargo build --workspace --locked
-MESHED_ENGINE=rust node --test repo-sync.test.mjs
 cargo test --workspace --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-The shared tests use disposable working folders and local bare remotes. The Rust run uses `target/debug/meshed` by default. Set `MESHED_BIN` to the absolute executable path if you use a custom Cargo target directory. You can also use the built executable in place of `node repo-sync.mjs` in the configuration examples above. [Parity checks and platform limits](docs/operators/rust-parity.md)
+Cargo integration tests run the compiled CLI against disposable working folders and local bare remotes. [Parity checks and platform limits](docs/operators/rust-parity.md)
 
 ## Repository guide
 
@@ -72,7 +68,7 @@ The shared tests use disposable working folders and local bare remotes. The Rust
 | --- | --- |
 | [meshed-core](crates/meshed-core) | Rust configuration, Git processes, locks, change validation, and reconciliation |
 | [meshed-cli](crates/meshed-cli) | Rust command-line entry point and LaunchAgent rendering |
-| [repo-sync.mjs](repo-sync.mjs) and [repo-sync.test.mjs](repo-sync.test.mjs) | Node engine and shared integration suite |
+| [CLI integration tests](crates/meshed-cli/tests) | End-to-end sync and scheduler coverage |
 | [Product spec](docs/spec/product.md) and [operations contract](docs/spec/tech-operations.md) | Product direction, sync guarantees, recovery, and release gates |
 
 The durable spec lives in `docs/spec/`. Run `vibe-spec root` to locate it and `vibe-spec validate` to check it. Feature designs and implementation plans live under `docs/superpowers/{specs,plans}/` on their implementation branches. [Spec entry point](SPEC.md)

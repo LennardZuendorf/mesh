@@ -39,7 +39,7 @@
 ## Development project rules
 
 - Develop in `/Users/lennarddib/Development/repo-sync`; the installed runtime is a separate copy.
-- Run `node --check repo-sync.mjs`, `node --check repo-sync.test.mjs`, and `node --test repo-sync.test.mjs` before claiming verification.
+- Run the locked Cargo workspace build and tests, formatting check and Clippy with warnings denied before claiming verification.
 - Do not run the executable against its default live configuration during development checks. Use disposable test repositories.
 - Install a development version or change the running scheduler only after a reviewed release and explicit approval.
 - Create commits only on an explicit user request. The development remote is `https://github.com/LennardZuendorf/meshed.git`, branch `main`.

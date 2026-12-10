@@ -88,7 +88,7 @@ components:
 
 ## Overview
 
-Meshed uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
+Meshed uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Rust service has no desktop UI.
 
 The user selected the cyberpunk direction and the angular circuit **M**. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
 

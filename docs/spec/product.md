@@ -11,7 +11,7 @@ Meshed is evolving into a file sync and access engine for enrolled folders. Peop
 
 ## Running service
 
-The current product is the Node.js Repo Sync CLI with a per-user macOS schedule. It saves eligible local changes and reconciles one configured branch with exactly `origin` and `mirror`. Either destination may receive independent commits or merged PRs. A successful cycle incorporates both captured histories and publishes the same resulting commit to both destinations.
+The current product is the Rust Meshed CLI with a per-user macOS schedule. It saves eligible local changes and reconciles one configured branch with exactly `origin` and `mirror`. Either destination may receive independent commits or merged PRs. A successful cycle incorporates both captured histories and publishes the same resulting commit to both destinations.
 
 - **Preserve work.** Keep tracked source, ignored files, staged versions, unrelated staged groups, signing, hooks and credential policy intact. Reject ambiguous overlapping versions.
 - **Fetch before saving.** Both fetches must succeed and pass validation before synchronization creates a local commit, merges or pushes. Other repositories may still run when one is blocked.
@@ -22,7 +22,7 @@ The current product is the Node.js Repo Sync CLI with a per-user macOS schedule.
 
 The CLI provides configuration checks, repository selection, local dry runs and scheduler rendering. The schedule attempts synchronization every 15 minutes while logged in and awake. Sleeping intervals are skipped. An occupied coordination lock produces a reported skip; age or an absent process does not authorize removal.
 
-The native Rust CLI implements the same version 1 sync operations in the development project. Its [parity checks](../operators/rust-parity.md) exercise the same scenarios against both engines. The [release gates](plan.md#verification-and-release-gates) control deployment.
+The [Cargo integration suite](../operators/rust-parity.md) exercises the compiled CLI against disposable Git repositories. The [release gates](plan.md#verification-and-release-gates) control deployment.
 
 ## Approved application direction
 

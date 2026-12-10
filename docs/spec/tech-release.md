@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: release
 covers: source verification, installation, scheduler handoff, live Git access, rollback
-updated: 2026-11-22
+updated: 2026-12-10
 ---
 
 # Meshed — Release and cutover
@@ -14,7 +14,7 @@ This topic defines how Meshed verifies source, changes an installed service, and
 
 ### Source verification
 
-Verify the exact publication tree. Run both Node syntax checks and the complete shared suite against Node and Rust with disposable repositories, two bare remotes, and isolated configuration, state and logs. Verify the selected executable and its CLI output. Run the Rust workspace tests, formatting, Clippy and a locked build. Check whitespace, spec validation and pre-merge drift on the publication tree. Run history-aware validation in the signed checkout.
+Verify the exact publication tree. Run the complete Rust CLI integration suite with disposable repositories, two bare remotes, and isolated configuration, state and logs. Verify the selected executable and its CLI output. Run the Rust workspace tests, formatting, Clippy and a locked build. Check whitespace, spec validation and pre-merge drift on the publication tree. Run history-aware validation in the signed checkout.
 
 Rehearse scheduler changes with a disposable job. Record the candidate artifact identity, a completed scheduled run, preservation after a failed required fetch, and rollback. Keep fixtures separate from installed configuration. A checked plist and a successful disposable rehearsal establish source and deployment evidence for that candidate. Live verification has its own acceptance criteria below.
 

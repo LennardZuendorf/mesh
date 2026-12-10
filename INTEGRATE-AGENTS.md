@@ -36,9 +36,10 @@ Each entry requires a unique ID and absolute path, a branch, a commit subject, a
 ## 3. Check without changing Agents
 
 ```bash
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --check
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --repo agents --dry-run
-node --test "$HOME/.local/share/repo-sync/repo-sync.test.mjs"
+"$HOME/.local/share/repo-sync/meshed" --check
+"$HOME/.local/share/repo-sync/meshed" --repo agents --dry-run
+# From the Meshed source checkout
+cargo test --workspace --locked
 ```
 
 Confirm the dry run succeeds and reports the expected pending paths. A dry run does not test network credentials, hooks, or signing. Resolve those before scheduling. Do not disable SSH signing to bypass an unavailable key.
@@ -48,7 +49,7 @@ Confirm the dry run succeeds and reports the expected pending paths. A dry run d
 This command commits eligible staged and unstaged files and pushes the final snapshot to both remotes:
 
 ```bash
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --repo agents
+"$HOME/.local/share/repo-sync/meshed" --repo agents
 git -C "$HOME/Development/agents" rev-parse HEAD
 git -C "$HOME/Development/agents" ls-remote origin refs/heads/main
 git -C "$HOME/Development/agents" ls-remote mirror refs/heads/main

@@ -1,25 +1,6 @@
-# Rust sync engine parity
+# Rust sync engine verification
 
-The native `meshed` CLI implements the version 1 Git sync workflow. The installed macOS service uses the Node CLI. Both engines use the same Git executable, configuration shape, repository checks and reconciliation order.
-
-## Run the checks
-
-From the repository root, use Node 24 or newer, `/usr/bin/git` and the Rust toolchain pinned in `rust-toolchain.toml`.
-
-```sh
-node --check repo-sync.mjs
-node --check repo-sync.test.mjs
-env -u MESHED_ENGINE -u MESHED_BIN node --test repo-sync.test.mjs
-cargo build --workspace --locked
-MESHED_ENGINE=rust node --test repo-sync.test.mjs
-cargo test --workspace --locked
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-```
-
-The test harness selects JavaScript by default and looks for Rust at `target/debug/meshed`. Set `MESHED_BIN` to the absolute binary path when building into a custom Cargo target directory. Unknown engines and missing Rust binaries fail before fixture setup. The harness supplies an isolated home, explicit configuration, state and log paths, and disposable local Git remotes.
-
-LaunchAgent tests parse the program arguments. JavaScript uses the canonical Node executable and script. Rust uses the canonical native executable. Both retain the config, state and log arguments, the 900-second interval and the configured SSH socket.
+Run the locked Cargo build, workspace tests, formatting and Clippy from the repository root. The CLI integration tests exercise the compiled binary using isolated repositories and two local bare remotes. [Build commands](../../README.md#build-and-verify)
 
 ## Verification on 2026-11-20
 

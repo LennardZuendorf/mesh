@@ -7,7 +7,7 @@ updated: 2026-12-10
 
 # Meshed — Delivery state
 
-The Node service implements the [running product](product.md#running-service) and [technical contract](tech.md). Its staging repair and inspected recovery are released. The native Rust CLI has passed [source parity verification](../operators/rust-parity.md) in the development project. The ship gate remains separate.
+The Rust CLI implements the [running product](product.md#running-service) and [technical contract](tech.md). Its staging repair and inspected recovery are released. The workspace includes native [CLI integration tests](../operators/rust-parity.md). The ship gate remains separate.
 
 ## Delivered surfaces
 
@@ -42,7 +42,7 @@ The proposed first release uses self-hosted storage, read-only cloud fallback, a
 ## Verification and release gates
 
 - Implement test-first in disposable repositories. Preserve current safety cases, hooks and signing. Record failed commands/late defects in [lessons](lessons.md); refresh the active-rules digest.
-- Run both Node syntax checks and the full suite against both engines. Run workspace Rust formatting, lint, test and build checks. Run spec validation, pre-merge drift and whitespace checks on the publication snapshot. Retire completed feature documents after promotion and preserve unfinished proposals for their implementation branches.
+- Run workspace Cargo tests, including the CLI integration suite, plus formatting, lint and locked build checks. Run spec validation, pre-merge drift and whitespace checks on the publication snapshot. Retire completed feature documents after promotion and preserve unfinished proposals for their implementation branches.
 - Resolve supported desktop dependencies at implementation and add type, test and build checks for that feature.
 - Exercise the first status milestone with disposable destinations. Have `origin` accept a commit and `mirror` reject it. Check the menu bar attention cue and terminal detail against both observed outcomes. After sleep or a daemon restart, both clients must mark cached results stale until they receive a fresh snapshot. Close both clients during a run and verify the daemon finishes it and starts the next scheduled cycle.
 - Apply the shared [design contract](design.md) to both clients. Verify keyboard navigation and readable status with terminal colors disabled. Produce vector identity assets and simplified monochrome tray icons, and check their appearance on macOS at the first menu bar milestone. Check semantic contrast, keyboard focus and reduced motion as each desktop surface ships.

@@ -3,12 +3,12 @@ type: tech-topic
 parent: tech.md
 scope: operations
 covers: exclusion, recovery, privacy, conflict preservation
-updated: 2026-11-22
+updated: 2026-12-10
 ---
 
 # Meshed — Operations and recovery
 
-These contracts govern every writer and deployment boundary in the [technical root](tech.md). The Node CLI refuses unsafe state. Inspected recovery is a separately approved operator procedure, not an implemented automatic reclamation or conflict-resolution service.
+These contracts govern every writer and deployment boundary in the [technical root](tech.md). The Rust CLI refuses unsafe state. Inspected recovery is a separately approved operator procedure, not an implemented automatic reclamation or conflict-resolution service.
 
 ## Owned exclusion and recovery
 

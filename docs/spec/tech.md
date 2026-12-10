@@ -7,21 +7,20 @@ updated: 2026-12-10
 
 # Meshed — Technical contract
 
-This is the implementation contract for the [product](product.md). Node.js runs the installed service. The native Rust engine implements the same version 1 configuration and Git workflow in the development project. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
+This is the implementation contract for the [product](product.md). The Rust CLI implements the version 1 configuration and Git workflow. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
 
 ## Implemented surfaces
 
 | Place | Responsibility |
 |---|---|
-| +code: `repo-sync.mjs` | Configuration, exclusion, Git process policy, grouped saves, reconciliation and CLI |
-| +code: `repo-sync.test.mjs` | Disposable repositories/bare remotes; preservation, failure and PR-merge regressions |
+| +code: `crates/meshed-cli/tests/shared.rs` | CLI integration tests with disposable repositories and bare remotes |
 | `crates/meshed-core` | Native Git subprocesses, lock receipts, candidate validation and version 1 reconciliation |
 | `crates/meshed-cli` | Native CLI, LaunchAgent rendering and signal handling |
 | `repos.brain.json`, `repos.agents.example.json` | Installation examples; active configuration stays outside source |
 | `README.md` | Operating commands and schedule/recovery instructions |
 | `docs/releases/` | Dated source, installation and runtime evidence |
 
-Both engines use `/usr/bin/git`. The Node CLI requires Node.js 24 or newer. Rust development uses the pinned toolchain and Cargo lockfile. The [parity checks](../operators/rust-parity.md) cover both engines.
+Meshed uses `/usr/bin/git`, the pinned Rust toolchain and the Cargo lockfile. [Verification](../operators/rust-parity.md)
 
 ## Configuration and identity — R1
 
@@ -39,7 +38,7 @@ Remove inherited Git routing/index/object/config overrides before invoking Git. 
 
 ## Local saves and path safety — R3
 
-Collect cached, working-tree and eligible untracked paths with NUL-delimited output and literal pathspec input. Filter the terminal empty record and sort by locale-independent byte comparison. Preserve ignored files and tracked files beneath ignored parents. Rust carries raw Unix path bytes through Git and the filesystem. JavaScript decodes Git output as UTF-8.
+Collect cached, working-tree and eligible untracked paths with NUL-delimited output and literal pathspec input. Filter the terminal empty record and sort by locale-independent byte comparison. Preserve ignored files and tracked files beneath ignored parents. Rust carries raw Unix path bytes through Git and the filesystem.
 
 Refuse staged/unstaged overlap. Use `lstat` to detect recreated cached deletions, including dangling symlinks; only `ENOENT` proves absence. Guard before candidate validation, before staging each real group and immediately before its selected commit. A previous group's hook may recreate the next group's path.
 

@@ -2,9 +2,9 @@
 
 ## Installed tool reference
 
-The shared tool lives at `~/.local/share/repo-sync/repo-sync.mjs`.
+The shared tool lives at `~/.local/share/repo-sync/meshed`.
 Configuration lives at `~/.config/repo-sync/repos.json`.
-Node.js 24 or newer and `/usr/bin/git` are required. No npm packages are required.
+The installed Rust binary requires `/usr/bin/git`.
 
 A configured `com.lennarddib.repo-sync` LaunchAgent reads the selected configuration every 900 seconds.
 Verified activation and commit IDs are recorded in [ACTIVATION.md](../../ACTIVATION.md). The Agents integration guide is [INTEGRATE-AGENTS.md](../../INTEGRATE-AGENTS.md).
@@ -12,10 +12,11 @@ Verified activation and commit IDs are recorded in [ACTIVATION.md](../../ACTIVAT
 ## Commands
 
 ```bash
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --check
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --dry-run
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --repo brain --dry-run
-node --test "$HOME/.local/share/repo-sync/repo-sync.test.mjs"
+"$HOME/.local/share/repo-sync/meshed" --check
+"$HOME/.local/share/repo-sync/meshed" --dry-run
+"$HOME/.local/share/repo-sync/meshed" --repo brain --dry-run
+# From the Meshed source checkout
+cargo test --workspace --locked
 ```
 
 `--check` validates configuration only. `--dry-run` checks local repository state and reports the changed-path count and planned fetch/merge steps. It does not fetch, contact remotes, merge, change refs, or change the real index, object database, commits, or remote branches. Remote state, authentication, and signing are not tested. It writes diagnostic logs, temporary locks, and a disposable candidate index/object directory outside the repository.
@@ -23,7 +24,7 @@ node --test "$HOME/.local/share/repo-sync/repo-sync.test.mjs"
 The following command operates on a real repository. The installed CLI fetches, commits local edits, merges remote changes, and pushes. Run it only after approving the pending changes:
 
 ```bash
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --repo brain
+"$HOME/.local/share/repo-sync/meshed" --repo brain
 ```
 
 Omit `--repo` to process every configured repository. One repository failure does not prevent another repository from running. The command exits nonzero if any repository or remote failed. An occupied sync lock reports a skipped run and exits successfully. A skipped run does not prove either remote is current.
@@ -56,15 +57,15 @@ Enable this schedule only after the verification-to-ship approval and a successf
 
 ```bash
 mkdir -p "$HOME/Library/Logs/repo-sync" "$HOME/Library/LaunchAgents"
-node "$HOME/.local/share/repo-sync/repo-sync.mjs" --render-launch-agent > "$HOME/Library/LaunchAgents/com.lennarddib.repo-sync.plist"
+"$HOME/.local/share/repo-sync/meshed" --render-launch-agent > "$HOME/Library/LaunchAgents/com.lennarddib.repo-sync.plist"
 plutil -lint "$HOME/Library/LaunchAgents/com.lennarddib.repo-sync.plist"
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.lennarddib.repo-sync.plist"
 launchctl print "gui/$(id -u)/com.lennarddib.repo-sync"
 ```
 
-Rendering records the absolute Node executable and script path. The optional global `sshAuthSock` setting also pins the SSH agent socket in both Git's SSH transport and the LaunchAgent environment. Use the verified absolute socket path for your SSH agent. This keeps background jobs on Bitwarden instead of the empty system agent. No private key is copied or exported.
+Rendering records the absolute path of the Meshed executable. The optional global `sshAuthSock` setting also pins the SSH agent socket in both Git's SSH transport and the LaunchAgent environment. Use the verified absolute socket path for your SSH agent. This keeps background jobs on Bitwarden instead of the empty system agent. No private key is copied or exported.
 
-Re-render and reload the LaunchAgent if that Node installation or socket path changes. The agent runs once on load and then every 900 seconds. It runs while logged in, including screen lock. It does not prevent sleep. Sleeping intervals are skipped. Later awake intervals resume normal attempts. Logging out stops this user agent until the next login.
+Re-render and reload the LaunchAgent if the executable path or socket path changes. The agent runs once on load and then every 900 seconds. It runs while logged in, including screen lock. It does not prevent sleep. Sleeping intervals are skipped. Later awake intervals resume normal attempts. Logging out stops this user agent until the next login.
 
 Bitwarden must remain available and permit SSH-agent use. Unlock or authorization prompts can block a run. The tool reports failures and retries later. It never bypasses approval or falls back to unsigned commits. See [Bitwarden's SSH agent documentation](https://bitwarden.com/help/ssh-agent/).
 
