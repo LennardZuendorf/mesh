@@ -2,8 +2,8 @@
 type: tech-topic
 parent: tech.md
 scope: operations
-covers: exclusion, recovery, privacy, release, observed status
-updated: 2026-11-21
+covers: exclusion, recovery, privacy, conflict preservation
+updated: 2026-11-22
 ---
 
 # Meshed — Operations and recovery
@@ -38,15 +38,7 @@ Validate the complete combined tree privately: real producer/consumer tests, rou
 
 ## Release and observed status
 
-Development source, installed executable/configuration and scheduler/runtime are separate boundaries. Plans and passing tests prove neither installation nor execution. Do not run the development CLI against its default live configuration for checks.
-
-The source gate runs both Node syntax checks, the full shared integration suite against both engines, Rust workspace tests, formatting, Clippy and a locked build. Run `vibe-spec validate`, `vibe-spec check-drift --pre-merge` and diff whitespace checks on the publication tree. Use disposable repositories and bare remotes with isolated state and logs. Verify test selection and CLI output separately from orchestration return values.
-
-Implementation approval precedes code; reviewed ship approval precedes installed changes, scheduler activation and live writes. Bind concrete previews to exact before/after inputs. Keep rollback material, credentials, capability values, runtime state and private recovery helpers outside published source.
-
-Before claiming operational recovery, independently verify installed hash, completed scheduler exit, local/live destination heads, pending changes and signatures. Inspect stdout and stderr. A periodic job may be healthy while idle. Record time, outcomes and limits; dated evidence is not perpetual health.
-
-Partial delivery retains completed commits and destination outcomes. Failed operations preserve state for later reconciliation or inspected recovery. Rollback checks identities, later edits and remote advances; it never rewrites repository history or removes another operation's locks.
+The [release and cutover contract](tech-release.md) governs source verification, installation, scheduler handoff and observed execution. Apply the exclusion and privacy rules above during release and inspected recovery.
 
 ## Evidence and maintenance
 
