@@ -2,7 +2,7 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-11-22
+updated: 2026-12-10
 ---
 
 # Meshed — Product
@@ -26,14 +26,14 @@ The native Rust CLI implements the same version 1 sync operations in the develop
 
 ## Approved application direction
 
-The operator approved the following direction on 2026-10-28. The daemon, new history policy, MCP and desktop UI require their own reviewed implementation plans and approvals.
+The operator approved the application direction on 2026-10-28 and the first status milestone on 2026-12-08. Each milestone needs a reviewed implementation plan and approval.
 
 1. **Recover recent work.** Capture eligible changes every 15 minutes and verify every enabled destination before reporting full checkpoint synchronization.
 2. **Keep daily history.** Create at most one automatic content commit per changed repository per calendar day. Preserve independent commits and reconciliation merges. Empty days need no content commit.
 3. **Retain checkpoints.** Keep at least the most recent 24 elapsed hours. Expiry requires verified daily coverage and replacement-epoch delivery at every required destination. Blocked publication extends retention.
 4. **Preserve work and Git policy.** Carry the running safety contract into every writer. Fetch and validate enabled reconciliation destinations before synchronization commits/integration. Publish with normal fast-forward pushes.
 5. **Control destinations locally.** Enroll canonical folders, select daily branches, configure destinations and pause/resume through Meshed. Preview and validate changes before activation. Removing a destination retains its data.
-6. **Show verified state.** Distinguish pending, running, paused, blocked, offline, partial and confirmed synchronization. Show checkpoint and daily-publication status separately.
+6. **Show verified state.** After the daemon and registry, ship read-only sync status in the macOS menu bar and terminal. Distinguish pending, running, paused, blocked, offline, partial and confirmed synchronization. When daily history ships, show checkpoint and daily-publication status separately.
 7. **Manage granted files through MCP.** Permit bounded reads, revision-checked writes, moves and recoverable deletion within enrolled roots. Coordinate writes with synchronization. Reject escapes and Git metadata writes.
 8. **Recover interruptions.** Use Git history, operation markers and owned refs. Retain already-created publications after partial delivery and expose incomplete destinations.
 9. **Migrate through review.** Keep the installation until an approved cutover previews configuration, branch changes, permissions and rollback. Exactly one backend owns scheduling afterward.
@@ -56,7 +56,7 @@ The proposed first release uses a self-hosted cloud service, cloud reads, and wr
 - Source folders use checkpoint branches; a separate managed worktree publishes daily history. Existing published history remains valid.
 - Proposed day boundaries use `Europe/Stockholm`; retention uses elapsed UTC time across daylight-saving changes. Publication catches up after sleep/downtime.
 - File operations use grants per root and operation. Local MCP uses stdio and remote access uses the authenticated gateway. Recovery storage stays outside synced roots. Moves stay within one granted root and filesystem and require an absent destination.
-- The TUI and macOS menu bar show status from the same service. The approved desktop proposal retains richer controls for separate review after the minimal status view.
+- The per-user background service keeps syncing when either or both clients close. The menu bar shows which repositories need attention and when delivery was last verified. The terminal UI shows the current phase, each destination’s outcome and any failure reason. Both label the last observation as stale when they lose contact. A separate web client needs its own design.
 
 | Surface | Owns | Boundary |
 |---|---|---|
@@ -64,7 +64,8 @@ The proposed first release uses a self-hosted cloud service, cloud reads, and wr
 | Local control | Validated configuration, pause/resume and observed status | Existing credentials and SSH-agent approval remain authoritative |
 | File MCP and CLI | Granted file operations with source and revision | First release routes mutations to the connected device |
 | Cloud copy | Verified revisions for remote access, comparison and recovery | Cloud mutations require a reviewed write authority and reconnect contract |
-| TUI and menu bar | Status and recovery guidance | One shared service owns scheduling |
+| Tauri menu bar and terminal UI | Read-only views of the same sync cycle | Opening or quitting a view leaves scheduling and active work with the daemon |
+| Later desktop controls | Repository and destination management, pause/resume and recovery guidance | The daemon validates and executes mutations |
 | Migration/recovery | Preview, owned exclusion and rollback evidence | No automatic lock reclamation or history cleanup |
 
 Product approval does not establish implementation, installation or remote-retention approval. Dated release records grant no authority for later operations. See [delivery gates](plan.md#verification-and-release-gates) and [operations](tech-operations.md).

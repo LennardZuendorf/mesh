@@ -2,7 +2,7 @@
 type: entrypoint
 scope: technical
 children: [tech-operations.md, tech-release.md, tech-cloud.md]
-updated: 2026-11-22
+updated: 2026-12-10
 ---
 
 # Meshed — Technical contract
@@ -68,7 +68,11 @@ The [release contract](tech-release.md) defines source verification and the evid
 
 ## Planned application architecture
 
-The direction is a Rust core and one per-user daemon, with a CLI, a local stdio MCP adapter, a Rust TUI and a macOS menu bar client. Local clients share an authenticated owner-only Unix socket and one repository queue. The daemon keeps its local control socket private. A separate [cloud and remote access boundary](tech-cloud.md) owns network authentication, routing and the verified Git copy. Clients never start separate schedulers.
+One long-running per-user daemon owns the Rust sync engine, schedule and repository queue. The CLI, Tauri menu bar client, terminal UI and later local stdio MCP adapter communicate with it over an authenticated owner-only Unix socket. Local control stays private to that socket. The separate [cloud gateway](tech-cloud.md) authenticates remote clients and routes requests.
+
+The daemon/registry milestone provides a structured status snapshot and ordered updates. For each repository, report the current phase, each destination’s observed outcome and failure reason if present, and the last verified delivery time when known. When one destination accepts a commit and another rejects it, the repository result is partial.
+
+The read-only status clients subscribe from the snapshot sequence so a change between reading and subscribing is recoverable. On disconnect, wake, daemon restart or a sequence gap, mark the previous observation stale and obtain a fresh snapshot before reporting current state. Closing a subscription leaves Git work and the schedule running. The daily-history milestone later adds checkpoint and daily-publication observations.
 
 Use the Git CLI to preserve transport, signing, credentials and hooks. Resolve supported toolchain/dependency releases against official documentation at implementation and retain lockfiles. Historical machine versions are not requirements. Use Rust for both status clients. Revisit the retained Tauri and web UI proposal for the minimal native menu bar increment. Choose the host framework and applicable official Rust MCP SDK during feature design.
 
