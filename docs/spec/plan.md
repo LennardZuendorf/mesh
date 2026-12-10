@@ -2,7 +2,7 @@
 type: entrypoint
 scope: implementation
 children: []
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # Meshed — Delivery state
@@ -19,17 +19,25 @@ The Node service implements the [running product](product.md#running-service) an
 
 ## Feature sequence
 
-The operator approved the application direction on 2026-10-28 and the read-only status milestone on 2026-12-08. Each future feature needs a reviewed implementation plan before code. Downstream work starts only when the preceding whole feature is DONE. Detailed branch-scoped proposals remain preserved in the development checkout; they are not delivered contracts or implementation evidence.
+The [file sync and access direction](product.md#cloud-sync-and-remote-file-access-direction) puts file operations and synchronization at the center of the product. Each row owns a deliverable and begins after its named whole-feature gates are DONE. Independent rows can advance in parallel. Each feature needs a reviewed implementation plan before code. The [GitHub roadmap](https://github.com/LennardZuendorf/meshed/issues/14) links the delivery issues and their acceptance checks.
 
 | Order | Feature | Deliverable | Verification gate | Status | Starts when |
 |---:|---|---|---|---|---|
-| 1 | `rust-parity` | Rust CLI/core and dual-engine harness | [Source parity verified](../operators/rust-parity.md). Ship review pending. | IN PROGRESS | Implementation plan approved |
-| 2 | `daemon-registry` | One worker, authenticated IPC, ordered targets, status snapshot and sequenced updates | Registry, protocol, queue, recovery and target tests | NOT STARTED | rust-parity DONE |
+| 1 | `rust-parity` | Rust CLI/core and dual-engine harness | [Source parity verified](../operators/rust-parity.md). Approved engine swap awaits [live admission](tech-release.md#live-admission). | IN PROGRESS | Implementation plan approved |
+| 2 | `daemon-registry` | One Rust writer, authenticated local IPC, registry and ordered status | Revision-bound enrollment, serialized operations, restart and event replay | NOT STARTED | rust-parity DONE |
 | 3 | `read-only-status` | Read-only Tauri macOS menu bar and terminal UI for current sync behavior | Both clients agree on partial delivery and freshness, pass accessibility checks, and can exit during sync | NOT STARTED | daemon-registry DONE |
-| 4 | `daily-history` | Checkpoints, daily publication, rollover/retention and daemon history surface | Graph/tree/crash/DST/signing/delivery; catch-up with independent work | NOT STARTED | read-only-status DONE |
-| 5 | `file-management-mcp` | Granted stdio adapter and serialized operations | Real MCP client; race/permission/revision/recoverability tests | NOT STARTED | daily-history DONE |
-| 6 | `tauri-application` | Extend the desktop client with repository and target controls | Shared design tokens, contrast/accessibility, frontend contract/type/build, native icons and isolated macOS smoke | NOT STARTED | file-management-mcp DONE |
-| 7 | `reviewed-cutover` | Package, migration preview and rollback | Migration/scheduler failure matrix; separately approved live evidence | NOT STARTED | tauri-application DONE |
+| 4 | `cloud-git-store` | Private Git storage with verified snapshot receipts | Root isolation, expected refs, interrupted upload, restart durability | NOT STARTED | read-only-status DONE |
+| 5 | `daily-history` | Separate checkpoint and daily history, coverage and rollover | Graph, crash, DST, signing and coverage tests | NOT STARTED | read-only-status DONE |
+| 6 | `continuous-sync` | Ordinary folders and existing Git repos watched and synced to cloud | Safe enrollment, wake rescan, required-fetch failure, checkpoint convergence | NOT STARTED | cloud-git-store and daily-history DONE |
+| 7 | `github-mirror` | Optional, explicitly enabled GitHub destination | No GitHub dependency when disabled; fetch and delivery gates when enabled | NOT STARTED | continuous-sync DONE |
+| 8 | `file-management-mcp` | Atomic local file operations through CLI and stdio MCP | Create-if-absent, revision races, interrupted writes, revocation and recoverable deletion | NOT STARTED | daily-history DONE |
+| 9 | `remote-file-access` | Authenticated CLI and MCP with live operations and verified cloud reads | Online, offline, stale snapshot, unknown mutation, revoked grant and reconnect tests | NOT STARTED | continuous-sync and file-management-mcp DONE |
+| 10 | `tauri-application` | Extend the desktop client with repository and target controls | Shared design tokens, contrast/accessibility, frontend contract/type/build, native icons and isolated macOS smoke | NOT STARTED | file-management-mcp DONE |
+| 11 | `reviewed-cutover` | Package and migrate the cloud-enabled application | Installed identity, one scheduler, live and offline routing, safe rollback | NOT STARTED | daily-history, github-mirror, remote-file-access, read-only-status and tauri-application DONE |
+
+Rebaseline each retained design and plan against this sequence before implementation. Preserve existing feature and unit IDs. The first release routes remote mutations to the live device. Deliver the `status-tui` work and the menu bar status scope of `tauri-application/1` and `/4` together in `read-only-status`, as approved on 2026-12-08. Keep `tauri-application/2` and `/3` as richer controls for separate review. The new remote CLI adapter belongs to `remote-file-access`. Its local file API belongs to `file-management-mcp`.
+
+The proposed first release uses self-hosted storage, read-only cloud fallback, and the existing 15-minute checkpoint and fetch-before-save policy. The [technical cloud contract](tech-cloud.md) defines the dependency seams. The next capability is [committed cloud writes](tech-cloud.md#committed-cloud-writes), tracked in [issue #15](https://github.com/LennardZuendorf/meshed/issues/15). Its implementation plan must resolve write authority, reconnect conflicts and compatibility with configured GitHub delivery before code.
 
 ## Verification and release gates
 
@@ -47,4 +55,4 @@ The [recovery record](../releases/2026-10-30-sync-recovery.md) holds test-first 
 
 The retained local `rust-parity` design and implementation plan describe the first feature. The [verification record](../operators/rust-parity.md) identifies the tested executable, baseline and checks. The separate ship review controls release and plan promotion.
 
-The downstream proposals assign daemon history queries to daily-history, use client, key and payload to identify mutation replays, and carry a snapshot sequence through subscription recovery. The [shared design language](design.md) governs the desktop proposal. Each feature keeps its own implementation and ship gates.
+Build the shared daemon and storage contracts before exposing the gateway. Exercise the first release on disposable data. Enroll a plain folder with GitHub unconfigured and verify its cloud snapshot without using Git commands. Read and write through the live device. Disconnect it and read the verified snapshot with provenance. Verify that the first release reports offline writes as unavailable. Reconnect and converge. Prove that both status clients report those transitions and that GitHub can be enabled explicitly. GitHub issues track feature acceptance.
