@@ -240,7 +240,7 @@
 **Date:** 2026-11-02
 
 ### Verify the same roots, processes and binaries
-**Pattern:** The port reproduced a lexical versus physical root mismatch, lost stdin after output EOF, and overflowed a test stack with inline buffers. APFS path aliases, Git fixture maintenance and ambient signing obscured isolated failures. Tool and review probes assumed missing shims, report paths or copied relative links. A test-only rebuild changed the executable hash, and the unit audit initially counted only plans with YAML unit lists.
+**Pattern:** The port reproduced a lexical versus physical root mismatch, lost stdin after output EOF, and overflowed a test stack with inline buffers. On APFS, Git discovered a file under `agents/`, staged it under `Agents/` and rejected the discovered spelling at commit. Match private and real index names before grouped commits. Ambient Git hook paths also suppressed fixture hooks; pin their directory in the test repository. Tool and review probes assumed missing shims, report paths or copied relative links. A test-only rebuild changed the executable hash, and the unit audit initially counted only plans with YAML unit lists.
 **Rule:** Verify both root resolutions before Git. Keep stdin independent, bound output and observe cleanup with live descendant tests. Isolate fixture Git policy, distinguish filesystem limits from failures, and capture exact artifacts and commands after they exist. Compare both suites by case name against a fixed binary and count stable units from their headings.
 **Tags:** repo-sync, git, rust, filesystem, processes, testing, workflow
 **Date:** 2026-11-20

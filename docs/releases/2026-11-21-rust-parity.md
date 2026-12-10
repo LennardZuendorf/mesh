@@ -8,7 +8,7 @@ The publication contains Cargo manifests/lockfile, the pinned Rust toolchain, na
 
 The existing `.vibe/spec.json` still resolves the canonical flat `docs/spec/` root. No workflow defaults were changed. The README now separates portable build/configuration instructions from the detailed Node operations guide.
 
-This release publishes source only. The installed Node runtime, LaunchAgent and live repositories remain unchanged. Rust parity remains IN PROGRESS until its source ship review is accepted. Daemon, registry, daily history, file MCP, desktop and reviewed cutover remain future work. No feature promotion or live migration is claimed.
+For the subsequent engine handoff, see the [December Mac cutover](2026-12-09-rust-cli.md). This November release published source only. The installed Node runtime, LaunchAgent and live repositories remain unchanged. Rust parity remains IN PROGRESS until its source ship review is accepted. Daemon, registry, daily history, file MCP, desktop and reviewed cutover remain future work. No feature promotion or live migration is claimed.
 
 ## Isolated scheduler rehearsal
 

@@ -38,7 +38,7 @@ Remove inherited Git routing/index/object/config overrides before invoking Git. 
 
 ## Local saves and path safety — R3
 
-Collect cached, working-tree and eligible untracked paths with NUL-delimited output and literal pathspec input. Filter the terminal empty record and sort by locale-independent byte comparison. Preserve ignored files and tracked files beneath ignored parents. Rust carries raw Unix path bytes through Git and the filesystem.
+Collect cached, working-tree and eligible untracked paths with NUL-delimited output and literal pathspec input. Filter the terminal empty record and sort by locale-independent byte comparison. Stage additions with their literal discovered spelling. When Git retains another directory spelling, match new private-index entries one-to-one by parent device, inode and raw basename. Use the validated index spelling for grouping and commits, and stop if real staging disagrees. Preserve ignored files and tracked files beneath ignored parents. Rust carries raw Unix path bytes through Git and the filesystem.
 
 Refuse staged/unstaged overlap. Use `lstat` to detect recreated cached deletions, including dangling symlinks; only `ENOENT` proves absence. Guard before candidate validation, before staging each real group and immediately before its selected commit. A previous group's hook may recreate the next group's path.
 

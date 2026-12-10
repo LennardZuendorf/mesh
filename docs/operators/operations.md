@@ -1,5 +1,19 @@
 # Operating Repo Sync
 
+## Build and install on macOS
+
+From the reviewed checkout run `cargo build --release --workspace --locked`. The default output is `target/release/meshed`. Record its SHA-256 with `shasum -a 256` and inspect the signature with `codesign -dv --verbose=2 target/release/meshed`. The recorded arm64 build was ad-hoc signed. Apply any distribution signing policy before recording the final hash.
+
+For a new installation with no active writer, run:
+
+```sh
+install -d -m 700 "$HOME/.local/share/repo-sync"
+install -m 700 target/release/meshed "$HOME/.local/share/repo-sync/meshed"
+shasum -a 256 "$HOME/.local/share/repo-sync/meshed"
+```
+
+For an existing writer, acquire runner exclusion, confirm the prior writer exited and resolve any retained repository lock before replacing anything. Keep private verified backups of the executable, configuration, hooks and plist. Under exclusion, install to a temporary sibling, verify its hash and rename it over the destination. For a Node migration, render the plist with the installed Rust executable, preserve the existing paths, socket, label and interval, and hand off to a single scheduler. Version 1 configuration needs no schema conversion. Release the owned exclusion and verify the next scheduled exit and each live destination head before retiring the old writer. For rollback, recheck local edits, branches, remote advances and artifact identities, then restore the verified executable and matching scheduler definition under exclusion. [Release procedure](../spec/tech-release.md) · [Mac installation record](../releases/2026-12-09-rust-cli.md)
+
 ## Installed tool reference
 
 The shared tool lives at `~/.local/share/repo-sync/meshed`.

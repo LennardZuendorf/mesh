@@ -38,6 +38,7 @@ fn fixture() -> Fixture {
     git(&p, &["init", "-b", "main"]);
     git(&p, &["config", "user.name", "Fixture"]);
     git(&p, &["config", "user.email", "fixture@example.test"]);
+    git(&p, &["config", "core.hooksPath", ".git/hooks"]);
     git(&p, &["config", "gc.auto", "0"]);
     git(&p, &["config", "commit.gpgsign", "false"]);
     git(&p, &["config", "tag.gpgsign", "false"]);

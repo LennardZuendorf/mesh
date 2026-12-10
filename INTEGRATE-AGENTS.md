@@ -33,6 +33,8 @@ Keep all seven commit groups from the example. They create separate commits for 
 
 Each entry requires a unique ID and absolute path, a branch, a commit subject, and exactly the two expected remotes. No credentials belong in this file. Unknown keys, overlapping group paths, and malformed types are errors.
 
+Install the verified native binary first. [Build and install](docs/operators/operations.md#build-and-install-on-macos)
+
 ## 3. Check without changing Agents
 
 ```bash

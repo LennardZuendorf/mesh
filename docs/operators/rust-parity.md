@@ -2,7 +2,7 @@
 
 Run the locked Cargo build, workspace tests, formatting and Clippy from the repository root. The CLI integration tests exercise the compiled binary using isolated repositories and two local bare remotes. [Build commands](../../README.md#build-and-verify)
 
-## Verification on 2026-11-20
+## Historical verification on 2026-11-20
 
 Source baseline `dd7cf68014ffa5f75657140fbfb3b2ace938867c`. Tested on arm64 macOS with Node 24.15.0, Apple Git 2.54.0 and Rust 1.99.1. Cargo's edition 2024 workspace uses resolver 3 and the dependency versions in `Cargo.lock`. See the [Rust release](https://blog.rust-lang.org/2026/10/15/Rust-1.99.1/) and [Cargo resolver documentation](https://doc.rust-lang.org/stable/edition-guide/rust-2024/cargo-resolver.html).
 
@@ -18,7 +18,7 @@ The shared suite preserves all 55 pre-port scenarios and adds three selector tes
 
 The selector, config, runtime and reconciliation tests recorded failures before their implementations were wired. The ambiguous-root test reproduced a dry run accepted in a different checkout in the first port and verified rejection after the guard.
 
-The final Rust run used `MESHED_ENGINE=rust` and `MESHED_BIN=/private/tmp/meshed-parity-bin.RaB2ie/meshed`. This snapshot of the locked offline build had SHA-256 `642f90d0422b02c46e5ea7ca24cb73f8d830b13806c97a8f6a7db2399b047753` before and after the run. The JavaScript run used `repo-sync.mjs` from the source baseline. Both ran the exact same ordered set of test names. A separate build and two smoke tests verified selection from `target/debug/meshed`.
+Both published engines passed the same 58 cases on the November source snapshot.
 
 APFS returned `EILSEQ` when the two native worktree cases tried to create invalid UTF-8 filenames. Those branches returned early. The real Git `mktree -z` and `ls-tree -rz` round trip and raw candidate parsing verified byte preservation on this host. Run the Rust workspace suite on a filesystem that permits those filenames to exercise the full worktree cases.
 

@@ -20,6 +20,8 @@ The current product is the Rust Meshed CLI with a per-user macOS schedule. It sa
 - **Recover partial delivery.** Failed pushes retain accepted commits. Later cycles fetch current tips and reconcile through normal history.
 - **Report observed outcomes.** A skip, dry run, empty stderr, clean local tree or passing source test does not establish convergence. Operational recovery requires the installed version, a completed scheduler result and independently checked destination heads.
 
+The December release record identifies the Mac running this version. [Mac cutover record](../releases/2026-12-09-rust-cli.md)
+
 The CLI provides configuration checks, repository selection, local dry runs and scheduler rendering. The schedule attempts synchronization every 15 minutes while logged in and awake. Sleeping intervals are skipped. An occupied coordination lock produces a reported skip; age or an absent process does not authorize removal.
 
 The [Cargo integration suite](../operators/rust-parity.md) exercises the compiled CLI against disposable Git repositories. The [release gates](plan.md#verification-and-release-gates) control deployment.
