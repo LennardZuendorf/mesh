@@ -5,7 +5,7 @@ parent: ../../spec/product.md
 updated: 2026-11-02
 ---
 
-# Meshed desktop application — Design
+# Mesh desktop application — Design
 
 **Plan:** [tauri-application implementation plan](../plans/2026-10-28-tauri-application.md).
 
@@ -110,7 +110,7 @@ Create vector mark/wordmark masters and a simplified monochrome template mark. I
 
 The status window shows repository state, per-destination checkpoint/daily SHAs and verified timestamps, current operation and actionable error. History presents recent checkpoint ranges and published calendar days without pretending both live on `main`. Controls expose configuration previews, pause/resume and sync requests. A blocked Git operation offers inspection/recovery guidance and preserves the worktree.
 
-The menu opens the status window and provides daemon-status/pause/resume actions. Closing the window hides it. “Quit Meshed UI” exits the frontend; a separate “Pause syncing” command changes daemon policy. A failed credential or socket handshake produces an actionable unavailable state.
+The menu opens the status window and provides daemon-status/pause/resume actions. Closing the window hides it. “Quit Mesh UI” exits the frontend; a separate “Pause syncing” command changes daemon policy. A failed credential or socket handshake produces an actionable unavailable state.
 
 No UI action executes Git directly. The daemon validates all enrollment, destination, grant and recovery requests, including values returned from previous previews. The frontend cannot assign itself actor grants.
 

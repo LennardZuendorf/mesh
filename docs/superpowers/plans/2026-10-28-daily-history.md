@@ -19,7 +19,7 @@ updated: 2026-11-01
 
 ## Global Constraints
 
-- One Meshed writer device owns each repository and destination set.
+- One Mesh writer device owns each repository and destination set.
 - Full checkpoint or daily publication requires fresh confirmation from every enabled destination.
 - Use normal Git commits, hooks, signing, fast-forward pushes, sanitized Git children, private candidate index/object storage, and command-scoped `rerere.enabled=false` for merges.
 - Never force-push, reset, rebase, autostash, auto-abort, choose conflict winners, clear Git locks, or broadly prune refs.

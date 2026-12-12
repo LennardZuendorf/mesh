@@ -1,19 +1,19 @@
-# Meshed
+# Mesh
 
-<img src="docs/assets/icon-512.png" alt="Meshed icon" width="96" align="right" />
+<img src="docs/assets/icon-512.png" alt="Mesh icon" width="96" align="right" />
 
-Meshed keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
+Mesh keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
 
 ## How syncing works today
 
 The Node.js CLI and the native Rust CLI implement the same version 1 sync workflow. A normal sync invocation runs one cycle. On macOS, a per-user LaunchAgent can run it every 15 minutes while you’re logged in and the Mac is awake.
 
 1. Fetch the configured branch from both remotes and validate both tips. If either fetch fails, the cycle stops for that repository before creating a commit.
-2. Save eligible local changes using the repository’s ignore rules, commit hooks, and signing policy. If a file has overlapping staged and unstaged changes, Meshed stops so you can choose what to keep.
-3. Merge the captured `origin` tip, then the captured `mirror` tip. If a merge conflicts, Meshed leaves the files and Git merge state available for resolution and skips both pushes.
-4. Push the resulting commit to each destination independently. If `origin` accepts it and `mirror` rejects it, Meshed reports the failure and keeps the accepted work. The next cycle fetches both tips again.
+2. Save eligible local changes using the repository’s ignore rules, commit hooks, and signing policy. If a file has overlapping staged and unstaged changes, Mesh stops so you can choose what to keep.
+3. Merge the captured `origin` tip, then the captured `mirror` tip. If a merge conflicts, Mesh leaves the files and Git merge state available for resolution and skips both pushes.
+4. Push the resulting commit to each destination independently. If `origin` accepts it and `mirror` rejects it, Mesh reports the failure and keeps the accepted work. The next cycle fetches both tips again.
 
-If one repository fails, Meshed continues with the others and exits with a nonzero status. An occupied sync lock can produce a successful exit with a skipped run. Check the per-destination results to confirm delivery. [Operations and recovery](docs/operators/operations.md)
+If one repository fails, Mesh continues with the others and exits with a nonzero status. An occupied sync lock can produce a successful exit with a skipped run. Check the per-destination results to confirm delivery. [Operations and recovery](docs/operators/operations.md)
 
 ## Planned status clients
 
