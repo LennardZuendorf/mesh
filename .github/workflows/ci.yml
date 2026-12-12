@@ -15,12 +15,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      # rust-toolchain.toml pins the channel with the minimal profile, so
-      # rustfmt is not part of it; the format step needs it explicitly.
+      # The toolchain and its components come from rust-toolchain.toml, whose
+      # minimal profile has no rustfmt; install the channel explicitly instead
+      # of relying on rustup's deprecated auto-install.
       - name: Rust toolchain
         run: |
-          rustup show
-          rustup component add rustfmt
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          rustc --version
       - name: Format
         run: cargo fmt --all -- --check
       - name: Rust tests
