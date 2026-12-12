@@ -246,13 +246,13 @@ test('rejects a symlink log destination', t => {
   const f=fixture(t);mkdirSync(join(f.dir,'logs'));const other=join(f.dir,'other');writeFileSync(other,'preserve');symlinkSync(other,join(f.dir,'logs','brain.log'));
   const r=f.invoke();assert.equal(r.status,1,r.stdout+r.stderr);assert.equal(readFileSync(other,'utf8'),'preserve');
 });
-test('renders a valid launch agent with absolute paths and 900 second interval', t => {
+test('renders a valid launch agent with absolute paths and 900 second interval', {skip: process.platform === 'darwin' ? false : 'plutil is macOS-only'}, t => {
   const f=fixture(t);const r=f.invoke('--render-launch-agent');assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/<integer>900<\/integer>/);
   const plist=join(f.dir,'test.plist');writeFileSync(plist,r.stdout);const lint=spawnSync('/usr/bin/plutil',['-lint',plist],{encoding:'utf8'});assert.equal(lint.status,0,lint.stdout+lint.stderr);
   const parsed=spawnSync('/usr/bin/plutil',['-convert','json','-o','-',plist],{encoding:'utf8'});assert.equal(parsed.status,0,parsed.stderr);
   const {executable,prefixArgs}=engineCommand(f.env);assert.deepEqual(JSON.parse(parsed.stdout).ProgramArguments,[executable,...prefixArgs,'--config',f.configPath,'--state-dir',join(f.dir,'state'),'--log-dir',join(f.dir,'logs')]);
 });
-test('launch agent pins the configured SSH agent socket for signing and transport', t => {
+test('launch agent pins the configured SSH agent socket for signing and transport', {skip: process.platform === 'darwin' ? false : 'plutil is macOS-only'}, t => {
   const f=fixture(t);f.config.sshAuthSock=join(f.dir,'bitwarden-agent.sock');f.save();
   const r=f.invoke('--render-launch-agent');assert.equal(r.status,0,r.stdout+r.stderr);
   const plist=join(f.dir,'agent.plist');writeFileSync(plist,r.stdout);

@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # The toolchain and its components come from rust-toolchain.toml, whose
+      # minimal profile has no rustfmt; install the channel explicitly instead
+      # of relying on rustup's deprecated auto-install.
+      - name: Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          rustc --version
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Rust tests
+        run: cargo test --workspace --all-targets --locked
+      - name: Node CLI tests
+        run: node --test repo-sync.test.mjs
