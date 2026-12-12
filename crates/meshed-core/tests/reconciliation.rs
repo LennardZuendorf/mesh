@@ -41,6 +41,12 @@ fn fixture() -> Fixture {
     git(&p, &["config", "gc.auto", "0"]);
     git(&p, &["config", "commit.gpgsign", "false"]);
     git(&p, &["config", "tag.gpgsign", "false"]);
+    // The engine spawns its own git and inherits the ambient configuration, so a
+    // global core.hooksPath (this fleet sets one) would shadow every hook this
+    // fixture installs and the hook assertions would silently test nothing.
+    // Pin the hook directory locally: local config outranks global.
+    let hooks = p.join(".git/hooks");
+    git(&p, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
     fs::write(p.join("tracked"), "old").unwrap();
     git(&p, &["add", "."]);
     git(&p, &["commit", "-m", "initial"]);
