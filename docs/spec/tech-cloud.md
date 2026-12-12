@@ -6,7 +6,7 @@ covers: enrollment, Git snapshot delivery, remote routing, authorization, status
 updated: 2026-11-22
 ---
 
-# Meshed — Cloud sync and remote access
+# Mesh — Cloud sync and remote access
 
 The [technical root](tech.md) defines the installed engine and Git safety rules. This topic specifies the planned boundary shared by sync, storage, file access and status clients. The proposed first release uses a self-hosted service and read-only offline fallback. The target supports committed cloud writes when the device is offline.
 
@@ -24,7 +24,7 @@ flowchart LR
 
 ### Enrollment
 
-The daemon owns a canonical root ID, writer identity, target configuration and serialized operation queue. Enrollment starts paused and previews the exact folder or Git root, eligible paths, history export, targets and permissions. The proposed plain-folder design keeps Meshed-managed Git metadata outside the user's files. For an existing repository, preserve its branch refs, index contents, hooks and signing. Preview the planned switch of the working folder to a checkpoint branch and make that switch during the reviewed mode change. Refuse to silently adopt a parent repository or publish pre-existing history. Keep the version 1 engine contract until the mode change.
+The daemon owns a canonical root ID, writer identity, target configuration and serialized operation queue. Enrollment starts paused and previews the exact folder or Git root, eligible paths, history export, targets and permissions. The proposed plain-folder design keeps Mesh-managed Git metadata outside the user's files. For an existing repository, preserve its branch refs, index contents, hooks and signing. Preview the planned switch of the working folder to a checkpoint branch and make that switch during the reviewed mode change. Refuse to silently adopt a parent repository or publish pre-existing history. Keep the version 1 engine contract until the mode change.
 
 ### Synchronization and publication
 
@@ -46,7 +46,7 @@ In the first release, creates, updates, moves and recoverable deletes run on the
 
 The future file API keeps source selection behind one CLI and MCP contract. Each read returns a coherent revision. Each supported mutation has one atomic publication point and uses an expected revision or a create-if-absent precondition. A successful cloud mutation returns a durable revision that can be compared and restored. Device and optional GitHub delivery can still be pending. Restore creates a new revision and checks for intervening changes.
 
-Before cloud writes ship, establish one effective authority per root and show that an unreachable device cannot lead Meshed to acknowledge two conflicting writes. Choose the best authorized revision for reads, including while the device reconnects with an older copy. If no source can prove write authority, report unavailable. A lost response keeps the original operation identity. Discover its outcome before any attempt to send the operation to a different source.
+Before cloud writes ship, establish one effective authority per root and show that an unreachable device cannot lead Mesh to acknowledge two conflicting writes. Choose the best authorized revision for reads, including while the device reconnects with an older copy. If no source can prove write authority, report unavailable. A lost response keeps the original operation identity. Discover its outcome before any attempt to send the operation to a different source.
 
 Reconnect reconciles against the shared base, preserves independent device edits and reports overlaps for review. Apply the same grants and path rules on both sources. GitHub remains optional for the file API. Review GitHub delivery separately from commit acknowledgment before changing any existing fetch or publication gates.
 

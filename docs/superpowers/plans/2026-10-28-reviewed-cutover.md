@@ -21,7 +21,7 @@ updated: 2026-11-01
 
 - Existing installation remains active until an explicitly approved cutover.
 - Migration apply requires explicit invocation and an unchanged reviewed plan digest.
-- Exactly one scheduler owns a repository; do not enable Meshed until the old scheduler is confirmed inactive.
+- Exactly one scheduler owns a repository; do not enable Mesh until the old scheduler is confirmed inactive.
 - Never clear Git locks, reset, rebase, stash, auto-abort, force-push, or choose conflict winners.
 - No commits to the development repository, installation, live repository operation, or scheduler activation without separate explicit approval.
 - Before any operational completion claim, verify installed binary hash, completed scheduler cycle exit, and actual remote branch heads.
@@ -30,7 +30,7 @@ updated: 2026-11-01
 
 1. Stale preview after a remote or source advance; test `migration::apply_rejects_stale_plan_without_mutation` in `reviewed-cutover/2`.
 2. Old scheduler process alive with unavailable or ambiguous lock; test `migration::ambiguous_legacy_owner_blocks_without_enabling_daemon_and_preserves_stale_lock` in `reviewed-cutover/2`.
-3. Failure between stopping legacy and enabling Meshed; test `migration::crash_after_legacy_stop_remains_paused` in `reviewed-cutover/2`.
+3. Failure between stopping legacy and enabling Mesh; test `migration::crash_after_legacy_stop_remains_paused` in `reviewed-cutover/2`.
 4. Rollback when source moved to checkpoint branch and has new edits; test `migration::rollback_preserves_moved_source_and_keeps_legacy_disabled` in `reviewed-cutover/3`.
 5. A cached success with no completed installed cycle or changed remote heads; test `migration::verification_requires_hash_exit_and_fresh_remote_heads` in `reviewed-cutover/4`.
 
@@ -111,7 +111,7 @@ Per the root feature sequence, `reviewed-cutover` starts only after `tauri-appli
 
 ## Spec vs implementation
 
-This is greenfield Rust/packaging work; no Rust workspace or Meshed launchd package currently exists. The legacy Node.js runner and its scheduler remain separate until a separately approved ship operation.
+This is greenfield Rust/packaging work; no Rust workspace or Mesh launchd package currently exists. The legacy Node.js runner and its scheduler remain separate until a separately approved ship operation.
 
 ## Requirements Trace
 

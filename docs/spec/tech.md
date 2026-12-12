@@ -5,7 +5,7 @@ children: [tech-operations.md, tech-release.md, tech-cloud.md]
 updated: 2026-12-10
 ---
 
-# Meshed — Technical contract
+# Mesh — Technical contract
 
 This is the implementation contract for the [product](product.md). Node.js runs the installed service. The native Rust engine implements the same version 1 configuration and Git workflow in the development project. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
 
