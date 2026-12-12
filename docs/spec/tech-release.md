@@ -6,9 +6,9 @@ covers: source verification, installation, scheduler handoff, live Git access, r
 updated: 2026-11-22
 ---
 
-# Meshed — Release and cutover
+# Mesh — Release and cutover
 
-This topic defines how Meshed verifies source, changes an installed service, and proves the result. It applies to releases of sync writers and their clients. The [technical root](tech.md) defines the engine contract. The [operations spec](tech-operations.md) defines exclusion, privacy and inspected recovery.
+This topic defines how Mesh verifies source, changes an installed service, and proves the result. It applies to releases of sync writers and their clients. The [technical root](tech.md) defines the engine contract. The [operations spec](tech-operations.md) defines exclusion, privacy and inspected recovery.
 
 ## Contract
 

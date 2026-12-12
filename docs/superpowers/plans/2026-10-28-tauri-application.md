@@ -10,7 +10,7 @@ updated: 2026-11-02
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans for main-thread implementation; use superpowers:subagent-driven-development only if selected at the human gate. Steps use checkbox tracking. Independent review remains required.
 
-**Goal:** Deliver the cyberpunk Meshed menu bar/status application with daemon-controlled destinations, recovery visibility and accessible operational controls.
+**Goal:** Deliver the cyberpunk Mesh menu bar/status application with daemon-controlled destinations, recovery visibility and accessible operational controls.
 
 **Architecture:** A Tauri 2 shell authenticates to the existing daemon and emits bounded status events to a local TypeScript frontend. The daemon remains the single authority for scheduling, mutations and aggregate success.
 
