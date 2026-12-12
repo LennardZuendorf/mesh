@@ -1,4 +1,4 @@
-# Meshed specification
+# Mesh specification
 
 The current root spec lives in [docs/spec](docs/spec/product.md), selected by `.vibe/spec.json`. Resolve it with `vibe-spec root`.
 

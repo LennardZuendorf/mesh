@@ -5,7 +5,7 @@ children: []
 updated: 2026-12-10
 ---
 
-# Meshed — Delivery state
+# Mesh — Delivery state
 
 The Node service implements the [running product](product.md#running-service) and [technical contract](tech.md). Its staging repair and inspected recovery are released. The native Rust CLI has passed [source parity verification](../operators/rust-parity.md) in the development project. The ship gate remains separate.
 

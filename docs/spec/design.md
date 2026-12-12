@@ -1,7 +1,7 @@
 ---
 type: entrypoint
 scope: design
-name: Meshed
+name: Mesh
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
@@ -82,19 +82,19 @@ components:
     padding: "{spacing.lg}"
 ---
 
-# Meshed — Design
+# Mesh — Design
 
 **Product:** [product.md](product.md). **Architecture:** [tech.md](tech.md). **Delivery:** [plan.md](plan.md).
 
 ## Overview
 
-Meshed uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
+Mesh uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
 
 The user selected the cyberpunk direction and the angular circuit **M**. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
 
 ### Identity
 
-Use the angular **M**, circuit motif and squared lowercase `meshed` wordmark from the [selected concept](assets/meshed-logo-circuit-concept.png). The saved image is a concept sheet generated with the built-in image tool, not a production icon or vector master. Redraw the chosen mark as a vector and make an optically simplified monochrome variant for the menu bar; remove interior detail that merges at small sizes. Keep the wordmark out of tiny icons.
+Use the angular **M**, circuit motif and squared lowercase `mesh` wordmark from the [selected concept](assets/meshed-logo-circuit-concept.png). The saved image is a concept sheet generated with the built-in image tool, not a production icon or vector master. Redraw the chosen mark as a vector and make an optically simplified monochrome variant for the menu bar; remove interior detail that merges at small sizes. Keep the wordmark out of tiny icons.
 
 ## Colors
 
