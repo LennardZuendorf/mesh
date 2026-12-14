@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+mod panel;
+#[cfg(target_os = "macos")]
 mod tray;
 
 #[cfg(target_os = "macos")]

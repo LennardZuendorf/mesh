@@ -1,4 +1,7 @@
-use meshed_menu_bar::{menu::project_menu, status::FeedState};
+use meshed_menu_bar::{
+    menu::{StatusProjector, TrayAttention},
+    status::FeedState,
+};
 use meshed_protocol::{
     AggregateStateV1 as State, DeliveryResultV1 as ResultV1, DestinationStatusV1, RepoId,
     RepositoryPhaseV1, RepositoryStatusV1, Revision, StatusSnapshotV1, TargetBindingV1, TargetId,
@@ -16,9 +19,9 @@ fn destination(
         latest_result: result,
         reason: reason.map(str::to_owned),
         last_verified_at: time.map(str::to_owned),
-        last_verified_sha: None,
+        last_verified_sha: Some("secret-sha".into()),
         binding: TargetBindingV1 {
-            fingerprint: "private".into(),
+            fingerprint: "secret-binding".into(),
         },
     }
 }
@@ -40,81 +43,261 @@ fn snapshot(state: State, repositories: Vec<RepositoryStatusV1>) -> StatusSnapsh
         repositories,
     }
 }
+fn current(state: State, repositories: Vec<RepositoryStatusV1>) -> FeedState {
+    FeedState::Current(snapshot(state, repositories))
+}
 #[test]
-fn partial_keeps_the_failed_result_and_labels_earlier_verification() {
-    let t = Some("2026-12-11T09:55:00Z");
-    let m = project_menu(&FeedState::Current(snapshot(
+fn all_failed_stays_unavailable_and_counts_once() {
+    let mut disabled = destination("disabled", ResultV1::Failed, None, None);
+    disabled.enabled = false;
+    let m = StatusProjector::default().project(&current(
+        State::Unavailable,
+        vec![
+            repo(
+                "A",
+                State::Unavailable,
+                vec![
+                    destination("one", ResultV1::Failed, None, None),
+                    destination("two", ResultV1::Failed, None, None),
+                ],
+            ),
+            repo("B", State::Unavailable, vec![disabled]),
+        ],
+    ));
+    assert_eq!(m.aggregate, "Unavailable");
+    assert_eq!(m.attention_count, Some(1));
+    assert_eq!(m.tray_attention, TrayAttention::Current);
+    assert!(m.repositories[0].default_open);
+    assert!(!m.repositories[1].default_open);
+    assert!(m.repositories[0].destinations.iter().all(|d| d.stale));
+}
+#[test]
+fn stable_partitions_keep_order_and_pending_work() {
+    let m = StatusProjector::default().project(&current(
+        State::Running,
+        vec![
+            repo("run", State::Running, vec![]),
+            repo(
+                "p1",
+                State::Partial,
+                vec![
+                    destination("ok", ResultV1::Delivered, None, None),
+                    destination("fail", ResultV1::Failed, None, None),
+                    destination("block", ResultV1::Blocked, None, None),
+                ],
+            ),
+            repo(
+                "pending",
+                State::Pending,
+                vec![destination("origin", ResultV1::Delivered, None, None)],
+            ),
+            repo("cold", State::Unavailable, vec![]),
+            repo("p2", State::Blocked, vec![]),
+        ],
+    ));
+    assert_eq!(
+        m.repositories
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["p1", "p2", "cold", "run", "pending"]
+    );
+    assert_eq!(
+        m.repositories[0]
+            .destinations
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        ["fail", "block", "ok"]
+    );
+    assert_eq!(m.repositories[3].state, "Running");
+    assert_eq!(m.repositories[4].state, "Pending");
+}
+#[test]
+fn partial_retains_prior_verification_then_clears_attention() {
+    let mut p = StatusProjector::default();
+    let t = "2026-12-11T09:55:00Z";
+    let m = p.project(&current(
         State::Partial,
         vec![repo(
-            "Agents",
+            "A",
             State::Partial,
             vec![
-                destination("origin", ResultV1::Delivered, t, None),
-                destination("mirror", ResultV1::Failed, t, Some("Push rejected")),
+                destination("origin", ResultV1::Delivered, Some(t), None),
+                destination("mirror", ResultV1::Failed, Some(t), Some("Push rejected")),
             ],
         )],
-    )));
-    assert!(m.attention);
-    assert_eq!(m.repositories[0].heading, "Agents · Partial");
-    assert!(m.repositories[0].destinations[0].contains("Synchronized · 2026-12-11 09:55 UTC"));
-    assert!(m.repositories[0].destinations[1].contains("Push rejected"));
-    assert!(m.repositories[0].destinations[1].contains("last verified 2026-12-11 09:55 UTC"));
+    ));
+    let d = &m.repositories[0].destinations[0];
+    assert_eq!(d.reason, Some("Push rejected"));
+    assert_eq!(d.verified_at_ms, Some(1796982900000));
+    let m = p.project(&current(State::Synchronized, vec![]));
+    assert_eq!(m.tray_attention, TrayAttention::None);
 }
 #[test]
-fn stale_rows_are_labelled_and_never_look_current() {
-    let m = project_menu(&FeedState::Unavailable {
-        last: Some(snapshot(
-            State::Synchronized,
-            vec![repo("Agent", State::Synchronized, vec![])],
-        )),
-    });
-    assert!(m.summary.contains("Unavailable"));
-    assert!(!m.summary.contains("Synchronized"));
-    assert!(m.repositories[0].heading.contains("Stale"));
-}
-#[test]
-fn rows_keep_daemon_order_and_safe_labels() {
-    let mut disabled = destination("Third", ResultV1::NotAttempted, None, None);
-    disabled.enabled = false;
-    let m = project_menu(&FeedState::Current(snapshot(
+fn stale_and_empty_keep_distinct_freshness() {
+    let mut p = StatusProjector::default();
+    let m = p.project(&FeedState::Unavailable { last: None });
+    assert_eq!(m.aggregate, "Unavailable");
+    assert_eq!(m.attention_count, None);
+    assert!(m.repositories.is_empty());
+    let last = snapshot(
         State::Partial,
+        vec![repo(
+            "A",
+            State::Partial,
+            vec![destination("x", ResultV1::Failed, None, None)],
+        )],
+    );
+    let m = p.project(&FeedState::Unavailable { last: Some(last) });
+    assert_eq!(m.attention_count, None);
+    assert_eq!(m.tray_attention, TrayAttention::LastKnown);
+    assert!(m.repositories[0].stale);
+    assert!(m.repositories[0].destinations[0].stale);
+    let m = p.project(&current(State::Paused, vec![]));
+    assert_eq!(m.aggregate, "Paused");
+    assert_eq!(m.attention_count, Some(0));
+}
+#[test]
+fn verification_requires_all_enabled_targets() {
+    let mut disabled = destination(
+        "disabled",
+        ResultV1::Delivered,
+        Some("2000-01-01T00:00:00Z"),
+        None,
+    );
+    disabled.enabled = false;
+    let ds = vec![
+        destination(
+            "a",
+            ResultV1::Delivered,
+            Some("2026-12-11T10:42:00+02:00"),
+            None,
+        ),
+        destination(
+            "b",
+            ResultV1::Delivered,
+            Some("2026-12-11T09:42:00-01:00"),
+            None,
+        ),
+        disabled,
+    ];
+    let mut p = StatusProjector::default();
+    let m = p.project(&current(
+        State::Synchronized,
+        vec![repo("A", State::Synchronized, ds.clone())],
+    ));
+    assert_eq!(
+        m.repositories[0].oldest_verified_at_ms,
+        m.repositories[0].destinations[0].verified_at_ms
+    );
+    assert_ne!(
+        m.repositories[0].destinations[0].verified_at_ms,
+        m.repositories[0].destinations[1].verified_at_ms
+    );
+    for t in [None, Some("invalid")] {
+        let mut changed = ds.clone();
+        changed[1].last_verified_at = t.map(str::to_owned);
+        let m = p.project(&current(
+            State::Synchronized,
+            vec![repo("A", State::Synchronized, changed)],
+        ));
+        assert_eq!(m.repositories[0].oldest_verified_at_ms, None);
+    }
+}
+#[test]
+fn paused_disabled_and_unavailable_keep_observation_scope() {
+    let mut disabled = destination(
+        "disabled",
+        ResultV1::Delivered,
+        Some("2026-12-11T09:55:00Z"),
+        None,
+    );
+    disabled.enabled = false;
+    let m = StatusProjector::default().project(&current(
+        State::Paused,
         vec![
-            repo("Good", State::Synchronized, vec![]),
             repo(
-                "MiXeD",
+                "old",
+                State::Unavailable,
+                vec![
+                    destination("x", ResultV1::Failed, None, None),
+                    destination("new", ResultV1::NotAttempted, None, None),
+                ],
+            ),
+            repo(
+                "paused",
+                State::Paused,
+                vec![
+                    disabled,
+                    destination("new", ResultV1::NotAttempted, None, None),
+                ],
+            ),
+            repo(
+                "fresh",
+                State::Synchronized,
+                vec![destination("x", ResultV1::Delivered, None, None)],
+            ),
+        ],
+    ));
+    assert!(m.repositories[0].stale);
+    assert!(m.repositories[0].destinations[0].stale);
+    assert!(!m.repositories[0].destinations[1].stale);
+    assert_eq!(m.repositories[1].enabled_count, 1);
+    assert!(m.repositories[1].destinations[0].last_result);
+    assert!(!m.repositories[1].destinations[1].last_result);
+    assert_eq!(m.repositories[1].destinations[1].outcome, "Not attempted");
+    assert!(!m.repositories[2].stale);
+}
+#[test]
+fn serializes_only_safe_display_fields() {
+    let mut p = StatusProjector::default();
+    let long = "long".repeat(100);
+    let make = || {
+        vec![
+            repo(
+                "/private/path",
                 State::Partial,
                 vec![
                     destination(
-                        "Origin",
+                        "bad\nname",
                         ResultV1::Failed,
-                        Some("bad"),
-                        Some(&format!("failed\n{}", "x".repeat(200))),
-                    ),
-                    destination(
-                        "MIRROR",
-                        ResultV1::Delivered,
-                        Some("2026-12-11T10:42:00+02:00"),
                         None,
+                        Some("raw diagnostic secret"),
                     ),
-                    disabled,
+                    destination(&long, ResultV1::Failed, None, Some("delivery failed")),
                 ],
             ),
-        ],
-    )));
-    assert!(m.repositories[0].heading.starts_with("MiXeD"));
-    let d = &m.repositories[0].destinations;
-    assert!(d[0].starts_with("Origin"));
-    assert!(d[1].starts_with("MIRROR"));
-    assert!(d[2].starts_with("Third"));
-    assert!(!d[0].contains('\n'));
-    assert!(d[0].len() < 160);
-    assert!(!d[0].contains("bad"));
-    assert!(d[1].contains("2026-12-11 08:42 UTC"));
-    assert!(d[2].contains("Not attempted"));
-    assert!(d[2].contains("Disabled"));
+            repo("safe", State::Running, vec![]),
+        ]
+    };
+    let m = p.project(&current(State::Partial, make()));
+    let key = m.repositories[0].key.clone();
+    let dkey = m.repositories[0].destinations[0].key.clone();
+    let wire = serde_json::to_string(&m).unwrap();
+    for secret in [
+        "/private/path",
+        "bad\\nname",
+        "raw diagnostic",
+        "secret-binding",
+        "secret-sha",
+    ] {
+        assert!(!wire.contains(secret));
+    }
+    assert!(wire.contains("delivery failed"));
+    assert!(wire.contains(&long));
+    assert!(wire.contains("attentionCount"));
+    assert_eq!(m.repositories[0].name, "Repository");
+    assert_eq!(m.repositories[0].destinations[0].name, "Destination");
+    assert_ne!(dkey, m.repositories[0].destinations[1].key);
+    let mut rs = make();
+    rs.reverse();
+    let m = p.project(&current(State::Partial, rs));
+    assert_eq!(m.repositories[0].key, key);
+    assert_eq!(m.repositories[0].destinations[0].key, dkey);
 }
 #[test]
-fn renders_shared_labels_and_clears_attention_after_recovery() {
+fn aggregate_labels_cover_all_states() {
     for (state, label) in [
         (State::Synchronized, "Synchronized"),
         (State::Running, "Running"),
@@ -124,103 +307,72 @@ fn renders_shared_labels_and_clears_attention_after_recovery() {
         (State::Paused, "Paused"),
         (State::Unavailable, "Unavailable"),
     ] {
-        let m = project_menu(&FeedState::Current(snapshot(
-            state.clone(),
-            vec![repo("Repo", state, vec![])],
-        )));
-        assert!(m.repositories[0].heading.contains(label));
+        let m = StatusProjector::default()
+            .project(&current(state.clone(), vec![repo("A", state, vec![])]));
+        assert_eq!(m.aggregate, label);
+        assert_eq!(m.repositories[0].state, label);
     }
-    let m = project_menu(&FeedState::Current(snapshot(
-        State::Running,
-        vec![
-            repo("Run", State::Running, vec![]),
-            repo("Blocked", State::Blocked, vec![]),
-        ],
-    )));
-    assert!(m.attention);
-    assert!(m.repositories[0].heading.starts_with("Blocked"));
-    let m = project_menu(&FeedState::Current(snapshot(
-        State::Synchronized,
+}
+
+#[test]
+fn malformed_keys_survive_only_while_rows_remain() {
+    let mut projector = StatusProjector::default();
+    let make = |names: &[&str]| {
+        snapshot(
+            State::Running,
+            names
+                .iter()
+                .map(|name| {
+                    repo(
+                        name,
+                        State::Running,
+                        vec![destination(
+                            "bad/target",
+                            ResultV1::NotAttempted,
+                            None,
+                            None,
+                        )],
+                    )
+                })
+                .collect(),
+        )
+    };
+    let first = projector.project(&FeedState::Current(make(&["bad/removed", "bad/survivor"])));
+    let removed = first.repositories[0].key.clone();
+    let removed_target = first.repositories[0].destinations[0].key.clone();
+    let survivor = first.repositories[1].key.clone();
+    let survivor_target = first.repositories[1].destinations[0].key.clone();
+    let second = projector.project(&FeedState::Unavailable {
+        last: Some(make(&["bad/survivor"])),
+    });
+    assert_eq!(second.repositories[0].key, survivor);
+    assert_eq!(second.repositories[0].destinations[0].key, survivor_target);
+    let third = projector.project(&FeedState::Current(make(&["bad/removed", "bad/survivor"])));
+    assert_ne!(third.repositories[0].key, removed);
+    assert_ne!(third.repositories[0].destinations[0].key, removed_target);
+    assert_eq!(third.repositories[1].key, survivor);
+    assert_eq!(third.repositories[1].destinations[0].key, survivor_target);
+}
+
+#[test]
+fn invalid_time_and_blank_ids_do_not_imply_observation() {
+    let mut p = StatusProjector::default();
+    let m = p.project(&current(
+        State::Unavailable,
         vec![repo(
-            "Repo",
-            State::Synchronized,
+            "  ",
+            State::Unavailable,
             vec![destination(
-                "origin",
+                " ",
                 ResultV1::NotAttempted,
-                Some("2026-12-11T10:42:00Z"),
+                Some("invalid"),
                 None,
             )],
         )],
-    )));
-    assert!(!m.attention);
-    assert!(m.repositories[0].destinations[0].contains("Not attempted"));
-}
-
-#[test]
-fn unavailable_repository_retains_only_stale_observations_in_mixed_snapshot() {
-    let t = Some("2026-12-11T09:55:00Z");
-    let m = project_menu(&FeedState::Current(snapshot(
-        State::Unavailable,
-        vec![
-            repo(
-                "Old",
-                State::Unavailable,
-                vec![
-                    destination("origin", ResultV1::Delivered, t, None),
-                    destination("mirror", ResultV1::Failed, t, Some("delivery failed")),
-                ],
-            ),
-            repo(
-                "Fresh",
-                State::Synchronized,
-                vec![destination("origin", ResultV1::Delivered, t, None)],
-            ),
-            repo(
-                "Cold",
-                State::Unavailable,
-                vec![destination("origin", ResultV1::NotAttempted, None, None)],
-            ),
-        ],
-    )));
-    assert!(m.repositories[0].heading.contains("Stale"));
-    for row in &m.repositories[0].destinations {
-        assert!(row.contains("Stale"));
-        assert!(row.contains("last verified 2026-12-11 09:55 UTC"));
-    }
-    assert!(!m.repositories[1].heading.contains("Stale"));
-    assert!(!m.repositories[1].destinations[0].contains("Stale"));
-    assert!(!m.repositories[1].destinations[0].contains("last verified"));
-    assert!(!m.repositories[2].heading.contains("Stale"));
-    assert!(!m.repositories[2].destinations[0].contains("Stale"));
-}
-
-#[test]
-fn paused_repository_labels_retained_delivery_as_historical() {
-    let t = Some("2026-12-11T09:55:00Z");
-    let m = project_menu(&FeedState::Current(snapshot(
-        State::Paused,
-        vec![
-            repo(
-                "Paused",
-                State::Paused,
-                vec![
-                    destination("origin", ResultV1::Delivered, t, None),
-                    destination("mirror", ResultV1::Failed, t, Some("delivery failed")),
-                ],
-            ),
-            repo(
-                "Healthy",
-                State::Synchronized,
-                vec![destination("origin", ResultV1::Delivered, t, None)],
-            ),
-        ],
-    )));
-    assert!(m.repositories[0].heading.contains("Paused"));
-    for row in &m.repositories[0].destinations {
-        assert!(row.contains("Last result"));
-        assert!(row.contains("last verified 2026-12-11 09:55 UTC"));
-    }
-    assert!(!m.repositories[1].destinations[0].contains("Last result"));
-    assert!(!m.repositories[1].destinations[0].contains("Stale"));
-    assert!(!m.repositories[1].destinations[0].contains("last verified"));
+    ));
+    assert_eq!(m.repositories[0].name, "Repository");
+    assert!(!m.repositories[0].stale);
+    assert_eq!(m.repositories[0].destinations[0].name, "Destination");
+    assert!(!m.repositories[0].destinations[0].stale);
+    assert!(!m.repositories[0].destinations[0].last_result);
 }

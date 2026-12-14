@@ -1,1 +1,23 @@
-{"productName":"Mesh","version":"0.1.0","identifier":"com.meshed.status","app":{"windows":[]},"bundle":{"active":true,"targets":"app","icon":["icons/mesh.png"]}}
+{
+  "productName": "Mesh",
+  "version": "0.1.0",
+  "identifier": "com.meshed.status",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost; style-src 'self'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "app",
+    "icon": [
+      "icons/Mesh.icns",
+      "icons/mesh.png"
+    ]
+  }
+}

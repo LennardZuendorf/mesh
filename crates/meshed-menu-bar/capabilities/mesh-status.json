@@ -1,0 +1,1 @@
+{"identifier":"mesh-status","description":"Local Mesh status window","windows":["mesh-status"],"permissions":["allow-subscribe-status","allow-dismiss-status","allow-quit-mesh","allow-fit-status"]}
