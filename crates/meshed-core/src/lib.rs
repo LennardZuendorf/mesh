@@ -5,6 +5,7 @@ pub mod git;
 pub mod legacy;
 pub mod locks;
 pub mod preflight;
+pub mod targets;
 pub mod types;
 
 pub use config::{

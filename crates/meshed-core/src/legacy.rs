@@ -7,6 +7,10 @@ use crate::{
     git::{GitRunner, OperationContext, ProcessGitRunner},
     locks::{acquire_lock, repository_lock_path},
     preflight::preflight,
+    targets::{
+        BlockReason, Delivery, DeliveryFailure, TargetOutcome, TargetPhase, TargetResult,
+        TargetSpec, TargetSyncConfig, TargetSyncReport,
+    },
 };
 use std::{
     collections::BTreeSet,
@@ -53,6 +57,30 @@ fn oid(b: &[u8]) -> Result<String, String> {
         return Err("Invalid Git object ID".into());
     }
     Ok(s.into())
+}
+fn exact_advertised_oid(output: &[u8], target_ref: &str) -> Result<String, String> {
+    let mut found = None;
+    for line in output
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let pos = line
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or("Invalid target advertisement")?;
+        if &line[pos + 1..] != target_ref.as_bytes() {
+            continue;
+        }
+        if found.is_some() {
+            return Err("Duplicate target advertisement".into());
+        }
+        let sha = oid(&line[..pos])?;
+        if !matches!(sha.len(), 40 | 64) {
+            return Err("Invalid advertised object ID".into());
+        }
+        found = Some(sha);
+    }
+    found.ok_or_else(|| "Target ref not advertised exactly".into())
 }
 async fn head<R: GitRunner>(g: &RepoGit<'_, R>) -> Result<String, String> {
     oid(&g.checked(&args(&["rev-parse", "HEAD"]), None, &[]).await?)
@@ -165,7 +193,10 @@ async fn cycle<R: GitRunner>(
     r: &Repository,
     o: &mut SyncOptions<'_>,
     file: &mut File,
+    ordered: Option<(&[TargetSpec], &mut TargetSyncReport)>,
+    mut phase: Option<&mut (dyn FnMut(TargetPhase) + Send)>,
 ) -> Result<SyncReport, String> {
+    let mut ordered = ordered;
     let initial = oid(&preflight(g, r).await?)?;
     if o.dry_run {
         let p = changed_paths(g).await?;
@@ -186,34 +217,93 @@ async fn cycle<R: GitRunner>(
             head: initial,
         });
     }
+    if let Some(callback) = phase.as_mut() {
+        callback(TargetPhase::Fetching);
+    }
     let mut tips = Vec::new();
-    for name in ["origin", "mirror"] {
-        let refname = format!("refs/remotes/{name}/{}", r.branch);
-        let refspec = format!("+refs/heads/{}:{refname}", r.branch);
-        let mut a = args(&[
-            "fetch",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--no-auto-maintenance",
-        ]);
-        a.extend([name.into(), refspec.into()]);
+    let legacy_targets = [
+        TargetSpec {
+            id: "origin".into(),
+            url: String::new(),
+            target_ref: format!("refs/heads/{}", r.branch),
+        },
+        TargetSpec {
+            id: "mirror".into(),
+            url: String::new(),
+            target_ref: format!("refs/heads/{}", r.branch),
+        },
+    ];
+    let selected = ordered
+        .as_ref()
+        .map(|(targets, _)| *targets)
+        .unwrap_or(&legacy_targets);
+    for (index, target) in selected.iter().enumerate() {
+        let name = target.id.as_str();
+        let transport = if ordered.is_some() {
+            target.url.as_str()
+        } else {
+            name
+        };
         let result = async {
-            g.checked(&a, None, &[]).await?;
-            let mut a = args(&["rev-parse", "--verify"]);
-            a.push(format!("{refname}^{{commit}}").into());
-            oid(&g.checked(&a, None, &[]).await?)
+            if ordered.is_some() {
+                let mut advertisement_args = args(&["ls-remote", "--refs", "--"]);
+                advertisement_args.extend([transport.into(), target.target_ref.clone().into()]);
+                let advertisement = g.checked(&advertisement_args, None, &[]).await?;
+                let sha = exact_advertised_oid(&advertisement, &target.target_ref)?;
+                let mut fetch = args(&[
+                    "fetch",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--no-write-fetch-head",
+                    "--no-prune",
+                    "--no-prune-tags",
+                    "--refmap=",
+                    "--no-auto-maintenance",
+                    "--",
+                ]);
+                fetch.extend([transport.into(), sha.clone().into()]);
+                g.checked(&fetch, None, &[]).await?;
+                let mut verify = args(&["rev-parse", "--verify"]);
+                verify.push(format!("{sha}^{{commit}}").into());
+                if oid(&g.checked(&verify, None, &[]).await?)? != sha {
+                    return Err("Fetched object differs from advertised tip".into());
+                }
+                Ok(sha)
+            } else {
+                let refname = format!("refs/remotes/{name}/{}", r.branch);
+                let refspec = format!("+{}:{refname}", target.target_ref);
+                let mut fetch = args(&[
+                    "fetch",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--no-write-fetch-head",
+                    "--no-auto-maintenance",
+                ]);
+                fetch.extend([transport.into(), refspec.into()]);
+                g.checked(&fetch, None, &[]).await?;
+                let mut verify = args(&["rev-parse", "--verify"]);
+                verify.push(format!("{refname}^{{commit}}").into());
+                oid(&g.checked(&verify, None, &[]).await?)
+            }
         }
         .await;
         match result {
             Ok(sha) => {
                 line(file, o.emit, &format!("{}: {name} fetch OK {sha}", r.id))?;
+                if let Some((_, report)) = ordered.as_mut() {
+                    report.targets[index].fetched = Some(sha.clone());
+                }
                 tips.push((name, sha))
             }
-            Err(e) => line(file, o.emit, &format!("{}: {name} fetch FAILED: {e}", r.id))?,
+            Err(e) => {
+                if let Some((_, report)) = ordered.as_mut() {
+                    report.targets[index].fetch_failed = true;
+                }
+                line(file, o.emit, &format!("{}: {name} fetch FAILED: {e}", r.id))?
+            }
         }
     }
-    if tips.len() != 2 {
+    if tips.len() != selected.len() {
         return Err("Fetch failed; no local commits, merges, or pushes performed. Both remotes must be reachable; retry later".into());
     }
     for (name, sha) in &tips {
@@ -242,11 +332,14 @@ async fn cycle<R: GitRunner>(
                 .into(),
         );
     }
+    if let Some(callback) = phase.as_mut() {
+        callback(TargetPhase::Committing);
+    }
     let paths = changed_paths(g).await?;
-    validate_candidate(g, o.state_dir, &paths).await?;
+    let aliases = validate_candidate(g, o.state_dir, &paths).await?;
     let mut grouped: Vec<Vec<OsString>> = vec![Vec::new(); r.groups.len() + 1];
     for path in paths {
-        let bytes = path.as_bytes();
+        let bytes = aliases.get(&path).unwrap_or(&path).as_bytes();
         let index = r
             .groups
             .iter()
@@ -282,15 +375,17 @@ async fn cycle<R: GitRunner>(
             return Err("Branch or HEAD moved concurrently; no further commits, merges, or pushes performed".into());
         }
         assert_no_recreated_deletions(g).await?;
-        stage_paths(g, &paths, &[]).await?;
-        let index = g
-            .checked(&args(&["ls-files", "--stage", "-z"]), None, &[])
-            .await?;
-        if git_has_gitlink(&index) {
-            return Err(
-                "Gitlinks appeared after preflight; no further commits or pushes performed".into(),
-            );
+        let staged_aliases = stage_paths(g, &paths, &[]).await?;
+        if paths
+            .iter()
+            .any(|p| staged_aliases.get(p) != aliases.get(p))
+        {
+            return Err("Staged path spelling changed since candidate validation".into());
         }
+        let commit_paths: Vec<_> = paths
+            .into_iter()
+            .map(|p| aliases.get(&p).cloned().unwrap_or(p))
+            .collect();
         let staged: BTreeSet<_> = split_nul(
             &g.checked(
                 &args(&["diff", "--cached", "--name-only", "--no-renames", "-z"]),
@@ -301,7 +396,7 @@ async fn cycle<R: GitRunner>(
         )
         .into_iter()
         .collect();
-        if paths.iter().any(|p| staged.contains(p)) {
+        if commit_paths.iter().any(|p| staged.contains(p)) {
             assert_no_recreated_deletions(g).await?;
             let mut a = args(&[
                 "commit",
@@ -311,7 +406,8 @@ async fn cycle<R: GitRunner>(
                 "-m",
             ]);
             a.push(message.into());
-            g.checked(&a, Some(&paths_input(&paths)), &[]).await?;
+            g.checked(&a, Some(&paths_input(&commit_paths)), &[])
+                .await?;
             current = head(g).await?;
             line(
                 file,
@@ -320,7 +416,10 @@ async fn cycle<R: GitRunner>(
             )?
         }
     }
-    for (name, sha) in &tips {
+    if let Some(callback) = phase.as_mut() {
+        callback(TargetPhase::Integrating);
+    }
+    for (index, (name, sha)) in tips.iter().enumerate() {
         ready(g, r, &current).await?;
         if ancestor(g, sha, &current).await? {
             line(
@@ -328,11 +427,17 @@ async fn cycle<R: GitRunner>(
                 o.emit,
                 &format!("{}: {name} merge already incorporated {sha}", r.id),
             )?;
+            if let Some((_, report)) = ordered.as_mut() {
+                report.targets[index].integrated = true;
+            }
             continue;
         }
         let ff = ancestor(g, &current, sha).await?;
         let merged = merge_tip(g, name, sha, &current, ff).await?;
         current = merged;
+        if let Some((_, report)) = ordered.as_mut() {
+            report.targets[index].integrated = true;
+        }
         line(
             file,
             o.emit,
@@ -345,19 +450,68 @@ async fn cycle<R: GitRunner>(
     }
     ready(g, r, &current).await?;
     let mut ok = true;
-    for name in ["origin", "mirror"] {
+    for (index, target) in selected.iter().enumerate() {
+        if let Some(callback) = phase.as_mut() {
+            callback(TargetPhase::Pushing);
+        }
+        let name = target.id.as_str();
+        let transport = if ordered.is_some() {
+            target.url.as_str()
+        } else {
+            name
+        };
         let mut a = args(&["push", "--porcelain"]);
+        if ordered.is_some() {
+            a.extend([
+                "--no-follow-tags".into(),
+                "--recurse-submodules=no".into(),
+                "--".into(),
+            ]);
+        }
         a.extend([
-            name.into(),
-            format!("{current}:refs/heads/{}", r.branch).into(),
+            transport.into(),
+            format!("{current}:{}", target.target_ref).into(),
         ]);
         match g.checked(&a, None, &[]).await {
-            Ok(_) => line(file, o.emit, &format!("{}: {name} OK {current}", r.id))?,
+            Ok(_) => {
+                if let Some((_, report)) = ordered.as_mut() {
+                    if let Some(callback) = phase.as_mut() {
+                        callback(TargetPhase::Verifying);
+                    }
+                    let mut a = args(&["ls-remote", "--refs", "--"]);
+                    a.extend([transport.into(), target.target_ref.clone().into()]);
+                    let verified = g
+                        .checked(&a, None, &[])
+                        .await
+                        .ok()
+                        .and_then(|out| exact_advertised_oid(&out, &target.target_ref).ok())
+                        .is_some_and(|sha| sha == current);
+                    report.targets[index].delivery = if verified {
+                        Delivery::Verified {
+                            sha: current.clone(),
+                        }
+                    } else {
+                        ok = false;
+                        Delivery::Failed {
+                            reason: DeliveryFailure::VerificationFailed,
+                        }
+                    };
+                }
+                line(file, o.emit, &format!("{}: {name} OK {current}", r.id))?
+            }
             Err(e) => {
                 ok = false;
+                if let Some((_, report)) = ordered.as_mut() {
+                    report.targets[index].delivery = Delivery::Failed {
+                        reason: DeliveryFailure::PushFailed,
+                    };
+                }
                 line(file, o.emit, &format!("{}: {name} FAILED: {e}", r.id))?
             }
         }
+    }
+    if let Some((_, report)) = ordered.as_mut() {
+        report.head = Some(current.clone());
     }
     Ok(if ok {
         SyncReport::Published { head: current }
@@ -414,11 +568,391 @@ pub async fn sync_repository(
         context: options.context,
     };
     let r = options.repository;
-    match cycle(&g, r, &mut options, &mut file).await {
+    match cycle(&g, r, &mut options, &mut file, None, None).await {
         Ok(report) => Ok(report),
         Err(e) => {
             line(&mut file, options.emit, &format!("{}: FAILED: {e}", r.id))?;
             Ok(SyncReport::Failed)
         }
     }
+}
+
+async fn identity_locked<R: GitRunner>(
+    g: &RepoGit<'_, R>,
+) -> Result<crate::targets::RepositoryIdentity, String> {
+    let root = g
+        .checked(&args(&["rev-parse", "--show-toplevel"]), None, &[])
+        .await
+        .map_err(|_| "Cannot inspect worktree root")?;
+    if fs::canonicalize(crate::candidate::path_output(root))
+        .map_err(|_| "Cannot resolve worktree root")?
+        != g.repo
+    {
+        return Err("Configured path is not the repository root".into());
+    }
+    let common = g
+        .checked(
+            &args(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+            None,
+            &[],
+        )
+        .await
+        .map_err(|_| "Cannot inspect Git common directory")?;
+    let common_dir = fs::canonicalize(crate::candidate::path_output(common))
+        .map_err(|_| "Cannot resolve Git common directory")?;
+    Ok(crate::targets::RepositoryIdentity {
+        canonical_root: g.repo.to_path_buf(),
+        common_dir,
+    })
+}
+
+pub(crate) async fn inspect_identity(
+    config: &Config,
+    repository: &Repository,
+    state_dir: &Path,
+    lease: &crate::LockGuard,
+    context: &OperationContext,
+) -> Result<crate::targets::RepositoryIdentity, String> {
+    if !lease.owns_path(&state_dir.join("runner.lock")) {
+        return Err("Legacy runner lease is not owned".into());
+    }
+    let canonical =
+        fs::canonicalize(&repository.path).map_err(|_| "Cannot resolve repository root")?;
+    if repository
+        .path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+        && fs::canonicalize(crate::config::lexical_normalize_path(&repository.path))
+            .map_err(|_| "Cannot resolve repository root")?
+            != canonical
+    {
+        return Err("Configured path resolves differently after lexical normalization".into());
+    }
+    let _guard = acquire_lock(&repository_lock_path(state_dir, &canonical))
+        .map_err(|_| "Repository lock failed")?
+        .ok_or("Repository lock occupied")?;
+    let runner = ProcessGitRunner::new(config.ssh_auth_sock.as_deref());
+    let g = RepoGit {
+        runner: &runner,
+        repo: &canonical,
+        timeout: Duration::from_secs(config.command_timeout_seconds),
+        context,
+    };
+    identity_locked(&g).await
+}
+
+// Called with the legacy runner lease held by the caller; this function holds the
+// same repository exclusion as the legacy entry point throughout the cycle.
+pub(crate) async fn reconcile_ordered(
+    mut input: TargetSyncConfig<'_>,
+) -> Result<TargetSyncReport, String> {
+    if !input.lease.owns_path(&input.state_dir.join("runner.lock")) {
+        return Err("Legacy runner lease is not owned".into());
+    }
+    if input.targets.is_empty() {
+        return Err("At least one target is required".into());
+    }
+    let canonical =
+        fs::canonicalize(&input.repository.path).map_err(|_| "Cannot resolve repository root")?;
+    if input
+        .repository
+        .path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        let lexical = crate::config::lexical_normalize_path(&input.repository.path);
+        if fs::canonicalize(lexical).map_err(|_| "Cannot resolve repository root")? != canonical {
+            return Err("Configured path resolves differently after lexical normalization".into());
+        }
+    }
+    if input.repository.id.is_empty()
+        || input.repository.id.len() > 64
+        || !input
+            .repository
+            .id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+    {
+        return Err("Invalid repository ID".into());
+    }
+    let mut ids = BTreeSet::new();
+    for target in &input.targets {
+        crate::targets::validate_target_fields(&target.id, &target.url, &target.target_ref)?;
+        if !ids.insert(&target.id) {
+            return Err("Duplicate target ID".into());
+        }
+    }
+    let _guard = acquire_lock(&repository_lock_path(input.state_dir, &canonical))
+        .map_err(|_| "Repository lock failed")?
+        .ok_or("Repository lock occupied")?;
+    let runner = ProcessGitRunner::new(input.config.ssh_auth_sock.as_deref());
+    let g = RepoGit {
+        runner: &runner,
+        repo: &canonical,
+        timeout: Duration::from_secs(input.config.command_timeout_seconds),
+        context: input.context,
+    };
+    if &identity_locked(&g).await? != input.admitted {
+        return Err("Admitted repository identity changed".into());
+    }
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(input.log_dir.join(format!("{}.log", input.repository.id)))
+        .map_err(|_| "Cannot open log")?;
+    if !file.metadata().map_err(|_| "Cannot inspect log")?.is_file() {
+        return Err("Log is not a regular file".into());
+    }
+    let rewrites = g
+        .output(
+            &args(&[
+                "config",
+                "--get-regexp",
+                "^url\\..*\\.(insteadof|pushinsteadof)$",
+            ]),
+            None,
+            &[],
+        )
+        .await
+        .map_err(|_| "Cannot inspect Git URL rewrites")?;
+    if rewrites.status.code() != Some(1) {
+        return Err("Git URL rewrites are unsupported for target sync".into());
+    }
+    for target in &input.targets {
+        let mut ref_args = args(&["check-ref-format"]);
+        ref_args.push(target.target_ref.clone().into());
+        g.checked(&ref_args, None, &[])
+            .await
+            .map_err(|_| "Invalid target ref")?;
+    }
+    let mut repository = input.repository.clone();
+    repository.remotes.clear();
+    let mut report = TargetSyncReport {
+        head: None,
+        outcome: TargetOutcome::Skipped,
+        targets: input
+            .targets
+            .iter()
+            .map(|t| TargetResult {
+                id: t.id.clone(),
+                fetched: None,
+                fetch_failed: false,
+                integrated: false,
+                delivery: Delivery::NotAttempted,
+            })
+            .collect(),
+    };
+    let mut options = SyncOptions {
+        repository: &repository,
+        state_dir: input.state_dir,
+        log_dir: input.log_dir,
+        dry_run: input.dry_run,
+        context: input.context,
+        emit: &mut input.emit,
+    };
+    let outcome = cycle(
+        &g,
+        &repository,
+        &mut options,
+        &mut file,
+        Some((&input.targets, &mut report)),
+        Some(input.phase),
+    )
+    .await;
+    report.outcome = match outcome {
+        Ok(SyncReport::Published { .. }) => TargetOutcome::Published,
+        Ok(SyncReport::Failed) => TargetOutcome::Partial,
+        Ok(SyncReport::DryRun { .. }) => TargetOutcome::DryRun,
+        Ok(SyncReport::Skipped) => TargetOutcome::Skipped,
+        Err(_) => TargetOutcome::Blocked {
+            reason: if report.targets.iter().any(|target| target.fetch_failed) {
+                BlockReason::FetchFailed
+            } else {
+                BlockReason::ReconciliationFailed
+            },
+        },
+    };
+    Ok(report)
+}
+
+// A preview only reads local objects and remote advertisements. Unknown objects
+// fail closed rather than fetching into the canonical checkout.
+pub(crate) async fn validate_ordered(
+    config: &Config,
+    repository: &Repository,
+    state_dir: &Path,
+    lease: &crate::LockGuard,
+    context: &OperationContext,
+    targets: &[crate::targets::TargetValidationSpec],
+) -> Result<crate::targets::TargetValidationReport, String> {
+    use crate::targets::{TargetValidationEvidence, TargetValidationReport};
+    if !lease.owns_path(&state_dir.join("runner.lock")) {
+        return Err("Legacy runner lease is not owned".into());
+    }
+    if targets.is_empty() {
+        return Err("At least one target is required".into());
+    }
+    let canonical =
+        fs::canonicalize(&repository.path).map_err(|_| "Cannot resolve repository root")?;
+    if repository
+        .path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+        && fs::canonicalize(crate::config::lexical_normalize_path(&repository.path))
+            .map_err(|_| "Cannot resolve repository root")?
+            != canonical
+    {
+        return Err("Configured path resolves differently after lexical normalization".into());
+    }
+    let _guard = acquire_lock(&repository_lock_path(state_dir, &canonical))
+        .map_err(|_| "Repository lock failed")?
+        .ok_or("Repository lock occupied")?;
+    let runner = ProcessGitRunner::new(config.ssh_auth_sock.as_deref());
+    let g = RepoGit {
+        runner: &runner,
+        repo: &canonical,
+        timeout: Duration::from_secs(config.command_timeout_seconds),
+        context,
+    };
+    let partial = g
+        .output(
+            &args(&[
+                "config",
+                "--get-regexp",
+                "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
+            ]),
+            None,
+            &[],
+        )
+        .await
+        .map_err(|_| "Cannot inspect partial clone settings")?;
+    if partial.status.code() != Some(1) {
+        return Err("Partial clones are unsupported for read-only validation".into());
+    }
+    let mut local = repository.clone();
+    local.remotes.clear();
+    let head = oid(&preflight(&g, &local)
+        .await
+        .map_err(|_| "Local preflight failed")?)?;
+    let common = g
+        .checked(
+            &args(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+            None,
+            &[],
+        )
+        .await
+        .map_err(|_| "Cannot inspect Git common directory")?;
+    let common_dir = fs::canonicalize(crate::candidate::path_output(common))
+        .map_err(|_| "Cannot resolve Git common directory")?;
+    let rewrite = g
+        .output(
+            &args(&[
+                "config",
+                "--get-regexp",
+                "^url\\..*\\.(insteadof|pushinsteadof)$",
+            ]),
+            None,
+            &[],
+        )
+        .await
+        .map_err(|_| "Cannot inspect Git URL rewrites")?;
+    if rewrite.status.code() != Some(1) {
+        return Err("Git URL rewrites are unsupported for target validation".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut evidence = Vec::new();
+    for target in targets {
+        crate::targets::validate_target_fields(&target.id, &target.url, &target.target_ref)?;
+        crate::targets::validate_checkpoint_namespace(&target.checkpoint_namespace)?;
+        if !ids.insert(&target.id) {
+            return Err("Duplicate target ID".into());
+        }
+        if !target.target_ref.starts_with("refs/heads/")
+            || !target.checkpoint_namespace.starts_with("refs/")
+            || target.target_ref == target.checkpoint_namespace
+            || target
+                .target_ref
+                .starts_with(&format!("{}/", target.checkpoint_namespace))
+            || target
+                .checkpoint_namespace
+                .starts_with(&format!("{}/", target.target_ref))
+        {
+            return Err("Invalid target ref or namespace".into());
+        }
+        for name in [&target.target_ref, &target.checkpoint_namespace] {
+            let mut a = args(&["check-ref-format"]);
+            a.push(name.into());
+            g.checked(&a, None, &[])
+                .await
+                .map_err(|_| "Invalid target ref or namespace")?;
+        }
+        let url = &target.url;
+        let mut namespace_args = args(&["ls-remote", "--refs", "--"]);
+        namespace_args.push(url.into());
+        let advertised_refs = g
+            .checked(&namespace_args, None, &[])
+            .await
+            .map_err(|_| "Target advertisement failed")?;
+        for line in advertised_refs
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let pos = line
+                .iter()
+                .position(|b| *b == b'\t')
+                .ok_or("Invalid target advertisement")?;
+            let name = &line[pos + 1..];
+            let name = std::str::from_utf8(name).map_err(|_| "Invalid target advertisement")?;
+            if name == target.checkpoint_namespace
+                || target.checkpoint_namespace.starts_with(&format!("{name}/"))
+            {
+                return Err("Target namespace boundary is occupied".into());
+            }
+        }
+        let sha = exact_advertised_oid(&advertised_refs, &target.target_ref)?;
+        let mut object = args(&["cat-file", "-e"]);
+        object.push(format!("{sha}^{{commit}}").into());
+        let no_lazy = [(OsString::from("GIT_NO_LAZY_FETCH"), OsString::from("1"))];
+        g.checked(&object, None, &no_lazy)
+            .await
+            .map_err(|_| "Advertised ancestry is unverified")?;
+        let mut base = args(&["merge-base"]);
+        base.extend([head.clone().into(), sha.clone().into()]);
+        let result = g
+            .output(&base, None, &no_lazy)
+            .await
+            .map_err(|_| "Advertised ancestry is unverified")?;
+        if !result.status.success() {
+            return Err("Advertised ancestry is unverified".into());
+        }
+        evidence.push(TargetValidationEvidence {
+            id: target.id.clone(),
+            advertised_sha: sha,
+        });
+    }
+    let clean = g
+        .checked(
+            &args(&["status", "--porcelain=v1", "-z", "--untracked-files=normal"]),
+            None,
+            &[],
+        )
+        .await
+        .map_err(|_| "Cannot inspect working tree")?
+        .is_empty();
+    if head
+        != oid(&preflight(&g, &local)
+            .await
+            .map_err(|_| "Local preflight failed")?)?
+    {
+        return Err("Local HEAD changed during validation".into());
+    }
+    Ok(TargetValidationReport {
+        head,
+        clean,
+        canonical_root: canonical,
+        common_dir,
+        targets: evidence,
+    })
 }

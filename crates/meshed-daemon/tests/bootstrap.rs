@@ -1,0 +1,655 @@
+mod common;
+
+use std::process::Command;
+
+#[test]
+fn executable_refuses_defaults_and_writer_activation() {
+    let executable = env!("CARGO_BIN_EXE_meshed-daemon");
+    let missing = Command::new(executable).output().unwrap();
+    assert!(!missing.status.success());
+    let writer = Command::new(executable)
+        .arg("--enable-writer")
+        .output()
+        .unwrap();
+    assert!(!writer.status.success());
+}
+
+#[tokio::test]
+async fn executable_serves_authenticated_status_with_explicit_existing_state() {
+    use meshed_daemon::{
+        operations::{Begin, OperationStore},
+        registry::Registry,
+    };
+    use meshed_protocol::{
+        ClientFrameV1, ClientId, CommandResultV1, CommandV1, IdempotencyKey, OperationState,
+        RepoId, RequestId, RequestV1, SecretBytes, ServerFrameV1, VERSION, read_frame, write_frame,
+    };
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, time::Duration};
+    let root = common::short_tempdir();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = root.path().join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let registry_path = root.path().join("registry.json");
+    let registry = Registry {
+        version: 2,
+        revision: 1,
+        repositories: BTreeMap::new(),
+    };
+    std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let base = [
+        "--runtime",
+        runtime.to_str().unwrap(),
+        "--registry",
+        registry_path.to_str().unwrap(),
+    ];
+    let run_init = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args(base)
+            .arg("--init")
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    assert!(run_init(&[]).status.success());
+    let path = runtime.join("operations.json");
+    let mut store = OperationStore::open(&path).unwrap();
+    let op = match store
+        .begin(
+            &ClientId("native".into()),
+            &IdempotencyKey("saved".into()),
+            &CommandV1::SyncNow {
+                repo_id: RepoId("repo".into()),
+            },
+        )
+        .unwrap()
+    {
+        Begin::New(op) => op,
+        _ => panic!(),
+    };
+    store
+        .finish(&op.operation_id, OperationState::Succeeded, None)
+        .unwrap();
+    drop(store);
+    let before = std::fs::read(&path).unwrap();
+    assert!(!run_init(&[]).status.success());
+    assert!(
+        !run_init(&["--writer-state", runtime.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let invalid_state = root.path().join("unwritable");
+    std::fs::create_dir(&invalid_state).unwrap();
+    std::fs::set_permissions(&invalid_state, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(
+        !Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args(base)
+            .args(["--admin-state", invalid_state.to_str().unwrap()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args(base)
+            .args([
+                "--admin-state",
+                runtime.to_str().unwrap(),
+                "--writer-state",
+                runtime.to_str().unwrap()
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args([
+                "--runtime",
+                runtime.to_str().unwrap(),
+                "--registry",
+                registry_path.to_str().unwrap(),
+                "--admin-state",
+                runtime.to_str().unwrap(),
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    let socket = runtime.join("daemon.sock");
+    let ready = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if socket.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if ready.is_err() {
+        let _ = child.0.kill();
+        let _ = child.0.wait();
+        panic!("daemon did not bind");
+    }
+    let credential = std::fs::read(runtime.join("admin.credential")).unwrap();
+    let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    write_frame(
+        &mut stream,
+        &ClientFrameV1::Authenticate {
+            version: VERSION,
+            credential: SecretBytes(credential),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        read_frame::<_, ServerFrameV1>(&mut stream).await.unwrap(),
+        ServerFrameV1::Authenticated { .. }
+    ));
+    write_frame(
+        &mut stream,
+        &ClientFrameV1::Request(RequestV1 {
+            version: VERSION,
+            request_id: RequestId("status".into()),
+            idempotency_key: None,
+            command: CommandV1::Status,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(read_frame::<_, ServerFrameV1>(&mut stream).await.unwrap(), ServerFrameV1::Response(r) if matches!(r.result, Ok(CommandResultV1::Status(_))))
+    );
+    for (command, key, expect_authorized) in [
+        (
+            CommandV1::Pause {
+                repo_id: RepoId("missing".into()),
+            },
+            "pause",
+            true,
+        ),
+        (
+            CommandV1::SyncNow {
+                repo_id: RepoId("missing".into()),
+            },
+            "sync",
+            false,
+        ),
+    ] {
+        write_frame(
+            &mut stream,
+            &ClientFrameV1::Request(RequestV1 {
+                version: VERSION,
+                request_id: RequestId(key.into()),
+                idempotency_key: Some(IdempotencyKey(key.into())),
+                command,
+            }),
+        )
+        .await
+        .unwrap();
+        let response = read_frame::<_, ServerFrameV1>(&mut stream).await.unwrap();
+        match response {
+            ServerFrameV1::Response(r) => assert_eq!(
+                matches!(r.result, Err(meshed_protocol::ApiErrorV1::Unauthorized)),
+                !expect_authorized
+            ),
+            _ => panic!("expected response"),
+        }
+    }
+    unsafe {
+        libc::kill(child.0.id() as i32, libc::SIGINT);
+    }
+    let status = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("daemon did not stop");
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn writer_timer_runs_after_client_exit_and_runs_again() {
+    use meshed_daemon::{
+        actor::initial_snapshot,
+        operations::OperationStore,
+        registry::{Registry, Repository, Target},
+        status::StatusJournal,
+    };
+    use meshed_protocol::{
+        AggregateStateV1, ClientFrameV1, CommandResultV1, CommandV1, RequestId, RequestV1,
+        SecretBytes, ServerFrameV1, VERSION, read_frame, write_frame,
+    };
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+    fn git(path: &Path, args: &[&str]) {
+        let output = Command::new("/usr/bin/git")
+            .current_dir(path)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let dir = common::short_tempdir();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = root.join("runtime");
+    let state = root.join("state");
+    let logs = root.join("logs");
+    let work = root.join("work");
+    let remote = root.join("remote.git");
+    for path in [&runtime, &state, &logs, &work] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    git(&work, &["init", "-b", "main"]);
+    git(&work, &["config", "user.name", "Fixture"]);
+    git(&work, &["config", "user.email", "fixture@example.test"]);
+    git(&work, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(work.join("tracked"), "initial").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "initial"]);
+    git(
+        &root,
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+    );
+    git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&work, &["push", "origin", "main"]);
+    let entered = root.join("entered");
+    let release = root.join("release");
+    let hook = remote.join("hooks/pre-receive");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\ntest -e '{}'\n", entered.display(), release.display(), release.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(work.join("tracked"), "changed").unwrap();
+    let repository = Repository {
+        source: work.to_str().unwrap().into(),
+        common_dir: work.join(".git").to_str().unwrap().into(),
+        branch: "main".into(),
+        groups: vec![],
+        commit_message: "sync".into(),
+        command_timeout_seconds: 20,
+        ssh_auth_sock: None,
+        paused: false,
+        sync_mode: "legacy".into(),
+        targets: vec![Target {
+            id: "primary".into(),
+            url: remote.to_str().unwrap().into(),
+            enabled: true,
+            target_ref: "refs/heads/main".into(),
+            checkpoint_namespace: "refs/meshed/checkpoints".into(),
+        }],
+    };
+    let registry = Registry {
+        version: 2,
+        revision: 1,
+        repositories: BTreeMap::from([("repo".into(), repository)]),
+    };
+    let registry_path = root.join("registry.json");
+    std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    StatusJournal::create(
+        &runtime.join("status.json"),
+        initial_snapshot(&registry),
+        16,
+        4,
+    )
+    .unwrap();
+    OperationStore::create(&runtime.join("operations.json")).unwrap();
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Guard(
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args([
+                "--runtime",
+                runtime.to_str().unwrap(),
+                "--registry",
+                registry_path.to_str().unwrap(),
+                "--writer-state",
+                state.to_str().unwrap(),
+                "--writer-logs",
+                logs.to_str().unwrap(),
+                "--interval-seconds",
+                "1",
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    let socket = runtime.join("daemon.sock");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !entered.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("push did not reach hook");
+    let credential = std::fs::read(runtime.join("admin.credential")).unwrap();
+    let mut client = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    write_frame(
+        &mut client,
+        &ClientFrameV1::Authenticate {
+            version: VERSION,
+            credential: SecretBytes(credential),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        read_frame::<_, ServerFrameV1>(&mut client).await.unwrap(),
+        ServerFrameV1::Authenticated { .. }
+    ));
+    write_frame(
+        &mut client,
+        &ClientFrameV1::Request(RequestV1 {
+            version: VERSION,
+            request_id: RequestId("status".into()),
+            idempotency_key: None,
+            command: CommandV1::Status,
+        }),
+    )
+    .await
+    .unwrap();
+    let snapshot = match read_frame::<_, ServerFrameV1>(&mut client).await.unwrap() {
+        ServerFrameV1::Response(r) => match r.result.unwrap() {
+            CommandResultV1::Status(s) => s,
+            _ => panic!("expected status"),
+        },
+        _ => panic!("expected response"),
+    };
+    assert_eq!(snapshot.repositories[0].state, AggregateStateV1::Running);
+    write_frame(
+        &mut client,
+        &ClientFrameV1::Subscribe {
+            after_sequence: Some(snapshot.sequence),
+        },
+    )
+    .await
+    .unwrap();
+    drop(client);
+    std::fs::write(&release, "release").unwrap();
+    let path = runtime.join("operations.json");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let data = std::fs::read_to_string(&path).unwrap_or_default();
+            let completed = serde_json::from_str::<serde_json::Value>(&data)
+                .ok()
+                .and_then(|v| {
+                    v.get("records").and_then(|r| r.as_array()).map(|records| {
+                        records
+                            .iter()
+                            .filter(|r| {
+                                r.get("client").and_then(|c| c.as_str()) == Some("daemon-scheduler")
+                                    && matches!(
+                                        r.pointer("/operation/state").and_then(|s| s.as_str()),
+                                        Some("succeeded")
+                                    )
+                            })
+                            .count()
+                    })
+                })
+                .unwrap_or(0);
+            if completed >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("two scheduler receipts after client exit");
+    let local = Command::new("/usr/bin/git")
+        .current_dir(&work)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let remote_head = Command::new("/usr/bin/git")
+        .current_dir(&remote)
+        .args(["rev-parse", "refs/heads/main"])
+        .output()
+        .unwrap();
+    assert!(local.status.success() && remote_head.status.success());
+    assert_eq!(local.stdout, remote_head.stdout);
+    unsafe {
+        libc::kill(child.0.id() as i32, libc::SIGINT);
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if child.0.try_wait().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sigterm_holds_runtime_exclusion_until_blocked_sync_drains() {
+    use meshed_daemon::{
+        actor::initial_snapshot,
+        operations::OperationStore,
+        registry::{Registry, Repository, Target},
+        status::StatusJournal,
+    };
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+    fn git(path: &Path, args: &[&str]) {
+        let output = Command::new("/usr/bin/git")
+            .current_dir(path)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let dir = common::short_tempdir();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = root.join("runtime");
+    let state = root.join("state");
+    let logs = root.join("logs");
+    let work = root.join("work");
+    let remote = root.join("remote.git");
+    for path in [&runtime, &state, &logs, &work] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    git(&work, &["init", "-b", "main"]);
+    git(&work, &["config", "user.name", "Fixture"]);
+    git(&work, &["config", "user.email", "fixture@example.test"]);
+    git(&work, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(work.join("tracked"), "initial").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "initial"]);
+    git(
+        &root,
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+    );
+    git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&work, &["push", "origin", "main"]);
+    let entered = root.join("entered");
+    let release = root.join("release");
+    let hook = remote.join("hooks/pre-receive");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\ntest -e '{}'\n", entered.display(), release.display(), release.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(work.join("tracked"), "changed").unwrap();
+    let repository = Repository {
+        source: work.to_str().unwrap().into(),
+        common_dir: work.join(".git").to_str().unwrap().into(),
+        branch: "main".into(),
+        groups: vec![],
+        commit_message: "sync".into(),
+        command_timeout_seconds: 20,
+        ssh_auth_sock: None,
+        paused: false,
+        sync_mode: "legacy".into(),
+        targets: vec![Target {
+            id: "primary".into(),
+            url: remote.to_str().unwrap().into(),
+            enabled: true,
+            target_ref: "refs/heads/main".into(),
+            checkpoint_namespace: "refs/meshed/checkpoints".into(),
+        }],
+    };
+    let registry = Registry {
+        version: 2,
+        revision: 1,
+        repositories: BTreeMap::from([("repo".into(), repository)]),
+    };
+    let registry_path = root.join("registry.json");
+    std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    StatusJournal::create(
+        &runtime.join("status.json"),
+        initial_snapshot(&registry),
+        16,
+        4,
+    )
+    .unwrap();
+    OperationStore::create(&runtime.join("operations.json")).unwrap();
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Guard(
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args([
+                "--runtime",
+                runtime.to_str().unwrap(),
+                "--registry",
+                registry_path.to_str().unwrap(),
+                "--writer-state",
+                state.to_str().unwrap(),
+                "--writer-logs",
+                logs.to_str().unwrap(),
+                "--interval-seconds",
+                "1",
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    let socket = runtime.join("daemon.sock");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !entered.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("push did not reach hook");
+    unsafe {
+        libc::kill(child.0.id() as i32, libc::SIGTERM);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "daemon exited while push was blocked"
+    );
+    let second = Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+        .args([
+            "--runtime",
+            runtime.to_str().unwrap(),
+            "--registry",
+            registry_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !second.status.success(),
+        "second daemon acquired runtime during drain"
+    );
+    std::fs::write(&release, "release").unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("daemon did not drain");
+    assert!(status.success());
+    let mut restarted = Guard(
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args([
+                "--runtime",
+                runtime.to_str().unwrap(),
+                "--registry",
+                registry_path.to_str().unwrap(),
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !socket.exists() {
+            assert!(restarted.0.try_wait().unwrap().is_none(), "restart failed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("restart did not bind");
+    unsafe {
+        libc::kill(restarted.0.id() as i32, libc::SIGTERM);
+    }
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(status) = restarted.0.try_wait().unwrap() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("restart did not stop");
+    assert!(status.success());
+}
