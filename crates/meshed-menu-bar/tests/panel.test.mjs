@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { isNewerRevision, formatVerification } from '../ui/status.mjs';
+import { isNewerRevision, formatVerification, repositorySummary } from '../ui/status.mjs';
 
 test('revision rejects late, duplicate and out-of-order status', () => {
   assert.equal(isNewerRevision('9007199254740994', '9007199254740993'), true);
@@ -9,12 +9,16 @@ test('revision rejects late, duplicate and out-of-order status', () => {
   assert.equal(isNewerRevision('10', null), true);
   assert.equal(isNewerRevision('bad', '10'), false);
 });
-test('verification shows elapsed ages and exact local offsets', () => {
+test('verification shows elapsed ages and local times', () => {
   const winter = Date.parse('2026-01-15T12:00:00Z');
   const summer = Date.parse('2026-07-15T12:00:00Z');
-  assert.match(formatVerification(winter, winter + 47 * 60000).exact, /-08:00/);
+  assert.equal(formatVerification(winter, winter + 47 * 60000).exact, '04:00');
   assert.equal(formatVerification(winter, winter + 47 * 60000).age, '47m ago');
-  assert.match(formatVerification(summer, summer).exact, /-07:00/);
+  assert.equal(formatVerification(summer, summer).exact, '05:00');
+  const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(winter));
+  const otherDay = formatVerification(winter, winter + 86400000).exact;
+  assert.equal(otherDay, `${date} 04:00`);
+  assert.doesNotMatch(otherDay, /[+-]\d{2}:\d{2}/);
 });
 test('future and invalid verification stay unambiguous', () => {
   const value = formatVerification(1800000000000, 1700000000000);
@@ -35,4 +39,13 @@ test('announcements ignore reordering and ages and describe only one changed res
   assert.equal(statusAnnouncement(changed, before), 'B, origin: Failed');
   assert.equal(statusAnnouncement({ ...before, connected: false, aggregate: 'Unavailable', attentionCount: null }, before), 'Unavailable');
   assert.equal(statusAnnouncement(before, before), null);
+});
+
+
+test('repository summaries show counts and only current issues or verification', () => {
+  const base = { stale: false, state: 'Partial', enabledCount: 2, destinations: [{ enabled: true, stale: false, outcome: 'Failed' }, { enabled: false, stale: false, outcome: 'Blocked' }], oldestVerifiedAtMs: 1000 };
+  assert.equal(repositorySummary(base, 61000), '2 destinations | 1 issue');
+  assert.equal(repositorySummary({ ...base, stale: true }, 61000), 'Stale | 2 destinations');
+  assert.equal(repositorySummary({ ...base, state: 'Synchronized', destinations: [] }, 61000), '2 destinations | Verified 1m ago');
+  assert.equal(repositorySummary({ ...base, enabledCount: 0, destinations: [] }, 61000), 'No enabled destinations');
 });

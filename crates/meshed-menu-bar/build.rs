@@ -6,6 +6,8 @@ fn main() {
             "dismiss_status",
             "quit_mesh",
             "fit_status",
+            "config_availability",
+            "reveal_config",
         ]),
     ))
     .expect("build Tauri application")

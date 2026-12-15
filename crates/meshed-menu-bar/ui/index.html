@@ -13,7 +13,7 @@
     <span id="connection" class="connection"></span>
   </header>
   <main id="repositories" class="repositories" tabindex="0" aria-label="Repositories"></main>
-  <footer><span>Sync continues after quitting</span><button id="quit" type="button">Quit Mesh</button></footer>
+  <footer><span class="footer-note">Sync continues after quitting</span><div class="footer-actions"><button id="reveal" type="button" aria-label="Reveal Config in Finder" hidden>Reveal Config</button><button id="quit" type="button">Quit Mesh</button></div><div id="config-status" class="config-status" role="status" aria-live="polite" aria-atomic="true"></div></footer>
   <div id="announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <script type="module" src="panel.mjs"></script>
 </body>

@@ -10,8 +10,11 @@ export function formatVerification(timestampMs, nowMs = Date.now()) {
   const date = new Date(timestampMs);
   if (!Number.isFinite(date.getTime())) return null;
   const pad = n => String(n).padStart(2, '0');
-  const offset = -date.getTimezoneOffset();
-  const exact = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+  const now = new Date(nowMs);
+  if (!Number.isFinite(now.getTime())) return null;
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const exact = sameDay ? time : `${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date)} ${time}`;
   const elapsed = nowMs - timestampMs;
   let age;
   if (elapsed < 0) age = exact;
@@ -20,6 +23,21 @@ export function formatVerification(timestampMs, nowMs = Date.now()) {
   else if (elapsed < 86400000) age = `${Math.floor(elapsed / 3600000)}h ago`;
   else age = `${Math.floor(elapsed / 86400000)}d ago`;
   return { age, exact };
+}
+
+export function repositorySummary(repo, nowMs = Date.now()) {
+  const parts = [];
+  if (repo.stale) parts.push('Stale');
+  parts.push(repo.enabledCount === 0 ? 'No enabled destinations' : `${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
+  if (!repo.stale) {
+    const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked')).length;
+    if (issues) parts.push(`${issues} ${issues === 1 ? 'issue' : 'issues'}`);
+    if (repo.state === 'Synchronized') {
+      const verified = formatVerification(repo.oldestVerifiedAtMs, nowMs);
+      if (verified) parts.push(`Verified ${verified.age}`);
+    }
+  }
+  return parts.join(' | ');
 }
 
 export function statusAnnouncement(next, previous) {

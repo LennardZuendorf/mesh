@@ -1,4 +1,4 @@
-import { formatVerification, isNewerRevision, statusAnnouncement } from './status.mjs';
+import { formatVerification, isNewerRevision, repositorySummary, statusAnnouncement } from './status.mjs';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const list = document.querySelector('#repositories');
@@ -23,9 +23,9 @@ function element(tag, className, parent) {
 function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }
-function setState(node, value) {
+function setState(node, value, neutral = false) {
   setText(node, value);
-  node.dataset.state = value;
+  node.dataset.state = neutral ? "neutral" : value;
 }
 function fit() {
   // Sum the content, not the list viewport, which can be clamped or stretched.
@@ -67,21 +67,14 @@ function detailText(destination, now) {
   const verified = formatVerification(destination.verifiedAtMs, now);
   if (verified) {
     const label = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult ? 'Verified' : 'Last verified';
-    parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` · ${verified.exact}`}`);
+    parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` | ${verified.exact}`}`);
   }
-  return parts.join(' · ');
+  return parts.join(' | ');
 }
 function patchRepository(view, repo, now) {
   setText(view.name, repo.name);
-  setState(view.state, repo.state);
-  const meta = [];
-  if (repo.stale) meta.push('Stale');
-  if (repo.state === 'Synchronized') {
-    meta.push(`${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
-    const verified = formatVerification(repo.oldestVerifiedAtMs, now);
-    if (verified) meta.push(`Verified ${verified.age}`);
-  }
-  setText(view.meta, meta.join(' · '));
+  setState(view.state, repo.state, repo.stale);
+  setText(view.meta, repositorySummary(repo, now));
   const keys = new Set();
   let cursor = view.destinationList.firstElementChild;
   for (const destination of repo.destinations) {
@@ -92,7 +85,7 @@ function patchRepository(view, repo, now) {
       view.destinations.set(destination.key, item);
     }
     setText(item.name, destination.name);
-    setState(item.state, destination.outcome);
+    setState(item.state, destination.outcome, destination.stale || !destination.enabled || destination.lastResult);
     setText(item.detail, detailText(destination, now));
     if (item.node !== cursor) view.destinationList.insertBefore(item.node, cursor);
     cursor = item.node.nextElementSibling;
@@ -176,6 +169,16 @@ channel.onmessage = event => {
   render(event.type === 'opened', true);
 };
 invoke('subscribe_status', { channel }).catch(() => {});
+const reveal = document.querySelector('#reveal');
+const configStatus = document.querySelector('#config-status');
+function setConfigAvailability(value) {
+  reveal.hidden = value === 'hidden';
+  reveal.disabled = value !== 'available';
+  setText(configStatus, value === 'unavailable' ? 'Config unavailable. Relaunch the preview to check again.' : '');
+  requestAnimationFrame(fit);
+}
+invoke('config_availability').then(setConfigAvailability).catch(() => {});
+reveal.addEventListener('click', () => invoke('reveal_config').catch(() => setConfigAvailability('unavailable')));
 document.querySelector('#quit').addEventListener('click', () => invoke('quit_mesh'));
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {

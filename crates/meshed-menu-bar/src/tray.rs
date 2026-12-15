@@ -1,4 +1,7 @@
-use crate::panel::Panel;
+use crate::{
+    panel::Panel,
+    preview_config::{ConfigAvailability, PreviewConfig},
+};
 use block2::RcBlock;
 use meshed_menu_bar::{
     display::{DisplayStream, PanelUpdate},
@@ -17,11 +20,13 @@ use objc2_app_kit::{
     NSWindowDidResignKeyNotification, NSWorkspace, NSWorkspaceDidWakeNotification,
 };
 use objc2_foundation::{
-    NSData, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSSize, NSString,
+    NSArray, NSData, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSSize, NSString,
+    NSURL,
 };
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
+    sync::Mutex,
 };
 use tauri::{ActivationPolicy, Manager, WindowEvent};
 use tokio::sync::mpsc;
@@ -268,7 +273,17 @@ fn defer_focus_loss(app: &tauri::AppHandle) {
     unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&callback) };
 }
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = runtime_path()?;
+    let mut runtime = runtime_path()?;
+    let preview_runtime = std::env::var_os("MESH_MENU_BAR_PREVIEW_RUNTIME").map(PathBuf::from);
+    let preview_registry = std::env::var_os("MESH_MENU_BAR_PREVIEW_REGISTRY").map(PathBuf::from);
+    let config = PreviewConfig::from_launch(
+        &runtime,
+        preview_runtime.as_deref(),
+        preview_registry.as_deref(),
+    );
+    if config.availability() != ConfigAvailability::Hidden {
+        runtime = preview_runtime.expect("visible config has paired runtime");
+    }
     let settings = FeedSettings {
         socket: runtime.join("daemon.sock"),
         credential: runtime.join("admin.credential"),
@@ -278,12 +293,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (state_tx, mut state_rx) = mpsc::channel(16);
     let cancel_exit = cancel.clone();
     tauri::Builder::default()
+        .manage(Mutex::new(config))
         .activate_ignoring_other_apps(false)
         .invoke_handler(tauri::generate_handler![
             subscribe_status,
             dismiss_status,
             quit_mesh,
-            fit_status
+            fit_status,
+            config_availability,
+            reveal_config
         ])
         .on_window_event(|window, event| {
             if window.label() != "mesh-status" {
@@ -373,6 +391,58 @@ where
 }
 
 #[tauri::command]
+fn config_availability(
+    window: tauri::Webview,
+    config: tauri::State<'_, Mutex<PreviewConfig>>,
+) -> Result<&'static str, String> {
+    check_source(&window)?;
+    let config = config.lock().map_err(|_| "config unavailable")?;
+    Ok(match config.availability() {
+        ConfigAvailability::Hidden => "hidden",
+        ConfigAvailability::Available => "available",
+        ConfigAvailability::Unavailable => "unavailable",
+    })
+}
+
+fn empty_body(body: &tauri::ipc::InvokeBody) -> bool {
+    matches!(body, tauri::ipc::InvokeBody::Json(value) if value.as_object().is_some_and(|object| object.is_empty()))
+}
+
+#[tauri::command]
+async fn reveal_config(
+    window: tauri::Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    check_source(&window)?;
+    if !empty_body(request.body()) {
+        return Err("invalid request".into());
+    }
+    let app = window.app_handle().clone();
+    let state_app = app.clone();
+    on_main(app, move || {
+        let state = state_app.state::<Mutex<PreviewConfig>>();
+        let mut config = state.lock().map_err(|_| "config unavailable")?;
+        let mut handed_off = false;
+        config
+            .reveal(|path| {
+                if let Some(url) = NSURL::from_file_path(path) {
+                    NSWorkspace::sharedWorkspace()
+                        .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+                    handed_off = true;
+                }
+            })
+            .map_err(|_| "config unavailable")?;
+        if handed_off {
+            Ok(())
+        } else {
+            Err("config unavailable".into())
+        }
+    })
+    .await
+    .map_err(|_| "config unavailable".into())
+}
+
+#[tauri::command]
 async fn subscribe_status(
     window: tauri::Webview,
     channel: tauri::ipc::Channel<PanelUpdate>,
@@ -449,6 +519,24 @@ async fn quit_mesh(window: tauri::Webview) -> Result<(), String> {
 mod runtime_tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn reveal_body_must_be_empty_json_object() {
+        use tauri::ipc::InvokeBody;
+        assert!(empty_body(&InvokeBody::Json(serde_json::json!({}))));
+        assert!(!empty_body(&InvokeBody::Json(
+            serde_json::json!({"path": "/tmp/a"})
+        )));
+        assert!(!empty_body(&InvokeBody::Json(serde_json::json!(null))));
+        assert!(!empty_body(&InvokeBody::Raw(vec![])));
+    }
+
+    #[test]
+    fn native_url_preserves_punctuation() {
+        let path = std::path::Path::new("/tmp/config space #?%.toml");
+        let url = NSURL::from_file_path(path).unwrap();
+        assert_eq!(url.to_file_path().unwrap(), path);
+    }
 
     #[test]
     fn preview_runtime_requires_absolute_path_and_cli_wins() {

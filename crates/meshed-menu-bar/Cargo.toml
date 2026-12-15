@@ -18,7 +18,7 @@ tauri = { version = "=2.12.4", default-features = false, features = ["wry"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSWorkspace", "NSAccessibilityProtocols", "NSStatusBar", "NSImage", "objc2-core-foundation", "NSStatusItem", "NSStatusBarButton", "NSWindow", "NSColor", "objc2-quartz-core", "NSScreen", "NSEvent", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["CALayer"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "NSData", "NSGeometry", "block2"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "NSData", "NSGeometry", "NSArray", "NSURL", "block2"] }
 block2 = "0.6"
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
