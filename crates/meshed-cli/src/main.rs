@@ -72,6 +72,12 @@ async fn run() -> Result<u8, String> {
             "--dry-run" => dry = true,
             "--render-launch-agent" => render = true,
             "--help" => help = true,
+            "--version" => {
+                // Answered before any configured path is touched: packagers run this to identify
+                // the binary, and the default invocation is a live sync.
+                println!("meshed {}", env!("CARGO_PKG_VERSION"));
+                return Ok(0);
+            }
             _ => return Err(format!("Unknown argument: {a}")),
         }
     }
