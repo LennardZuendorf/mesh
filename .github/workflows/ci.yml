@@ -41,7 +41,7 @@ jobs:
   # same predicate, so the Linux job above only builds a stub `main()` and never
   # compiles tray, panel or the preview-config paths.
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
