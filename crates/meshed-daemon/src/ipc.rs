@@ -431,6 +431,9 @@ impl OwnedArtifact {
 }
 impl Drop for OwnedArtifact {
     fn drop(&mut self) {
+        // `st_dev` is `u64` on Linux and `i32` on macOS, so the cast is
+        // required on one platform and redundant on the other.
+        #[allow(clippy::unnecessary_cast)]
         if !self.keep
             && let Ok(meta) = stat_at(&self.dir, self.name)
             && (meta.st_dev as u64, meta.st_ino) == self.identity

@@ -21,11 +21,33 @@ jobs:
       - name: Rust toolchain
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
           rustc --version
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Rust tests
         run: cargo test --workspace --all-targets --locked
       - name: Node CLI tests
         run: node --test repo-sync.test.mjs
+
+  # The menu bar is a macOS application: its Tauri/objc2/muda dependencies live
+  # under `cfg(target_os = "macos")` and `main.rs` gates `mod tray` behind the
+  # same predicate, so the Linux job above only builds a stub `main()` and never
+  # compiles tray, panel or the preview-config paths.
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+          rustc --version
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Rust tests
+        run: cargo test --workspace --all-targets --locked
