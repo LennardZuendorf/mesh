@@ -2,8 +2,8 @@
 type: tech-topic
 parent: tech.md
 scope: release
-covers: source verification, installation, scheduler handoff, live Git access, rollback
-updated: 2026-11-22
+covers: source verification, binary distribution, installation, scheduler handoff, live Git access, rollback
+updated: 2026-12-17
 ---
 
 # Mesh — Release and cutover
@@ -17,6 +17,12 @@ This topic defines how Mesh verifies source, changes an installed service, and p
 Verify the exact publication tree. Run both Node syntax checks and the complete shared suite against Node and Rust with disposable repositories, two bare remotes, and isolated configuration, state and logs. Verify the selected executable and its CLI output. Run the Rust workspace tests, formatting, Clippy and a locked build. Check whitespace, spec validation and pre-merge drift on the publication tree. Run history-aware validation in the signed checkout.
 
 Rehearse scheduler changes with a disposable job. Record the candidate artifact identity, a completed scheduled run, preservation after a failed required fetch, and rollback. Keep fixtures separate from installed configuration. A checked plist and a successful disposable rehearsal establish source and deployment evidence for that candidate. Live verification has its own acceptance criteria below.
+
+### Binary distribution
+
+A `vX.Y.Z` tag equal to the Cargo workspace version publishes the native `meshed` CLI as a GitHub release: `mesh-<version>-<triple>.tar.gz` for `aarch64`/`x86_64` macOS and static musl Linux, plus `SHA256SUMS` (`.github/workflows/release.yml`). A tag with a prerelease suffix publishes a prerelease. Published assets are immutable; a broken release gets a new patch version. Stable releases notify the shared Homebrew tap through its `notify.yml`; the tap renders `packaging/homebrew/render` at the tag into `Formula/mesh.rb` (`brew install LennardZuendorf/tap/mesh`). The formula's test runs only `--version` and `--check` against a throwaway configuration.
+
+Distribution is not installation. Publishing or `brew install` changes no configured repository, installed service or scheduler; Live admission below still governs any installed writer.
 
 ### Live admission
 

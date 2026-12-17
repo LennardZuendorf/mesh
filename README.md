@@ -49,6 +49,14 @@ node repo-sync.mjs --config /absolute/path/repos.json \
 
 <a id="development"></a>
 
+## Install
+
+```sh
+brew install LennardZuendorf/tap/mesh
+```
+
+This installs the native `meshed` CLI on macOS and Linux. Release archives and `SHA256SUMS` are on the [releases page](https://github.com/LennardZuendorf/mesh/releases). Installing changes nothing else: run `meshed --config PATH --check` before the first sync, because `meshed` without a mode fetches, commits, merges and pushes every configured repository.
+
 ## Build and verify
 
 The full checks use macOS, Node.js 24 or newer, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile. The Node CLI uses only built-in modules.

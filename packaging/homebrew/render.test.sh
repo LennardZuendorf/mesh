@@ -1,0 +1,80 @@
+#!/bin/sh
+# Tests for packaging/homebrew/render. Run: sh packaging/homebrew/render.test.sh
+set -eu
+unset CDPATH
+
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+render=$here/render
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+fails=0
+pass() { printf '  PASS [%s]\n' "$1"; }
+fail() { printf '  FAIL [%s] %s\n' "$1" "$2"; fails=$((fails + 1)); }
+sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+
+make_dist() { # <dir> <version>
+  mkdir -p "$1"
+  : >"$1/SHA256SUMS"
+  for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+    name=mesh-$2-$triple.tar.gz
+    printf '%s\n' "$triple" >"$1/$name"
+    printf '%s  %s\n' "$(sum "$1/$name")" "$name" >>"$1/SHA256SUMS"
+  done
+}
+
+# A stable release renders one formula with four verified pins.
+make_dist "$scratch/ok" 1.2.3
+if sh "$render" "$scratch/ok" "$scratch/out" 2>"$scratch/err"; then pass render-ok; else fail render-ok "$(cat "$scratch/err")"; fi
+formula=$scratch/out/Formula/mesh.rb
+if [ "$(find "$scratch/out" -type f | wc -l)" -eq 1 ] && [ -f "$formula" ]; then pass only-formula; else fail only-formula "$(find "$scratch/out" -type f)"; fi
+if [ "$(grep -c 'releases/download/v1.2.3/mesh-1.2.3-' "$formula")" -eq 4 ]; then pass four-urls; else fail four-urls "url count"; fi
+ok=1
+for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+  expected=$(sum "$scratch/ok/mesh-1.2.3-$triple.tar.gz")
+  grep -A1 "mesh-1.2.3-$triple.tar.gz\"" "$formula" | grep -q "sha256 \"$expected\"" || ok=0
+done
+if [ "$ok" -eq 1 ]; then pass pins-match; else fail pins-match "a sha256 is not the archive's"; fi
+if grep -q 'homepage "https://github.com/LennardZuendorf/mesh"' "$formula"; then pass homepage; else fail homepage "wrong homepage"; fi
+if grep -q 'bin.install "meshed"' "$formula"; then pass installs-meshed; else fail installs-meshed "no bin.install"; fi
+if grep -q -- '--check' "$formula" && grep -q -- '--version' "$formula"; then pass safe-test; else fail safe-test "test must use --version and --check"; fi
+# brew style exempts URLs from Layout/LineLength; every other line must fit.
+if awk '!/^ *url "/ && length > 118 { bad = 1 } END { exit bad }' "$formula"; then pass line-length; else fail line-length "a non-url line exceeds 118 characters"; fi
+if command -v ruby >/dev/null 2>&1; then
+  if ruby -c "$formula" >/dev/null 2>&1; then pass ruby-syntax; else fail ruby-syntax "$(ruby -c "$formula" 2>&1)"; fi
+fi
+
+refuses() { # <name> <dist-dir> <expected message>
+  if sh "$render" "$2" "$scratch/out-$1" >/dev/null 2>"$scratch/err-$1"; then
+    fail "$1" "rendered"
+  elif grep -q "$3" "$scratch/err-$1" && [ ! -f "$scratch/out-$1/Formula/mesh.rb" ]; then
+    pass "$1"
+  else
+    fail "$1" "$(cat "$scratch/err-$1")"
+  fi
+}
+
+make_dist "$scratch/bad-hash" 1.2.3
+printf 'changed\n' >"$scratch/bad-hash/mesh-1.2.3-x86_64-apple-darwin.tar.gz"
+refuses bad-hash "$scratch/bad-hash" 'checksum mismatch'
+
+make_dist "$scratch/missing" 1.2.3
+rm "$scratch/missing/mesh-1.2.3-aarch64-unknown-linux-musl.tar.gz"
+refuses missing-archive "$scratch/missing" 'missing'
+
+make_dist "$scratch/pre" 1.2.3-rc.1
+refuses prerelease "$scratch/pre" 'stable'
+
+make_dist "$scratch/two" 1.2.3
+make_dist "$scratch/two-b" 1.2.4
+cat "$scratch/two-b/SHA256SUMS" >>"$scratch/two/SHA256SUMS"
+cp "$scratch/two-b"/*.tar.gz "$scratch/two/"
+refuses two-versions "$scratch/two" 'exactly one'
+
+make_dist "$scratch/three" 1.2.3
+grep -v 'x86_64-apple-darwin' "$scratch/three/SHA256SUMS" >"$scratch/three/S" && mv "$scratch/three/S" "$scratch/three/SHA256SUMS"
+refuses three-archives "$scratch/three" 'exactly four'
+
+mkdir -p "$scratch/nosums"
+refuses no-sums "$scratch/nosums" 'missing'
+
+if [ "$fails" -eq 0 ]; then echo 'render: all checks passed'; else echo "render: $fails check(s) failed"; exit 1; fi
