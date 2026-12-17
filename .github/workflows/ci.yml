@@ -37,7 +37,11 @@ jobs:
   # same predicate, so the Linux job above only builds a stub `main()` and never
   # compiles tray, panel or the preview-config paths.
   macos:
-    runs-on: macos-latest
+    # The arm64 (`macos-14`/`macos-latest`) hosted pool does not acquire this
+    # job ("not acquired by Runner of type hosted" after repeated attempts), so
+    # the gate runs on the Intel macOS pool instead; the point is a real macOS
+    # compile of tray/panel, which both pools provide.
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
