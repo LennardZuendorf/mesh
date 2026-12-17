@@ -29,3 +29,5 @@ jobs:
         run: cargo test --workspace --all-targets --locked
       - name: Node CLI tests
         run: node --test repo-sync.test.mjs
+      - name: Homebrew render
+        run: sh packaging/homebrew/render.test.sh

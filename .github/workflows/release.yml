@@ -1,0 +1,216 @@
+name: Release
+
+# Builds the native `meshed` CLI for four targets and publishes a GitHub release.
+#
+#   tag push vX.Y.Z        build, verify, publish, then notify the Homebrew tap
+#   tag push vX.Y.Z-pre    the same, published as a prerelease; the tap is not notified
+#   workflow_dispatch      build and verify the selected ref only; publishes nothing
+#
+# The tag must equal v<workspace version> from Cargo.toml. Assets are immutable once public: a
+# published release is never re-uploaded (rebuilt bytes would break every pinned sha256), so a
+# broken release gets a new patch version. Shipping the binary is not an installation: nothing here
+# touches a configured repository, an installed service or a scheduler (docs/spec/tech-release.md).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
+          if [ "$EVENT" = push ]; then
+            case $REF_NAME in
+              "v$version") prerelease=false ;;
+              "v$version"-*) prerelease=true ;;
+              *) echo "::error::tag $REF_NAME does not match Cargo.toml version $version"; exit 1 ;;
+            esac
+            publish=true
+            tag=$REF_NAME
+          else
+            publish=false prerelease=false tag=v$version
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "publish=$publish"
+            echo "prerelease=$prerelease"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.triple }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { triple: aarch64-apple-darwin, runner: macos-latest }
+          - { triple: x86_64-apple-darwin, runner: macos-latest }
+          - { triple: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { triple: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+    env:
+      TRIPLE: ${{ matrix.triple }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          set -eu
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --target "$TRIPLE"
+          rustc --version
+      - name: Test
+        # x86_64-apple-darwin is cross-built on the arm64 runner, which cannot be relied on to run
+        # Intel test binaries; the aarch64-apple-darwin leg runs the same suite on macOS.
+        if: matrix.triple != 'x86_64-apple-darwin'
+        run: cargo test --workspace --locked --target "$TRIPLE"
+      - name: Build
+        run: cargo build --release --locked -p meshed-cli --target "$TRIPLE"
+      - name: Package and run the packaged binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="mesh-$VERSION-$TRIPLE"
+          stage="$RUNNER_TEMP/$name"
+          mkdir -p "$stage" dist
+          cp "target/$TRIPLE/release/meshed" "$stage/meshed"
+          cp README.md "$stage/"
+          tar -C "$stage" -czf "dist/$name.tar.gz" meshed README.md
+          check="$RUNNER_TEMP/check"
+          mkdir -p "$check"
+          tar -C "$check" -xzf "dist/$name.tar.gz"
+          if [ "$TRIPLE" != x86_64-apple-darwin ] || [ "$(uname -m)" = x86_64 ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
+            out=$("$check/meshed" --version)
+            [ "$out" = "meshed $VERSION" ] || { echo "::error::$name reports '$out'"; exit 1; }
+          fi
+          if [ "${TRIPLE#*linux-musl}" != "$TRIPLE" ]; then
+            case $(file "$check/meshed") in
+              *'statically linked'*|*'static-pie linked'*) ;;
+              *) echo "::error::$name is not static"; exit 1 ;;
+            esac
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.triple }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  assemble:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        run: |
+          set -eu
+          cd dist
+          set -- mesh-"$VERSION"-*.tar.gz
+          [ $# -eq 4 ] || { ls -l; echo "::error::expected four archives, found $#"; exit 1; }
+          sha256sum mesh-"$VERSION"-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      # The exact script the Homebrew tap runs at this tag, against these bytes.
+      - name: Homebrew render
+        run: |
+          set -eu
+          sh packaging/homebrew/render.test.sh
+          packaging/homebrew/render dist "$RUNNER_TEMP/brew"
+          ruby -c "$RUNNER_TEMP/brew/Formula/mesh.rb"
+          cat "$RUNNER_TEMP/brew/Formula/mesh.rb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, assemble]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: dist
+      # Drafted first and published last, so `releases/latest` never serves a release that is
+      # still missing assets. Only a draft may have its assets replaced.
+      - name: Create or update the release
+        run: |
+          set -eu
+          set -- dist/mesh-*.tar.gz dist/SHA256SUMS
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG is already published and its assets are immutable; replacing them would break every pinned sha256. Use 'Re-run failed jobs' for later jobs, or cut a new patch release."
+              exit 1
+            fi
+            gh release upload "$TAG" --clobber "$@"
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Mesh ${TAG#v}" --generate-notes "$@"
+          fi
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE"
+      - name: Verify the public downloads
+        run: |
+          set -eu
+          mkdir public
+          for file in dist/*; do
+            name=$(basename "$file")
+            curl -fsSL --retry 3 -o "public/$name" "https://github.com/$GH_REPO/releases/download/$TAG/$name"
+          done
+          (cd public && sha256sum -c SHA256SUMS)
+          cmp public/SHA256SUMS dist/SHA256SUMS
+
+  # Stable tags only. The tap's shared notify dispatches and never waits: the tap renders
+  # packaging/homebrew/render at this tag, verifies and merges on its own pace.
+  notify-tap:
+    needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.prerelease != 'true'
+    uses: LennardZuendorf/homebrew-tap/.github/workflows/notify.yml@main
+    secrets:
+      token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
