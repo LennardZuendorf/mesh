@@ -1,6 +1,14 @@
+// `formatVerification` renders local clock time, so the expectations below are
+// Los Angeles renders. Pin the zone here — not in the workflow — so this suite
+// asserts real local-time and DST formatting on every runner instead of
+// inheriting whichever zone the host happens to use.
+process.env.TZ = 'America/Los_Angeles';
+
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { isNewerRevision, formatVerification, repositorySummary } from '../ui/status.mjs';
+
+const { isNewerRevision, formatVerification, repositorySummary, statusAnnouncement } =
+  await import('../ui/status.mjs');
 
 test('revision rejects late, duplicate and out-of-order status', () => {
   assert.equal(isNewerRevision('9007199254740994', '9007199254740993'), true);
@@ -29,7 +37,6 @@ test('future and invalid verification stay unambiguous', () => {
 });
 
 test('announcements ignore reordering and ages and describe only one changed result', async () => {
-  const { statusAnnouncement } = await import('../ui/status.mjs');
   const repo = (key, outcome = 'Synchronized') => ({ key, name: key, state: 'Synchronized', stale: false, destinations: [{ key: 'origin', name: 'origin', outcome, enabled: true, stale: false, lastResult: false, reason: null, verifiedAtMs: 1 }] });
   const before = { connected: true, aggregate: 'Synchronized', attentionCount: 0, repositories: [repo('A'), repo('B')] };
   const reordered = { ...before, repositories: [repo('B'), repo('A')] };
