@@ -22,6 +22,18 @@ fn check_requires_explicit_fixture_config() {
     assert_eq!(o.stdout, b"Configuration OK: brain\n");
 }
 #[test]
+fn version_prints_the_package_version_and_touches_nothing() {
+    let d = tempdir().unwrap();
+    let o = run(&["--version"], d.path());
+    assert!(o.status.success());
+    assert_eq!(
+        o.stdout,
+        format!("meshed {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+    );
+    assert!(o.stderr.is_empty());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+}
+#[test]
 fn help_and_invalid_modes_match_contract() {
     let (d, _) = fixture();
     let help = run(&["--help"], d.path());
