@@ -135,6 +135,124 @@ async fn snapshot_handoff_replays_and_gap_resnapshots() {
     task.await.unwrap();
 }
 
+#[tokio::test]
+async fn display_stream_seeds_and_orders_reconnects() {
+    use meshed_protocol::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = std::fs::canonicalize(dir.path()).unwrap().join("s");
+    let credential = std::fs::canonicalize(dir.path()).unwrap().join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = tokio::spawn(async move {
+        for step in 0..6 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                ClientFrameV1::Authenticate { .. }
+            ));
+            write_frame(
+                &mut stream,
+                &ServerFrameV1::Authenticated {
+                    client_id: ClientId("c".into()),
+                },
+            )
+            .await
+            .unwrap();
+            if step == 1 || step == 4 {
+                let request = match read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap() {
+                    ClientFrameV1::Request(r) => r,
+                    _ => panic!(),
+                };
+                let sequence = if step == 1 { 4 } else { 1 };
+                write_frame(
+                    &mut stream,
+                    &ServerFrameV1::Response(ResponseV1 {
+                        version: 1,
+                        request_id: request.request_id,
+                        result: Ok(CommandResultV1::Status(snapshot(sequence))),
+                    }),
+                )
+                .await
+                .unwrap();
+            } else if step == 2 {
+                assert_eq!(
+                    read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                    ClientFrameV1::Subscribe {
+                        after_sequence: Some(4)
+                    }
+                );
+                for sequence in [5, 7] {
+                    write_frame(
+                        &mut stream,
+                        &ServerFrameV1::Event(StatusEventV1 {
+                            sequence,
+                            registry_revision: Revision(1),
+                            repository_id: RepoId("r".into()),
+                            operation_id: None,
+                            status: snapshot(sequence),
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                }
+            } else if step == 5 {
+                assert_eq!(
+                    read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                    ClientFrameV1::Subscribe {
+                        after_sequence: Some(1)
+                    }
+                );
+            }
+        }
+    });
+    let (_wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    let mut display = meshed_menu_bar::display::DisplayStream::default();
+    let seed = display.status();
+    assert_eq!(seed.revision, "0");
+    assert!(!seed.model.connected);
+    assert!(matches!(
+        rx.recv().await,
+        Some(FeedState::Unavailable { last: None })
+    ));
+    let mut revisions = Vec::new();
+    let mut connected = Vec::new();
+    for expected in [Some(4), Some(5), None, Some(1)] {
+        let state = rx.recv().await.unwrap();
+        match (&state, expected) {
+            (FeedState::Current(s), Some(sequence)) => assert_eq!(s.sequence, sequence),
+            (FeedState::Unavailable { last: Some(s) }, None) => assert_eq!(s.sequence, 5),
+            _ => panic!("unexpected feed state"),
+        }
+        let update = display.publish(&state);
+        revisions.push(update.revision);
+        connected.push(update.model.connected);
+    }
+    assert_eq!(revisions, ["1", "2", "3", "4"]);
+    assert_eq!(connected, [true, true, false, true]);
+    assert_eq!(display.status().revision, "4");
+    assert_eq!(display.opened().revision, "4");
+    assert_eq!(display.opened().model, display.status().model);
+    peer.await.unwrap();
+    cancel.cancel();
+    task.await.unwrap();
+}
+
 fn snapshot(sequence: u64) -> meshed_protocol::StatusSnapshotV1 {
     use meshed_protocol::*;
     StatusSnapshotV1 {
