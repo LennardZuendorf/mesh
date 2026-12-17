@@ -2,7 +2,7 @@
 type: entrypoint
 scope: implementation
 children: []
-updated: 2026-12-10
+updated: 2026-12-14
 ---
 
 # Mesh — Delivery state
@@ -24,7 +24,7 @@ The [file sync and access direction](product.md#cloud-sync-and-remote-file-acces
 | Order | Feature | Deliverable | Verification gate | Status | Starts when |
 |---:|---|---|---|---|---|
 | 1 | `rust-parity` | Rust CLI/core and dual-engine harness | [Source parity verified](../operators/rust-parity.md). Approved engine swap awaits [live admission](tech-release.md#live-admission). | IN PROGRESS | Implementation plan approved |
-| 2 | `daemon-registry` | One Rust writer, authenticated local IPC, registry and ordered status | Revision-bound enrollment, serialized operations, restart and event replay | NOT STARTED | rust-parity DONE |
+| 2 | `daemon-registry` | One Rust writer, authenticated local IPC, registry and ordered status | Source verified: revision-bound enrollment, serialized operations, restart and event replay; no live cutover | DONE | rust-parity DONE |
 | 3 | `read-only-status` | Read-only Tauri macOS menu bar and terminal UI for current sync behavior | Both clients agree on partial delivery and freshness, pass accessibility checks, and can exit during sync | NOT STARTED | daemon-registry DONE |
 | 4 | `cloud-git-store` | Private Git storage with verified snapshot receipts | Root isolation, expected refs, interrupted upload, restart durability | NOT STARTED | read-only-status DONE |
 | 5 | `daily-history` | Separate checkpoint and daily history, coverage and rollover | Graph, crash, DST, signing and coverage tests | NOT STARTED | read-only-status DONE |

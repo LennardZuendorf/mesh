@@ -298,3 +298,9 @@
 **Rule:** Read the current PR before retrying a failed write. For connector input errors, use the authenticated CLI with a body file, pin the PR head and base, and read the saved body back.
 **Tags:** repo-sync, github, publication, workflow
 **Date:** 2026-11-22
+
+### Verify daemon boundaries and recovery receipts
+**Pattern:** Development exposed recursive runner exclusion, broad remote advertisement matching and a stale `FETCH_HEAD` assumption. A sandbox denied Unix socket bind, and sandboxed `vibe-spec promote --dry-run` reported storage locked until scoped elevation. The pre-merge drift check rejected ten retained unrelated proposal artifacts. A restart fixture used Pending where the interrupted receipt needed Running; first partial and stale history cases needed explicit coverage.
+**Rule:** Acquire runner exclusion before state reads and pass its ownership through nested work. Match the exact advertised ref and verify the fetched object. Test Unix sockets with an authorized disposable environment. Verify the holder before treating a storage error as a lock, and validate drift against the preserved publication snapshot. Pin receipt state for recovery tests and independently cover first partial delivery, stale evidence and retained verification history.
+**Tags:** repo-sync, daemon, git, recovery, sandbox, testing
+**Date:** 2026-12-11
