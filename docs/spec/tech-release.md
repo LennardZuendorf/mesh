@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: release
 covers: source verification, binary distribution, installation, scheduler handoff, live Git access, rollback
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # Mesh — Release and cutover
@@ -63,3 +63,28 @@ Record dated outcomes and limits in release evidence. Rollback preserves Git his
 | Sync engine and scheduling | Prove one writer, exact installed identity and a completed cycle with verified delivery. |
 | Daemon and history, when implemented | Verify mode and ownership transitions and expected branch heads before resuming the writer. |
 | Desktop and MCP, when implemented | Verify the client talks to the intended installed service and leaves scheduler ownership with that service. |
+
+## Distribution: the Homebrew tap
+
+`mesh#26` added the two pieces the tap contract requires, and `v0.2.0` shipped through them.
+
+- **`packaging/homebrew/render <release-dir> <out-dir>`** — POSIX `sh`, writes only `<out>/Formula/mesh.rb`, no
+  network and no token; it refuses a `SHA256SUMS` that does not name exactly one mesh version.
+  `packaging/homebrew/render.test.sh` executes it against seeded release directories, including the refusal.
+- **`.github/workflows/release.yml`**, on tag `vX.Y.Z`: `plan` (version, prerelease flag) → `build` ×4
+  (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, and both Darwin triples; each runs
+  `cargo test --workspace --locked` for its target) → `assemble` → `publish` (drafts, then publishes — assets
+  may only be replaced while the release is a draft) → `notify-tap`, which calls the tap's shared
+  `LennardZuendorf/homebrew-tap/.github/workflows/notify.yml@main`.
+
+The operator procedure is the same four steps as any product on the tap: a version PR touching only
+`Cargo.toml`/`Cargo.lock`, merge on green CI, tag the **merged** commit `vX.Y.Z`, and let the workflow run. The
+tap then renders the formula from the release tag and opens its own PR.
+
+**The coupling that breaks silently:** the tap's formula test asserts `meshed --version` prints exactly
+`meshed <version>`. Change that banner and the render script's formula and the tap test must move in the same
+release, or every subsequent release is red for a reason nobody will look for.
+
+**Two infrastructure failure modes, both measured:** the arm64 build job failed runner acquisition twice before
+succeeding, and the tap's release PR waits at `action_required` (bot-authored push, no collaborator PAT) until a
+human approves it. Neither is a defect — re-run the job once, approve the PR once.
