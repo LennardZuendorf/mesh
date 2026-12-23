@@ -1,70 +1,96 @@
 ---
 type: tech-topic
 parent: tech.md
-scope: cloud and remote access
-covers: enrollment, Git snapshot delivery, remote routing, authorization, status
-updated: 2026-11-22
+scope: backup destinations and remote access
+covers: destinations, branch ownership, gateway, routing, authorization, offline changes
+updated: 2026-12-23
 ---
 
-# Mesh — Cloud sync and remote access
+# Mesh — Backup destinations and remote access
 
-The [technical root](tech.md) defines the installed engine and Git safety rules. This topic specifies the planned boundary shared by sync, storage, file access and status clients. The proposed first release uses a self-hosted service and read-only offline fallback. The target supports committed cloud writes when the device is offline.
+The [technical root](tech.md) defines the engine and daemon. This topic defines how enrolled folders reach their backups and how remote clients reach the files. [Conflict resolution](tech-conflicts.md) has its own contract.
 
 ## Contract
 
 ```mermaid
 flowchart LR
-  C[Remote CLI and MCP] --> G[Authenticated gateway]
-  D[Local Rust writer] -->|Outbound connection| G
-  D -->|Verified Git snapshots| S[Private cloud Git store]
-  G -->|Offline reads| S
-  D -->|When enabled| H[GitHub destination]
-  T[TUI and menu bar] -->|Local status| D
+  C[Cloud and local MCP clients] -->|HTTPS with OAuth| G[Gateway]
+  D[Mac daemon] -->|Outbound connection| G
+  D -->|Device branch| P[Primary backup, GitHub by default]
+  D -->|Device branch| N[Other Git backups]
+  G -->|Read, later gateway branch| P
 ```
 
-### Enrollment
+### Destinations and branch ownership
 
-The daemon owns a canonical root ID, writer identity, target configuration and serialized operation queue. Enrollment starts paused and previews the exact folder or Git root, eligible paths, history export, targets and permissions. The proposed plain-folder design keeps Mesh-managed Git metadata outside the user's files. For an existing repository, preserve its branch refs, index contents, hooks and signing. Preview the planned switch of the working folder to a checkpoint branch and make that switch during the reviewed mode change. Refuse to silently adopt a parent repository or publish pre-existing history. Keep the version 1 engine contract until the mode change.
+A destination is an ordinary Git repository, one per folder and location. Mesh needs no custom storage server.
 
-### Synchronization and publication
+| Branch | Only writer | Present at |
+|---|---|---|
+| Device branch | The daemon on the computer | Every destination |
+| Gateway branch | The gateway | The primary only |
 
-Watch for eligible file changes while the device is awake. Coalesce notifications, rescan on startup, wake or a missed watcher event, and retry without parallel writers. Report pending work until a capture is delivered. The history feature owns 15-minute checkpoints and publication to a separate daily branch. Continuous sync integrates those capabilities with the cloud store. Faster capture timing and offline checkpoint creation require reviewed changes to the history and fetch contracts.
+Each writer fast-forwards its own branch and never writes the other's. Mesh never force-pushes. This leaves two histories to reconcile, whatever the number of backups. The daemon is the only side that merges them.
 
-The private Git store is required in cloud mode. An absent or explicitly disabled GitHub target has no role in the cycle. Once enabled in the first slice, GitHub is a required destination. Fetch and validate every configured reconciliation destination before committing or integrating. Do not lower the barrier during an outage. Retain completed commits and retry normal fast-forward delivery after partial failure. Cleanup remains off until the existing retention and verified coverage gates apply.
+A destination receipt records the folder, commit, tree and verification time, and is established by reading the branch back. An acknowledged push alone is not verification.
 
-The cloud store isolates roots and accepts revisions from the authorized writer only. Validate object completeness and expected ref identity before making a snapshot available. An acknowledgment binds the root, commit, tree, capture time and verification time to durable state that can be inspected after restart. Storage does not assign checkpoint or daily coverage. The writer supplies that meaning. A partial or failed upload leaves the prior verified snapshot readable. The daily branch and optional GitHub target are separate delivery evidence.
+Enforce branch ownership in Mesh. Repository credentials generally cover every branch, and hosted branch rules depend on the account plan. Use a hosted rule as an additional safeguard where available. An unexpected commit on either branch blocks delivery there and is reported.
+
+### Existing repositories
+
+An [enrolled repository](tech.md#enrolled-repositories) uses its configured remotes as destinations. Its configured branch takes the place of the device branch, with one difference: other people and merged pull requests may also advance it, on any remote. The daemon reconciles those commits; they do not block delivery. The gateway still writes only its own branch, on the primary, and only when automatic resolution is on.
+
+Backup reads use the configured branch on the primary. When remotes differ, the result reports the revision served and does not claim to include commits that exist only on another remote. The choice of primary is explicit, because the gateway needs a credential for it and serves its content to remote clients.
+
+If the repository requires signed commits, the gateway signs with its own registered identity or offline changes stay unavailable. It never holds the user's signing key.
+
+### Gateway
+
+Run the gateway as a small container with the Rust core and the Git executable. Its file cache is disposable: a replacement instance rebuilds it from the primary. It keeps only small durable state for clients, permissions and revocation, and refuses requests when that state is unavailable. Allow one active instance per primary.
+
+Its repository credential covers only the primaries of folders and repositories with remote access turned on. It is read-only until offline changes are enabled. It holds no credential for the computer and gains no administrative access to the daemon.
+
+### Authorization
+
+Expose MCP over HTTPS with OAuth. Pin the [official MCP transport and authorization requirements](https://modelcontextprotocol.io/specification/) in the feature design. Permissions name a client, folder and operation, and start read-only. Apply the same permission and path rules to the live folder and the backup. The daemon authorizes every forwarded request again. Revocation covers open sessions, backup reads and reconnects. Never expose a shell, Git data or the local control socket.
 
 ### File routing
 
-The gateway authenticates users and devices over protected transport and checks the same root, path and operation grants for both sources. The daemon connects outbound and authorizes a scoped remote actor for each request. Gateway authentication grants no local administrator privileges. No remote request receives an arbitrary shell, Git metadata, or direct access to the local control socket. Revocation covers live forwarding, cloud reads and reconnects. Use a versioned authenticated network interface. Pin the [official MCP transport and authorization requirements](https://modelcontextprotocol.io/specification/) in the remote implementation design.
+The daemon opens an outbound connection to the gateway. The gateway chooses a source per request:
 
-For granted reads, `auto` prefers a reachable device and uses the last verified cloud snapshot only when the device is unavailable. A denied operation, absent live path, stale revision or unauthorized login never triggers fallback. Both sources enforce byte-preserving path validation, read bounds, and symlink and Git metadata restrictions. Expose explicit live and cloud selection. Return source, root, revision and freshness. Bind cloud pagination and streaming to one immutable snapshot. If no verified snapshot exists, return an unavailable result.
+- **Live** when the daemon is connected and has integrated the gateway branch.
+- **Backup** when the daemon is unavailable. Read the gateway branch if it holds changes the device branch lacks. Otherwise read the device branch.
 
-In the first release, creates, updates, moves and recoverable deletes run on the live daemon under shared exclusion and revision checks. If offline, report that writes are unavailable. If the result is unknown after dispatch, retain the authenticated client, idempotency key and payload and query the original operation after reconnecting.
+A denied operation, a missing live file or a failed sign-in never triggers a fallback. Clients can select a source explicitly. Every result names the source, revision and age. Paging and ranged reads stay on one revision. If the branches have diverged, say that newer changes from the computer are not included. If neither source is available, return unavailable.
 
-### Committed cloud writes
+If a change was sent to the live folder and the outcome is unknown, query the original operation after reconnecting. Never repeat it against the backup.
 
-The future file API keeps source selection behind one CLI and MCP contract. Each read returns a coherent revision. Each supported mutation has one atomic publication point and uses an expected revision or a create-if-absent precondition. A successful cloud mutation returns a durable revision that can be compared and restored. Device and optional GitHub delivery can still be pending. Restore creates a new revision and checks for intervening changes.
+### Offline changes
 
-Before cloud writes ship, establish one effective authority per root and show that an unreachable device cannot lead Mesh to acknowledge two conflicting writes. Choose the best authorized revision for reads, including while the device reconnects with an older copy. If no source can prove write authority, report unavailable. A lost response keeps the original operation identity. Discover its outcome before any attempt to send the operation to a different source.
+A later feature accepts changes while the computer is unavailable.
 
-Reconnect reconciles against the shared base, preserves independent device edits and reports overlaps for review. Apply the same grants and path rules on both sources. GitHub remains optional for the file API. Review GitHub delivery separately from commit acknowledgment before changing any existing fetch or publication gates.
+1. Apply the change to the current backup revision under the live edit rules.
+2. Commit it to the gateway branch with its operation identity in the commit, so a replacement gateway can find the outcome.
+3. Push it to the primary. Report success only after the primary accepts it.
+4. When the daemon reconnects, stop accepting offline changes, let the daemon integrate the gateway branch, and then return to live routing.
 
-### Status and release
-
-Publish a shared status snapshot with a sequence watermark so clients can detect a gap and resubscribe. Report local connectivity and pending changes, cloud revision and freshness, and GitHub delivery independently. Disabled, partial, offline and stale are observable states. Confirmed delivery requires every enabled destination. Ship under the [release contract](tech-release.md) with a disconnected-device rehearsal and grant checks on both read paths.
+Both sides may change the same file while disconnected, because conflict resolution keeps both versions. No side needs exclusive write authority. A failed push reports failure and keeps no hidden pending change.
 
 ## File layout
 
-- [Existing Rust engine and CLI](tech.md#implemented-surfaces) provide Git operations and the first client entry.
-- Installation configuration, credentials and local writer state stay outside synced folders. The cloud service separates the Git objects and snapshot receipts of each root from gateway credentials.
-- Keep feature interfaces and test files in reviewed feature designs and implementation plans. The [delivery plan](plan.md#feature-sequence) identifies the producer for each interface.
+| Place | Responsibility |
+|---|---|
+| Private service storage on the computer | Managed Git data, registry, operation records and recovery copies |
+| Destination repositories | Device branch, and the gateway branch on the primary |
+| Gateway durable state | Clients, permissions and revocation |
+
+Feature designs own interfaces and test files. Installation configuration and credentials stay outside enrolled folders and outside published source.
 
 ## Integration points
 
 | Surface | Responsibility |
 |---|---|
-| Registry and daemon | Enrollment, grants, serialized operation queue and observed status |
-| Git store and sync | Verified cloud revision, capture, retries and delivery evidence |
-| MCP and CLI | Shared routing, access checks and result provenance |
-| TUI and menu bar | Read the same daemon status and show pending and failed delivery |
+| Daemon | Enrollment, capture, integration, delivery and live file operations |
+| Conflict engine | One implementation for reconnects and outdated live edits |
+| Gateway | Sign-in, permissions, routing and backup reads |
+| Status clients | Show each destination, remote access and age separately |

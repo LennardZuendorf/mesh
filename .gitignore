@@ -12,3 +12,6 @@ repos.local.json
 # Rust build artifacts
 /target/
 !Cargo.lock
+
+# vibe session state
+/.vibe/run/

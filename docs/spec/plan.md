@@ -2,12 +2,12 @@
 type: entrypoint
 scope: implementation
 children: []
-updated: 2026-12-10
+updated: 2026-12-23
 ---
 
 # Mesh — Delivery state
 
-The Node service implements the [running product](product.md#running-service) and [technical contract](tech.md). Its staging repair and inspected recovery are released. The native Rust CLI has passed [source parity verification](../operators/rust-parity.md) in the development project. The ship gate remains separate.
+The Rust CLI implements the [running product](product.md#running-service) and [technical contract](tech.md). It replaced the Node service on the operator's Mac, as the [cutover record](../releases/2026-12-09-rust-cli.md) describes and the operator confirmed on 2026-12-23. Each further installation needs its own [live admission](tech-release.md#live-admission).
 
 ## Delivered surfaces
 
@@ -19,40 +19,37 @@ The Node service implements the [running product](product.md#running-service) an
 
 ## Feature sequence
 
-The [file sync and access direction](product.md#cloud-sync-and-remote-file-access-direction) puts file operations and synchronization at the center of the product. Each row owns a deliverable and begins after its named whole-feature gates are DONE. Independent rows can advance in parallel. Each feature needs a reviewed implementation plan before code. The [GitHub roadmap](https://github.com/LennardZuendorf/meshed/issues/14) links the delivery issues and their acceptance checks.
+The [product direction](product.md#direction) puts folder backup first, then the operator's existing repositories, then file access and remote access for both. Each row owns a deliverable and starts after its named features are DONE. Rows without a shared gate can advance in parallel. Every feature needs a reviewed design and implementation plan before code. The [GitHub roadmap](https://github.com/LennardZuendorf/mesh/issues/14) links the delivery issues.
 
 | Order | Feature | Deliverable | Verification gate | Status | Starts when |
 |---:|---|---|---|---|---|
-| 1 | `rust-parity` | Rust CLI/core and dual-engine harness | [Source parity verified](../operators/rust-parity.md). Approved engine swap awaits [live admission](tech-release.md#live-admission). | IN PROGRESS | Implementation plan approved |
-| 2 | `daemon-registry` | One Rust writer, authenticated local IPC, registry and ordered status | Revision-bound enrollment, serialized operations, restart and event replay | NOT STARTED | rust-parity DONE |
-| 3 | `read-only-status` | Read-only Tauri macOS menu bar and terminal UI for current sync behavior | Both clients agree on partial delivery and freshness, pass accessibility checks, and can exit during sync | NOT STARTED | daemon-registry DONE |
-| 4 | `cloud-git-store` | Private Git storage with verified snapshot receipts | Root isolation, expected refs, interrupted upload, restart durability | NOT STARTED | read-only-status DONE |
-| 5 | `daily-history` | Separate checkpoint and daily history, coverage and rollover | Graph, crash, DST, signing and coverage tests | NOT STARTED | read-only-status DONE |
-| 6 | `continuous-sync` | Ordinary folders and existing Git repos watched and synced to cloud | Safe enrollment, wake rescan, required-fetch failure, checkpoint convergence | NOT STARTED | cloud-git-store and daily-history DONE |
-| 7 | `github-mirror` | Optional, explicitly enabled GitHub destination | No GitHub dependency when disabled; fetch and delivery gates when enabled | NOT STARTED | continuous-sync DONE |
-| 8 | `file-management-mcp` | Atomic local file operations through CLI and stdio MCP | Create-if-absent, revision races, interrupted writes, revocation and recoverable deletion | NOT STARTED | daily-history DONE |
-| 9 | `remote-file-access` | Authenticated CLI and MCP with live operations and verified cloud reads | Online, offline, stale snapshot, unknown mutation, revoked grant and reconnect tests | NOT STARTED | continuous-sync and file-management-mcp DONE |
-| 10 | `tauri-application` | Extend the desktop client with repository and target controls | Shared design tokens, contrast/accessibility, frontend contract/type/build, native icons and isolated macOS smoke | NOT STARTED | file-management-mcp DONE |
-| 11 | `reviewed-cutover` | Package and migrate the cloud-enabled application | Installed identity, one scheduler, live and offline routing, safe rollback | NOT STARTED | daily-history, github-mirror, remote-file-access, read-only-status and tauri-application DONE |
+| 1 | `rust-parity` | Rust engine for version 1 repositories | [Source parity verified](../operators/rust-parity.md) and [installed](../releases/2026-12-09-rust-cli.md). Open: `main` and a published release contain the filename-casing fix that the installed build has. | IN PROGRESS | Plan approved |
+| 2 | `daemon-registry` | Daemon, authenticated local socket, registry and ordered status | Revision-bound enrollment, serialized operations, restart and event replay | IN PROGRESS | Plan approved; DONE requires rust-parity DONE |
+| 3 | `read-only-status` | macOS menu bar and small terminal UI | Both agree on partial delivery and age, pass accessibility checks and can exit during work | IN PROGRESS | Menu bar work began with daemon-registry; DONE requires daemon-registry DONE |
+| 4 | `folder-backup` | Enrolled folders with several Git destinations, configuration CLI, history and restore, daemon installed beside the version 1 schedule | Plain folder without `.git`; offline save; one failed destination; oversized file; restore; no overlap with version 1 | NOT STARTED | daemon-registry DONE |
+| 5 | `repository-enrollment` | Existing Git repositories run by the daemon in place, with reviewed handoff from version 1 and back | Hooks, signing, groups and outside pull requests preserved; interrupted handoff leaves one owner; reversal; the operator's two repositories moved under separate ship approval | NOT STARTED | folder-backup DONE |
+| 6 | `conflict-resolution` | One resolution engine with records, review and undo; opt-in for repositories | Every [resolution row](tech-conflicts.md#resolution-table) with both versions recoverable; interruption at every step; repositories without opt-in still stop | NOT STARTED | repository-enrollment DONE |
+| 7 | `file-management-mcp` | Complete file operations through the CLI and local MCP for folders and repositories | Outdated edits, interrupted writes, path escapes, ignored files, revoked access and recoverable deletion with a real MCP client | NOT STARTED | conflict-resolution DONE |
+| 8 | `remote-file-access` | Public gateway with sign-in, live routing and read-only backup fallback for folders and repositories | A cloud and a local client; computer online, offline and reconnecting; revocation on both sources; gateway replaced without data loss | NOT STARTED | file-management-mcp DONE |
+| 9 | `offline-writes` | Changes accepted by the gateway while the computer is offline | Success only after the primary accepts; lost response; edits on both sides; reconnect with every version recoverable | NOT STARTED | remote-file-access DONE |
 
-Rebaseline each retained design and plan against this sequence before implementation. Preserve existing feature and unit IDs. The first release routes remote mutations to the live device. Deliver the `status-tui` work and the menu bar status scope of `tauri-application/1` and `/4` together in `read-only-status`, as approved on 2026-12-08. Keep `tauri-application/2` and `/3` as richer controls for separate review. The new remote CLI adapter belongs to `remote-file-access`. Its local file API belongs to `file-management-mcp`.
+Preserve existing feature and unit IDs. `folder-backup` takes over the scope of `cloud-git-store`, `continuous-sync` and `github-mirror`. Each feature that changes installed software carries its own ship approval, which replaces the single final `reviewed-cutover`.
 
-The proposed first release uses self-hosted storage, read-only cloud fallback, and the existing 15-minute checkpoint and fetch-before-save policy. The [technical cloud contract](tech-cloud.md) defines the dependency seams. The next capability is [committed cloud writes](tech-cloud.md#committed-cloud-writes), tracked in [issue #15](https://github.com/LennardZuendorf/meshed/issues/15). Its implementation plan must resolve write authority, reconnect conflicts and compatibility with configured GitHub delivery before code.
+The retained design for `file-management-mcp` must be rebaselined: its operation set, size limit and refusal of outdated writes no longer match. The retained `daily-history`, `reviewed-cutover` and later `tauri-application` proposals are outside this sequence. They carry no approval to implement.
 
 ## Verification and release gates
 
-- Implement test-first in disposable repositories. Preserve current safety cases, hooks and signing. Record failed commands/late defects in [lessons](lessons.md); refresh the active-rules digest.
-- Run both Node syntax checks and the full suite against both engines. Run workspace Rust formatting, lint, test and build checks. Run spec validation, pre-merge drift and whitespace checks on the publication snapshot. Retire completed feature documents after promotion and preserve unfinished proposals for their implementation branches.
-- Resolve supported desktop dependencies at implementation and add type, test and build checks for that feature.
-- Exercise the first status milestone with disposable destinations. Have `origin` accept a commit and `mirror` reject it. Check the menu bar attention cue and terminal detail against both observed outcomes. After sleep or a daemon restart, both clients must mark cached results stale until they receive a fresh snapshot. Close both clients during a run and verify the daemon finishes it and starts the next scheduled cycle.
-- Apply the shared [design contract](design.md) to both clients. Verify keyboard navigation and readable status with terminal colors disabled. Produce vector identity assets and simplified monochrome tray icons, and check their appearance on macOS at the first menu bar milestone. Check semantic contrast, keyboard focus and reduced motion as each desktop surface ships.
-- Commits, pushes and PR creation require an explicit request. Source publication does not authorize the planned application implementation or cutover.
-- Separate ship approval controls installation, scheduling, migration, target activation and live writes. Ref expiry remains unimplemented, opt-in and subject to its narrow [retention contract](tech.md#planned-application-architecture) and live approval.
+- Implement test-first in disposable repositories. Preserve current safety cases, hooks and signing for version 1 repositories. Record failed commands and late defects in [lessons](lessons.md); refresh the active-rules digest.
+- Run both Node syntax checks and the full suite against both engines while the Node engine remains in source. Run workspace Rust formatting, lint, test and build checks. Run spec validation, pre-merge drift and whitespace checks on the publication snapshot.
+- Prove that a version 1 repository and an enrolled folder run side by side without sharing a writer.
+- Exercise status with one destination that accepts a commit and one that rejects it. After sleep or a daemon restart, both clients must mark cached results stale until they receive a fresh snapshot. Closing both clients must leave the work running.
+- Apply the shared [design contract](design.md) to both clients. Verify keyboard navigation, contrast, reduced motion and readable status without color.
+- Test the gateway against a disposable private repository before it is publicly reachable. Review authentication, permissions and revocation before the first real folder is enrolled for remote access.
+- Commits, pushes and PR creation require an explicit request. Separate ship approval controls installation, scheduling, the first enrollment of a real folder, each repository handoff, turning on remote access for real content, gateway deployment and offline changes.
+- Before remote access is turned on for a repository, the operator confirms that its content may be served through the chosen primary, the gateway host and the remote clients.
 
 ## Evidence and current focus
 
-The [recovery record](../releases/2026-10-30-sync-recovery.md) holds test-first results, installed hash, signed reconciliation and dated live outcomes. [Structured verification](../releases/2026-10-31-sync-recovery-verification.json) records checked scheduler and heads. The [earlier release](../releases/2026-10-26-fetch-merge.md) preserves historical counts/deployment evidence.
+The [recovery record](../releases/2026-10-30-sync-recovery.md) holds test-first results, installed hash, signed reconciliation and dated live outcomes. [Structured verification](../releases/2026-10-31-sync-recovery-verification.json) records checked scheduler and heads. The [earlier release](../releases/2026-10-26-fetch-merge.md) preserves historical counts and deployment evidence.
 
-The retained local `rust-parity` design and implementation plan describe the first feature. The [verification record](../operators/rust-parity.md) identifies the tested executable, baseline and checks. The separate ship review controls release and plan promotion.
-
-Build the shared daemon and storage contracts before exposing the gateway. Exercise the first release on disposable data. Enroll a plain folder with GitHub unconfigured and verify its cloud snapshot without using Git commands. Read and write through the live device. Disconnect it and read the verified snapshot with provenance. Verify that the first release reports offline writes as unavailable. Reconnect and converge. Prove that both status clients report those transitions and that GitHub can be enabled explicitly. GitHub issues track feature acceptance.
+The current focus is an accurate baseline. Bring the casing fix into `main` and a release. Until then, do not replace the installed build with the published one, which lacks the fix. Review the daemon in [PR 23](https://github.com/LennardZuendorf/mesh/pull/23) and the menu bar in [PR 24](https://github.com/LennardZuendorf/mesh/pull/24). Then design `folder-backup`.

@@ -5,7 +5,7 @@ name: Mesh
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
-updated: 2026-12-10
+updated: 2026-12-23
 colors:
   primary: "#35E7FF"
   secondary: "#F36BFF"
@@ -112,6 +112,8 @@ Use cyan `primary` for primary actions, focus and activity. Use magenta `seconda
 | Paused | paused | Pause icon and explicit label |
 | Unavailable | muted | Disconnected icon and explicit label |
 
+Conflicts to review and files that are not backed up are separate notices beside the state. Use the warning role with an icon, a count and a label. A folder can be synchronized and still have conflicts to review.
+
 Clients render the daemon's authoritative state. Cached success, a skip or an attractive green accent cannot override unavailable or incomplete verification. Apply foreground roles on opaque surfaces; any new fill/foreground pair needs its own contrast check.
 
 The menu bar icon signals when a repository needs attention. Its menu names the affected repository and destination and shows the last verified time when known. The terminal UI supports keyboard selection of a repository to inspect its phase, destination outcomes and failure reason. Use the same state labels on both surfaces. A disconnected view labels prior observations as stale. Keep those labels legible with terminal colors disabled and with a monochrome menu bar icon.
@@ -155,7 +157,7 @@ The theme never changes authorization, status precedence, preview/apply semantic
 
 ## Status surfaces
 
-The terminal and macOS clients read the same daemon state. Show local connectivity and pending changes, the last verified cloud revision and time, and optional GitHub delivery separately. Show stale state and the reason for a failure in text. The first view fits the most important state and last verified time, with details one action away.
+The terminal and macOS clients read the same daemon state. Show pending local changes, each backup destination with its last verified time, remote access, conflicts to review and files that are not backed up separately. Show stale state and the reason for a failure in text. The first view fits the most important state and last verified time, with details one action away.
 
 The Rust TUI follows the user's terminal palette and keeps every state readable with colors disabled. The menu bar uses a simplified template icon, an accessible status name and compact native labels. Closing either client leaves the service running.
 
@@ -164,6 +166,6 @@ The Rust TUI follows the user's terminal palette and keeps every state readable 
 | Feature | Design detail |
 |---|---|
 | Read-only status clients | Tauri menu bar summary and terminal repository detail follow the shared status rules above |
-| Later desktop controls | The retained local `tauri-application` proposal covers the broader desktop experience. The [delivery sequence](plan.md#feature-sequence) places its controls after file-management MCP. |
+| Configuration and recovery | The CLI owns these. Desktop controls are outside the current [delivery sequence](plan.md#feature-sequence). |
 
 This flat root follows the token-plus-prose [DESIGN.md format](https://github.com/google-labs-code/design.md). Feature flows stay in the existing Superpowers artifacts; this identity update does not create a fallback feature folder.
