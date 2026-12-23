@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: operations
 covers: exclusion, recovery, privacy, conflict preservation
-updated: 2026-11-22
+updated: 2026-12-23
 ---
 
 # Mesh — Operations and recovery
@@ -30,7 +30,7 @@ Use `lstat`, regular-file checks, exclusive temporary descriptors and owned repl
 
 ## Inspected migration reconciliation
 
-The engine preserves conflicts and stops. Approved manual recovery first reproduces the automatic merge privately and compares its complete staged index map, proving unrelated staged work has not appeared.
+This section covers version 1 repositories. Enrolled folders follow the [resolution contract](tech-conflicts.md). The version 1 engine preserves conflicts and stops. Approved manual recovery first reproduces the automatic merge privately and compares its complete staged index map, proving unrelated staged work has not appeared.
 
 Inspect both base-relative change sets and canonical producer/consumer paths. Git may apply active code to historical duplicates without a conflict. Transport accepted deltas into the documented live layout, preserve archive snapshots/displaced bytes and retain independent changes from both histories. Never choose an entire conflict side.
 

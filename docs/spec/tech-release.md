@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: release
 covers: source verification, binary distribution, installation, scheduler handoff, live Git access, rollback
-updated: 2026-12-18
+updated: 2026-12-23
 ---
 
 # Mesh — Release and cutover
@@ -45,6 +45,18 @@ An engine swap preserves the version 1 configuration, enrolled roots, branches, 
 | Delivery | Independently query each required live branch and compare its head with the expected local publication tip. Check pending work and applicable commit signatures. |
 | Failure and recovery | Record each destination outcome. Preserve accepted commits and pending work. Restore the previous writer only after checking later edits, branch layout, remote advances and exclusion ownership. |
 
+### Daemon beside the version 1 schedule
+
+Installing the daemon for enrolled folders leaves the version 1 job, its configuration and its repositories unchanged. Verify that no enrolled folder overlaps a configured repository. Observe a completed cycle of each writer and check their destinations independently. Rolling back stops the daemon and leaves folders, managed history and backups in place.
+
+### Repository handoff
+
+Moving a repository from the version 1 job to the daemon needs ship approval for that repository. Verify every configured remote first. After the handoff, confirm that the version 1 configuration no longer names it, observe a completed daemon cycle, and compare each live branch and its signature with the local tip. Hand over one repository and observe it before the next.
+
+### Gateway
+
+Deploying the gateway needs its own ship approval bound to the image identity, public address, client permissions and repository credential scope. Verify sign-in, refusal without permission, revocation and replacement of the instance before it serves a real folder. Rolling back removes public access without affecting local backup.
+
 Record dated outcomes and limits in release evidence. Rollback preserves Git history, pending files and foreign locks. If an identity, branch layout or exclusion is ambiguous, preserve the evidence for inspected recovery.
 
 ## File layout
@@ -61,7 +73,8 @@ Record dated outcomes and limits in release evidence. Rollback preserves Git his
 | Surface | Release obligation |
 |---|---|
 | Sync engine and scheduling | Prove one writer, exact installed identity and a completed cycle with verified delivery. |
-| Daemon and history, when implemented | Verify mode and ownership transitions and expected branch heads before resuming the writer. |
+| Daemon and folder backup, when implemented | Verify folder ownership, separation from version 1 and the device branch at every destination. |
+| Gateway, when implemented | Verify the deployed image, access rules and routing from a real remote client. |
 | Desktop and MCP, when implemented | Verify the client talks to the intended installed service and leaves scheduler ownership with that service. |
 
 ## Distribution: the Homebrew tap

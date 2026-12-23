@@ -1,6 +1,6 @@
 # Rust sync engine parity
 
-The native `meshed` CLI implements the version 1 Git sync workflow. The installed macOS service uses the Node CLI. Both engines use the same Git executable, configuration shape, repository checks and reconciliation order.
+The native `meshed` CLI implements the version 1 Git sync workflow. It replaced the Node CLI in the [installed macOS service](../releases/2026-12-09-rust-cli.md). The Node CLI remains in source as the parity reference. Both engines use the same Git executable, configuration shape, repository checks and reconciliation order.
 
 ## Run the checks
 
