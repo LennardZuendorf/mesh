@@ -2,12 +2,12 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-12-10
+updated: 2026-12-23
 ---
 
 # Mesh — Product
 
-Mesh is evolving into a file sync and access engine for enrolled folders. People and agents work with files through MCP and the CLI. Mesh uses Git internally for history, comparison and recovery. [Technical contracts](tech.md) describe implementation. [Design language](design.md) governs presentation. [Delivery state](plan.md) identifies what exists.
+Mesh backs up folders on one computer to one or more remote locations and gives people and agents access to the files, from the live folder or from a backup. Git provides history, comparison, merging and recovery behind a file interface. [Technical contracts](tech.md) describe implementation. [Design language](design.md) governs presentation. [Delivery state](plan.md) identifies what exists.
 
 ## Running service
 
@@ -24,48 +24,64 @@ The CLI provides configuration checks, repository selection, local dry runs and 
 
 The native Rust CLI implements the same version 1 sync operations in the development project. Its [parity checks](../operators/rust-parity.md) exercise the same scenarios against both engines. The [release gates](plan.md#verification-and-release-gates) control deployment.
 
-## Approved application direction
+## Direction
 
-The operator approved the application direction on 2026-10-28 and the first status milestone on 2026-12-08. Each milestone needs a reviewed implementation plan and approval.
+The operator approved this direction on 2026-12-23. It replaces the application direction of 2026-10-28. Each feature still needs a reviewed design, plan and approval before code.
 
-1. **Recover recent work.** Capture eligible changes every 15 minutes and verify every enabled destination before reporting full checkpoint synchronization.
-2. **Keep daily history.** Create at most one automatic content commit per changed repository per calendar day. Preserve independent commits and reconciliation merges. Empty days need no content commit.
-3. **Retain checkpoints.** Keep at least the most recent 24 elapsed hours. Expiry requires verified daily coverage and replacement-epoch delivery at every required destination. Blocked publication extends retention.
-4. **Preserve work and Git policy.** Carry the running safety contract into every writer. Fetch and validate enabled reconciliation destinations before synchronization commits/integration. Publish with normal fast-forward pushes.
-5. **Control destinations locally.** Enroll canonical folders, select daily branches, configure destinations and pause/resume through Mesh. Preview and validate changes before activation. Removing a destination retains its data.
-6. **Show verified state.** After the daemon and registry, ship read-only sync status in the macOS menu bar and terminal. Distinguish pending, running, paused, blocked, offline, partial and confirmed synchronization. When daily history ships, show checkpoint and daily-publication status separately.
-7. **Manage granted files through MCP.** Permit bounded reads, revision-checked writes, moves and recoverable deletion within enrolled roots. Coordinate writes with synchronization. Reject escapes and Git metadata writes.
-8. **Recover interruptions.** Use Git history, operation markers and owned refs. Retain already-created publications after partial delivery and expose incomplete destinations.
-9. **Migrate through review.** Keep the installation until an approved cutover previews configuration, branch changes, permissions and rollback. Exactly one backend owns scheduling afterward.
+### Folder backup
 
-The planned application embraces a cyberpunk identity built around the selected angular circuit **M** and squared wordmark. Dark surfaces and electric accents support clear, accessible operation. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
+- **Enroll an ordinary folder.** The folder needs no Git repository and shows no Git files. The user needs no Git commands. Enrollment previews what will be backed up, what is excluded and who can read each destination.
+- **Use one computer and any number of backups.** One backup is the primary. The others are copies. Any Git address can be a destination. A private GitHub repository is the default primary, never a requirement.
+- **Save locally first.** An unreachable destination never prevents a local save and never delays delivery to another destination.
+- **Report what is not backed up.** A file that a destination cannot accept stays in place, is named in the status and does not stop other files.
+- **Restore.** Read, compare and restore an earlier version of a file or folder. Restoring creates a new version and leaves history intact.
 
-## Cloud sync and remote file access direction
+### File access
 
-- Enroll an ordinary local folder or an existing Git repository. Mesh watches for changes and catches up when connectivity returns. A plain folder works without Git commands, GitHub credentials, or a GitHub repository. Existing Git workflows can opt into GitHub synchronization per folder.
-- Create, read, update, and delete granted files through the same interface in MCP and the CLI. Each supported mutation applies in full or leaves the file state unchanged. Clients use file paths and revision identifiers. Mesh manages commits, refs, and transport internally.
-- Select the best authorized source for each operation using availability, freshness, and write authority. Report which source answered and what revision it used. Show when a change is committed and when each copy has received it.
-- When the device is offline, the target behavior is to commit an authorized change in Mesh's cloud copy if the cloud can safely accept writes. Keep the revision available for comparison and recovery. Sync it back to the device when it reconnects. Preserve conflicting versions for review.
-- Use a small Rust TUI and macOS menu bar app to show local activity, cloud delivery, optional GitHub delivery and actionable failures. Clients read the service's status and do not schedule their own work.
+- Offer the same complete set of file operations through the CLI, local MCP and remote MCP: browse, search, read, create, replace, edit in part, append, copy, move, delete, restore, compare versions and review conflicts.
+- Each change applies in full or not at all. Results name the source that answered, the version and its age.
+- Give each client explicit access per folder and per operation. New clients start with read access only. Revocation applies to the next request.
 
-The proposed first release uses a self-hosted cloud service, cloud reads, and writes through a reachable device. Cloud commits are the next capability. The [delivery plan](plan.md#feature-sequence) records the order and acceptance gates.
+### Remote access
 
-## Planned boundaries
+- Cloud and local clients reach the files through a public MCP address that requires sign-in. The computer opens no inbound port.
+- Use the live folder when the computer is reachable. Otherwise use the primary backup. A refused request never falls back to the other source.
+- Offline access starts read-only. Offline changes follow as a later feature. They are accepted only once the primary backup holds them, and they reach the computer when it reconnects.
 
-- The first release assigns one Mesh writer device to each folder and its destinations. The cloud write design must establish write authority per folder. Independent human and agent changes on daily branches remain supported.
-- Source folders use checkpoint branches; a separate managed worktree publishes daily history. Existing published history remains valid.
-- Proposed day boundaries use `Europe/Stockholm`; retention uses elapsed UTC time across daylight-saving changes. Publication catches up after sleep/downtime.
-- File operations use grants per root and operation. Local MCP uses stdio and remote access uses the authenticated gateway. Recovery storage stays outside synced roots. Moves stay within one granted root and filesystem and require an absent destination.
-- The per-user background service keeps syncing when either or both clients close. The menu bar shows which repositories need attention and when delivery was last verified. The terminal UI shows the current phase, each destination’s outcome and any failure reason. Both label the last observation as stale when they lose contact. A separate web client needs its own design.
+### Automatic conflict resolution
+
+- Mesh resolves conflicts in enrolled folders without waiting for the user, and **never discards a version**. The [resolution contract](tech-conflicts.md) defines each case.
+- Edits in different places are combined. Where the same lines changed, the computer's lines stay in place and the other complete version is saved beside the file as a conflict copy.
+- An edit wins over a deletion. An unusually large remote deletion waits for approval.
+- Every decision can be listed, compared and undone. An agent may propose a better merge afterward. AI takes no part in synchronization.
+
+### Local control
+
+- One CLI configures everything: folders, destinations, access, pause and resume, status, history, restore and conflicts.
+- The macOS menu bar and a small terminal UI show the state of each folder and destination. They are read-only. Closing them leaves backup running.
+
+The application embraces a cyberpunk identity built around the selected angular circuit **M** and squared wordmark. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
+
+## Existing Git repositories
+
+Repositories configured for the [running service](#running-service) keep its contract: exactly `origin` and `mirror`, fetch before saving, and stop on conflict for review. Automatic resolution does not apply to them. Moving such a repository into an enrolled folder is a separate reviewed migration.
+
+## Boundaries
+
+- One computer owns each enrolled folder. Synchronizing a folder between several computers is outside the product direction.
+- Backups hold file contents, names and the executable flag. Git does not record empty folders, timestamps, ownership or extended attributes. Enrollment states this.
+- The primary backup and the remote access service can read the files they serve. Enrollment says so before the first upload.
+- Files that exceed a destination's limits, such as large media, need a different destination or stay out of that backup.
+- Mesh keeps the whole history of an enrolled folder. It never rewrites or expires it automatically.
+- Daily summary history with checkpoint expiry, desktop editing controls and a web client are outside the current direction.
 
 | Surface | Owns | Boundary |
 |---|---|---|
-| Sync engine | Configured roots, saves, reconciliation and delivery | No arbitrary discovery or automatic conflict selection |
-| Local control | Validated configuration, pause/resume and observed status | Existing credentials and SSH-agent approval remain authoritative |
-| File MCP and CLI | Granted file operations with source and revision | First release routes mutations to the connected device |
-| Cloud copy | Verified revisions for remote access, comparison and recovery | Cloud mutations require a reviewed write authority and reconnect contract |
-| Tauri menu bar and terminal UI | Read-only views of the same sync cycle | Opening or quitting a view leaves scheduling and active work with the daemon |
-| Later desktop controls | Repository and destination management, pause/resume and recovery guidance | The daemon validates and executes mutations |
-| Migration/recovery | Preview, owned exclusion and rollback evidence | No automatic lock reclamation or history cleanup |
+| Sync engine | Existing repositories: saves, reconciliation and delivery | No arbitrary discovery or automatic conflict selection |
+| Folder backup | Enrolled folders: saves, conflict resolution, delivery and restore | Never discards a version; reports anything not backed up |
+| CLI | All configuration and recovery commands | Previews a change before applying it |
+| File access | Granted file operations with source and version | No shell and no access to Git data |
+| Remote access | Sign-in, permissions and routing | Holds no only copy of a file |
+| Menu bar and terminal UI | Read-only status | Never own scheduling or work in progress |
 
-Product approval does not establish implementation, installation or remote-retention approval. Dated release records grant no authority for later operations. See [delivery gates](plan.md#verification-and-release-gates) and [operations](tech-operations.md).
+Product approval does not establish implementation or installation approval. Dated release records grant no authority for later operations. See [delivery gates](plan.md#verification-and-release-gates) and [operations](tech-operations.md).

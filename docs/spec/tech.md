@@ -1,8 +1,8 @@
 ---
 type: entrypoint
 scope: technical
-children: [tech-operations.md, tech-release.md, tech-cloud.md]
-updated: 2026-12-10
+children: [tech-operations.md, tech-release.md, tech-cloud.md, tech-conflicts.md]
+updated: 2026-12-23
 ---
 
 # Mesh — Technical contract
@@ -56,7 +56,7 @@ Commit each configured group, then remaining shared paths, with explicit selecte
 5. Failed/conflicting integration preserves files, index and operation markers and blocks both pushes. Recheck branch, expected HEAD, cleanliness, operation state and complete tree after merges and before publication.
 6. Push the same verified final SHA independently to both configured destinations. A failed first push does not suppress the second. Later cycles fetch current tips and reconcile normally after rejection/partial delivery.
 
-Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, clear Git locks or repair nested repositories. Manual migration recovery verifies both base-relative changes and canonical producer paths, including apparently successful rename matches into historical duplicates; see [operations](tech-operations.md#inspected-migration-reconciliation).
+Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, clear Git locks or repair nested repositories. These limits govern version 1 repositories. Enrolled folders resolve conflicts under their own [resolution contract](tech-conflicts.md). Manual migration recovery verifies both base-relative changes and canonical producer paths, including apparently successful rename matches into historical duplicates; see [operations](tech-operations.md#inspected-migration-reconciliation).
 
 ## CLI, scheduling and verification — R5, R6
 
@@ -68,24 +68,37 @@ The [release contract](tech-release.md) defines source verification and the evid
 
 ## Planned application architecture
 
-One long-running per-user daemon owns the Rust sync engine, schedule and repository queue. The CLI, Tauri menu bar client, terminal UI and later local stdio MCP adapter communicate with it over an authenticated owner-only Unix socket. Local control stays private to that socket. The separate [cloud gateway](tech-cloud.md) authenticates remote clients and routes requests.
+One per-user daemon owns enrolled folders, their schedule and a serialized queue per folder. The CLI, menu bar, terminal UI and local stdio MCP adapter reach it over an authenticated owner-only Unix socket. A separate [gateway](tech-cloud.md) serves remote clients. The daemon and gateway share the Rust core and the file operation contract.
 
-The daemon/registry milestone provides a structured status snapshot and ordered updates. For each repository, report the current phase, each destination’s observed outcome and failure reason if present, and the last verified delivery time when known. When one destination accepts a commit and another rejects it, the repository result is partial.
+**Exactly one writer per folder.** The version 1 schedule keeps its configured repositories. The daemon takes only enrolled folders. Enrollment refuses a folder that overlaps a version 1 repository, another enrolled folder or a shared Git common directory. Both writers hold the shared exclusion before reading state. Neither takes over the other's work.
 
-The read-only status clients subscribe from the snapshot sequence so a change between reading and subscribing is recoverable. On disconnect, wake, daemon restart or a sequence gap, mark the previous observation stale and obtain a fresh snapshot before reporting current state. Closing a subscription leaves Git work and the schedule running. The daily-history milestone later adds checkpoint and daily-publication observations.
+### Enrolled folder storage
 
-Use the Git CLI to preserve transport, signing, credentials and hooks. Resolve supported toolchain/dependency releases against official documentation at implementation and retain lockfiles. Historical machine versions are not requirements. Use Rust for both status clients. Revisit the retained Tauri and web UI proposal for the minimal native menu bar increment. Choose the host framework and applicable official Rust MCP SDK during feature design.
+- Keep Git data in private service storage outside the folder, and pass its location explicitly to each Git process. Never create or adopt a `.git` entry in the folder.
+- Isolate the managed repository from ambient Git policy. Pin its hooks path, identity, line-ending and filter settings, and maintenance. Store exact bytes. Leave transport credentials to the existing Git credential and SSH-agent configuration.
+- Honor ignore files and show the resulting exclusions in the enrollment preview. A nested Git repository blocks enrollment until it is excluded explicitly.
+- Check file size against the strictest destination limit before creating a commit, because a rejected object would block every later delivery. Hold back an oversized file. If an earlier version is already stored, keep that version in the tree and report the file as out of date.
+- Never record a held-back or unreadable file as a deletion.
 
-The MCP and CLI file interfaces use enrolled roots, paths, and opaque revisions. Git stores and transports file history behind that interface. The [cloud contract](tech-cloud.md) stages a live-device writer first and defines the invariants for later cloud commits.
+### Capture and delivery
 
-The registry generalizes version-1 dual destinations into an ordered enabled-target list. Target changes use revision-bound previews and exact URL/ref, identity, ancestry, transport and namespace checks. Reject overlapping enrollment and independent source worktrees sharing a Git common directory. Credentials stay in existing Git/SSH systems. The [cloud contract](tech-cloud.md#synchronization-and-publication) defines fetch barriers and delivery for the new layout.
+1. Watch for changes while awake and capture once they settle. Rescan at startup, after wake and after a missed event.
+2. Commit locally without contacting any destination.
+3. Fetch the gateway branch from the primary and integrate it under the [resolution contract](tech-conflicts.md).
+4. Push the device branch to every destination independently with ordinary fast-forward pushes. Retry each destination separately.
 
-One writer device owns source checkpoint branches and a separate publisher worktree. Capture immutable checkpoint boundaries, reconcile daily branches in order and apply checkpoint ranges with three-way conflict detection. Keep covered checkpoint baselines separate from publication parents. Never replace the publisher's full tree or merge checkpoint ancestry into daily history.
+An unreachable primary skips step 3 and its own push. It does not stop the copies. A destination whose device branch holds unexpected commits is blocked and reported; Mesh never forces it. Delivery is verified only after Mesh reads the expected commit back from that destination.
 
-Git history, markers and owned refs establish idempotent publication. Reconcile daily work back with normal source merges. Rollover requires daily delivery everywhere, incorporation into a resolved source checkpoint and a clean index/tree. A new epoch must reproduce the captured source tree and reach every required destination before retirement. New edits, incomplete delivery or unexpected manual history extend retention.
+### Status
 
-The 2026-10-28 policy exception permits only exact, owned, fully covered checkpoint-ref deletion after the youngest checkpoint is at least 24 elapsed hours old: `--force-with-lease=<owned-ref>:<expected-oid>` with an empty-source deletion refspec, never a branch update. Require verified replacement-epoch delivery, matching ownership/tips and no pending/unexpected work. Local deletion compares the old OID. Retention remains unimplemented, opt-in, disabled by default and subject to implementation and separate live ship approval. No broad pruning or daily-history rewrite is authorized.
+The daemon publishes a snapshot with a sequence number and ordered updates. For each folder report the phase, each destination's result and last verified time, files that are not backed up, conflicts to review and any pending approval. When one destination accepts a commit and another rejects it, the result is partial. Clients subscribe from the snapshot sequence. On disconnect, wake, restart or a sequence gap they mark the previous observation stale and fetch a fresh snapshot.
 
-The planned file service uses descriptor-scoped roots, per-operation grants, revision checks, exclusive temporary outputs and the shared queue. Reject traversal, symlink escapes and Git metadata access. Moves stay same-root/same-filesystem to an absent destination; unsupported moves fail without copy/delete fallback. Recoverable deletion requires durable ownership of content/metadata outside synced roots before removal. Interruption tests must prove a recoverable copy remains. Remote clients use the [same grants and mutation authority](tech-cloud.md#file-routing).
+### File operations
 
-Reviewed cutover previews branch/permission/configuration changes, preserves original executable/configuration and hands scheduling to one backend under exclusion. Rollback checks later edits and branch/worktree/remote state; it cannot blindly restart legacy sync on a checkpoint branch. The [delivery sequence](plan.md#feature-sequence) retains implementation gates.
+The file service uses descriptor-scoped roots, per-operation grants, revision checks and the shared folder queue. Reject traversal, symlink escapes and Git metadata access. Publish each change atomically. Deletion keeps a recoverable copy, and an interrupted operation must leave one. Every read returns a revision. A write names the revision it started from or requires that the file does not exist. A write from an outdated revision goes through the [resolution contract](tech-conflicts.md#live-edits) with that revision as its base.
+
+Return bounded pages and ranges so large files and folders stay usable. Retain the client identity, idempotency key and payload of each change so a retry after an unknown outcome cannot apply it twice.
+
+Use the Git CLI to preserve transport and credentials. Resolve supported toolchain and dependency releases against official documentation at implementation and retain lockfiles. The [delivery sequence](plan.md#feature-sequence) holds the implementation gates.
+
+The checkpoint-deletion exception approved on 2026-10-28 belongs to the daily-history design, which is outside the current direction. It is unimplemented and grants nothing to enrolled folders.
