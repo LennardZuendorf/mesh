@@ -1,0 +1,33 @@
+# meshed tasks. Run `task` for the list; docs/verification.md explains the verification gate.
+version: '3'
+
+tasks:
+  default:
+    silent: true
+    cmds: ['task --list']
+
+  verify:
+    desc: "Run this repo's gate here and publish vm/* commit statuses on a commit: task verify [-- --pr <n>] [-- --sha <sha>] [-- --dry-run]"
+    # The gate for a pull request while GitHub Actions is unavailable: runs tests/lint.sh,
+    # tests/run.sh, tests/cli.sh, tests/homebrew.sh and tests/secret-scan.sh on this machine, then
+    # posts each outcome as a commit status (vm/lint, vm/tests, vm/cli, vm/homebrew,
+    # vm/secret-scan) on the gated commit. Statuses are one API call each — this is not Actions
+    # and uses no hosted minutes. A check that did not run posts pending, never success.
+    # docs/verification.md explains it.
+    cmds: ['./tests/verify.sh {{.CLI_ARGS}}']
+
+  lint:
+    desc: 'Static checks: cargo fmt, node --check, sh -n, shellcheck (no publishing)'
+    cmds: ['./tests/lint.sh']
+
+  test:
+    desc: 'Offline tests: gate tests and cargo test --workspace (no publishing)'
+    cmds: ['./tests/run.sh']
+
+  cli:
+    desc: 'Node CLI tests: node --test repo-sync.test.mjs (no publishing)'
+    cmds: ['./tests/cli.sh']
+
+  homebrew:
+    desc: 'Homebrew render tests: sh packaging/homebrew/render.test.sh (no publishing)'
+    cmds: ['./tests/homebrew.sh']
