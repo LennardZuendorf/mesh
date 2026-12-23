@@ -20,8 +20,9 @@ If one repository fails, Mesh continues with the others and exits with a nonzero
 These features are planned. They don’t ship in the current release.
 
 - **Folder backup:** back up an ordinary folder to one or more Git locations, with private GitHub as the default. The folder itself needs no Git setup.
-- **File access for agents:** read and change granted files through the CLI and MCP. A public, signed-in gateway will use the live folder when the computer is reachable and the backup otherwise.
-- **Automatic conflict resolution:** combine edits where possible and keep both versions where not. This applies to enrolled folders. Repositories configured for the sync described above will still stop on a conflict.
+- **Your existing repositories too:** repositories that Mesh syncs today can be enrolled in place. They keep their remotes, hooks, signing and pull requests.
+- **File access for agents:** read and change granted files in folders and repositories through the CLI and MCP. A public, signed-in gateway will use the live folder when the computer is reachable and the backup otherwise.
+- **Automatic conflict resolution:** combine edits where possible and keep both versions where not. This is on for enrolled folders and optional for repositories. Without it, a repository still stops on a conflict.
 - **Status at a glance:** a macOS menu bar and a small terminal UI, both read-only. One CLI handles all configuration.
 
 [Product direction](docs/spec/product.md#direction) · [Delivery order](docs/spec/plan.md#feature-sequence) · [Conflict rules](docs/spec/tech-conflicts.md)

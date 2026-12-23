@@ -49,6 +49,10 @@ An engine swap preserves the version 1 configuration, enrolled roots, branches, 
 
 Installing the daemon for enrolled folders leaves the version 1 job, its configuration and its repositories unchanged. Verify that no enrolled folder overlaps a configured repository. Observe a completed cycle of each writer and check their destinations independently. Rolling back stops the daemon and leaves folders, managed history and backups in place.
 
+### Repository handoff
+
+Moving a repository from the version 1 job to the daemon needs ship approval for that repository. Verify every configured remote first. After the handoff, confirm that the version 1 configuration no longer names it, observe a completed daemon cycle, and compare each live branch and its signature with the local tip. Hand over one repository and observe it before the next.
+
 ### Gateway
 
 Deploying the gateway needs its own ship approval bound to the image identity, public address, client permissions and repository credential scope. Verify sign-in, refusal without permission, revocation and replacement of the instance before it serves a real folder. Rolling back removes public access without affecting local backup.

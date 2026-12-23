@@ -7,7 +7,7 @@ updated: 2026-12-23
 
 # Mesh — Technical contract
 
-This is the implementation contract for the [product](product.md). Node.js runs the installed service. The native Rust engine implements the same version 1 configuration and Git workflow in the development project. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
+This is the implementation contract for the [product](product.md). The native Rust engine runs the [installed service](../releases/2026-12-09-rust-cli.md). The Node.js engine implements the same version 1 configuration and Git workflow and remains in source as the parity reference. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
 
 ## Implemented surfaces
 
@@ -56,7 +56,7 @@ Commit each configured group, then remaining shared paths, with explicit selecte
 5. Failed/conflicting integration preserves files, index and operation markers and blocks both pushes. Recheck branch, expected HEAD, cleanliness, operation state and complete tree after merges and before publication.
 6. Push the same verified final SHA independently to both configured destinations. A failed first push does not suppress the second. Later cycles fetch current tips and reconcile normally after rejection/partial delivery.
 
-Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, clear Git locks or repair nested repositories. These limits govern version 1 repositories. Enrolled folders resolve conflicts under their own [resolution contract](tech-conflicts.md). Manual migration recovery verifies both base-relative changes and canonical producer paths, including apparently successful rename matches into historical duplicates; see [operations](tech-operations.md#inspected-migration-reconciliation).
+Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, clear Git locks or repair nested repositories. These limits govern version 1 repositories. Enrolled folders, and enrolled repositories that opt in, resolve conflicts under the [resolution contract](tech-conflicts.md). Manual migration recovery verifies both base-relative changes and canonical producer paths, including apparently successful rename matches into historical duplicates; see [operations](tech-operations.md#inspected-migration-reconciliation).
 
 ## CLI, scheduling and verification — R5, R6
 
@@ -68,9 +68,19 @@ The [release contract](tech-release.md) defines source verification and the evid
 
 ## Planned application architecture
 
-One per-user daemon owns enrolled folders, their schedule and a serialized queue per folder. The CLI, menu bar, terminal UI and local stdio MCP adapter reach it over an authenticated owner-only Unix socket. A separate [gateway](tech-cloud.md) serves remote clients. The daemon and gateway share the Rust core and the file operation contract.
+One per-user daemon owns enrolled folders and repositories, their schedule and a serialized queue for each. The CLI, menu bar, terminal UI and local stdio MCP adapter reach it over an authenticated owner-only Unix socket. A separate [gateway](tech-cloud.md) serves remote clients. The daemon and gateway share the Rust core and the file operation contract.
 
-**Exactly one writer per folder.** The version 1 schedule keeps its configured repositories. The daemon takes only enrolled folders. Enrollment refuses a folder that overlaps a version 1 repository, another enrolled folder or a shared Git common directory. Both writers hold the shared exclusion before reading state. Neither takes over the other's work.
+**Exactly one writer per folder.** The version 1 schedule keeps the repositories that are not enrolled. The daemon takes only what is enrolled. Enrollment refuses an overlap with a version 1 repository, another enrollment or a shared Git common directory. Both writers hold the shared exclusion before reading state. Only a reviewed [repository handoff](#enrolled-repositories) moves a repository between them.
+
+### Enrolled repositories
+
+The daemon runs the captured-tip contract above for an existing repository, generalized to an ordered list of one or more remotes. Preserve its working tree, `.git`, branch, commit groups, hooks, signing and SSH-agent selection. Keep the all-remotes fetch barrier.
+
+The handoff previews the exact version 1 entry, remotes, primary and effects. Under runner and repository exclusion it verifies a clean, delivered state, removes that entry from the version 1 configuration, and activates the enrollment. An interruption leaves the repository paused with one recorded owner, never with two writers. Reversal restores the entry after checking for later edits and remote advances. Other version 1 entries are unaffected.
+
+File operations change the working tree through the repository's queue. The next cycle commits them through the normal groups, hooks and signing. A file operation refuses to run while the repository has unresolved conflicts, staged versions of the target path or an operation in progress.
+
+When automatic resolution is on, reconcile each incoming tip in order: the gateway branch, then each remote. Each step is one two-sided merge.
 
 ### Enrolled folder storage
 
@@ -81,6 +91,8 @@ One per-user daemon owns enrolled folders, their schedule and a serialized queue
 - Never record a held-back or unreadable file as a deletion.
 
 ### Capture and delivery
+
+These steps apply to enrolled plain folders.
 
 1. Watch for changes while awake and capture once they settle. Rescan at startup, after wake and after a missed event.
 2. Commit locally without contacting any destination.
@@ -95,7 +107,7 @@ The daemon publishes a snapshot with a sequence number and ordered updates. For 
 
 ### File operations
 
-The file service uses descriptor-scoped roots, per-operation grants, revision checks and the shared folder queue. Reject traversal, symlink escapes and Git metadata access. Publish each change atomically. Deletion keeps a recoverable copy, and an interrupted operation must leave one. Every read returns a revision. A write names the revision it started from or requires that the file does not exist. A write from an outdated revision goes through the [resolution contract](tech-conflicts.md#live-edits) with that revision as its base.
+The file service uses descriptor-scoped roots, per-operation grants, revision checks and the shared folder queue. Reject traversal, symlink escapes and Git metadata access. Refuse ignored files, so the live folder and the backup expose the same set. Publish each change atomically. Deletion keeps a recoverable copy, and an interrupted operation must leave one. Every read returns a revision. A write names the revision it started from or requires that the file does not exist. A write from an outdated revision goes through the [resolution contract](tech-conflicts.md#live-edits) with that revision as its base. A repository without automatic resolution refuses it.
 
 Return bounded pages and ranges so large files and folders stay usable. Retain the client identity, idempotency key and payload of each change so a retry after an unknown outcome cannot apply it twice.
 

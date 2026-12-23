@@ -8,11 +8,11 @@ updated: 2026-12-23
 
 # Mesh — Conflict resolution
 
-This contract applies to enrolled folders. [Version 1 repositories](tech.md#captured-tip-reconciliation-and-publication--r4) still stop on conflict. It serves the [product promise](product.md#automatic-conflict-resolution) that no version is discarded.
+This contract applies to enrolled folders, and to [enrolled repositories](tech.md#enrolled-repositories) where the user turned automatic resolution on. All other repositories [stop on conflict](tech.md#captured-tip-reconciliation-and-publication--r4). It serves the [product promise](product.md#automatic-conflict-resolution) that no version is discarded.
 
 ## Contract
 
-There are two sides: the **device** and the **remote** change. The remote side is the [gateway branch](tech-cloud.md#destinations-and-branch-ownership) or an outdated live edit. The base is their last common version.
+Each merge has two sides: the **device** and the **remote** change. The remote side is the [gateway branch](tech-cloud.md#destinations-and-branch-ownership), an outdated live edit or, for a repository, one configured remote. Several incoming tips are merged one after another. The base is their last common version.
 
 ### Order of work
 
@@ -24,6 +24,8 @@ There are two sides: the **device** and the **remote** change. The remote side i
 6. Create a merge commit with both histories as parents, then advance the device branch.
 
 An interruption at any step resumes from the recorded result or restarts from committed inputs.
+
+A repository also requires a clean index before step 2. Keep its hooks, signing and ignored files intact, and update its index together with the folder.
 
 ### Resolution table
 

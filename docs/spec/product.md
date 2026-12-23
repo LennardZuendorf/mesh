@@ -7,11 +7,11 @@ updated: 2026-12-23
 
 # Mesh — Product
 
-Mesh backs up folders on one computer to one or more remote locations and gives people and agents access to the files, from the live folder or from a backup. Git provides history, comparison, merging and recovery behind a file interface. [Technical contracts](tech.md) describe implementation. [Design language](design.md) governs presentation. [Delivery state](plan.md) identifies what exists.
+Mesh backs up folders and Git repositories on one computer to one or more remote locations and gives people and agents access to the files, from the live folder or from a backup. Git provides history, comparison, merging and recovery behind a file interface. [Technical contracts](tech.md) describe implementation. [Design language](design.md) governs presentation. [Delivery state](plan.md) identifies what exists.
 
 ## Running service
 
-The current product is the Node.js Repo Sync CLI with a per-user macOS schedule. It saves eligible local changes and reconciles one configured branch with exactly `origin` and `mirror`. Either destination may receive independent commits or merged PRs. A successful cycle incorporates both captured histories and publishes the same resulting commit to both destinations.
+The current product is the Rust `meshed` CLI with a per-user macOS schedule. The [Mac cutover record](../releases/2026-12-09-rust-cli.md) identifies the installation. It saves eligible local changes and reconciles one configured branch with exactly `origin` and `mirror`. Either destination may receive independent commits or merged PRs. A successful cycle incorporates both captured histories and publishes the same resulting commit to both destinations.
 
 - **Preserve work.** Keep tracked source, ignored files, staged versions, unrelated staged groups, signing, hooks and credential policy intact. Reject ambiguous overlapping versions.
 - **Fetch before saving.** Both fetches must succeed and pass validation before synchronization creates a local commit, merges or pushes. Other repositories may still run when one is blocked.
@@ -22,7 +22,7 @@ The current product is the Node.js Repo Sync CLI with a per-user macOS schedule.
 
 The CLI provides configuration checks, repository selection, local dry runs and scheduler rendering. The schedule attempts synchronization every 15 minutes while logged in and awake. Sleeping intervals are skipped. An occupied coordination lock produces a reported skip; age or an absent process does not authorize removal.
 
-The native Rust CLI implements the same version 1 sync operations in the development project. Its [parity checks](../operators/rust-parity.md) exercise the same scenarios against both engines. The [release gates](plan.md#verification-and-release-gates) control deployment.
+The replaced Node.js engine remains in source as the parity reference. The [parity checks](../operators/rust-parity.md) exercise the same scenarios against both engines. The [release gates](plan.md#verification-and-release-gates) control deployment.
 
 ## Direction
 
@@ -50,7 +50,7 @@ The operator approved this direction on 2026-12-23. It replaces the application 
 
 ### Automatic conflict resolution
 
-- Mesh resolves conflicts in enrolled folders without waiting for the user, and **never discards a version**. The [resolution contract](tech-conflicts.md) defines each case.
+- Mesh resolves conflicts in enrolled folders without waiting for the user, and **never discards a version**. The [resolution contract](tech-conflicts.md) defines each case. For [existing Git repositories](#existing-git-repositories) the user turns this on.
 - Edits in different places are combined. Where the same lines changed, the computer's lines stay in place and the other complete version is saved beside the file as a conflict copy.
 - An edit wins over a deletion. An unusually large remote deletion waits for approval.
 - Every decision can be listed, compared and undone. An agent may propose a better merge afterward. AI takes no part in synchronization.
@@ -64,20 +64,28 @@ The application embraces a cyberpunk identity built around the selected angular 
 
 ## Existing Git repositories
 
-Repositories configured for the [running service](#running-service) keep its contract: exactly `origin` and `mirror`, fetch before saving, and stop on conflict for review. Automatic resolution does not apply to them. Moving such a repository into an enrolled folder is a separate reviewed migration.
+Existing repositories are first-class. File access and remote access must work for them as they do for plain folders. The repositories the operator already syncs, a notes vault and an agent workspace, are the first real targets.
+
+- **Enroll in place.** The repository keeps its `.git`, branch, remotes, commit groups, hooks and signing. Enrollment moves its schedule from the running service to the daemon, one reviewed repository at a time, and can be reversed.
+- **Keep accepting outside work.** Commits and merged pull requests on any configured remote are still brought in. One remote is chosen as the primary for remote access.
+- **Keep the safety contract.** Every configured remote is fetched before Mesh saves, and a conflict stops for review, as today.
+- **Opt in to automatic resolution.** The user can turn it on per repository. Without it, an edit from an outdated version is refused and offline changes are unavailable for that repository.
+
+A repository that is not enrolled stays on the running service unchanged.
 
 ## Boundaries
 
 - One computer owns each enrolled folder. Synchronizing a folder between several computers is outside the product direction.
 - Backups hold file contents, names and the executable flag. Git does not record empty folders, timestamps, ownership or extended attributes. Enrollment states this.
 - The primary backup and the remote access service can read the files they serve. Enrollment says so before the first upload.
+- Remote access is off for a folder or repository until the user turns it on. Ignored files, such as local secrets, are never served.
 - Files that exceed a destination's limits, such as large media, need a different destination or stay out of that backup.
 - Mesh keeps the whole history of an enrolled folder. It never rewrites or expires it automatically.
 - Daily summary history with checkpoint expiry, desktop editing controls and a web client are outside the current direction.
 
 | Surface | Owns | Boundary |
 |---|---|---|
-| Sync engine | Existing repositories: saves, reconciliation and delivery | No arbitrary discovery or automatic conflict selection |
+| Sync engine | Existing repositories: saves, reconciliation and delivery | No arbitrary discovery; automatic conflict resolution only by opt-in |
 | Folder backup | Enrolled folders: saves, conflict resolution, delivery and restore | Never discards a version; reports anything not backed up |
 | CLI | All configuration and recovery commands | Previews a change before applying it |
 | File access | Granted file operations with source and version | No shell and no access to Git data |

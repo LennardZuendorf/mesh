@@ -36,11 +36,19 @@ A destination receipt records the folder, commit, tree and verification time, an
 
 Enforce branch ownership in Mesh. Repository credentials generally cover every branch, and hosted branch rules depend on the account plan. Use a hosted rule as an additional safeguard where available. An unexpected commit on either branch blocks delivery there and is reported.
 
+### Existing repositories
+
+An [enrolled repository](tech.md#enrolled-repositories) uses its configured remotes as destinations. Its configured branch takes the place of the device branch, with one difference: other people and merged pull requests may also advance it, on any remote. The daemon reconciles those commits; they do not block delivery. The gateway still writes only its own branch, on the primary, and only when automatic resolution is on.
+
+Backup reads use the configured branch on the primary. When remotes differ, the result reports the revision served and does not claim to include commits that exist only on another remote. The choice of primary is explicit, because the gateway needs a credential for it and serves its content to remote clients.
+
+If the repository requires signed commits, the gateway signs with its own registered identity or offline changes stay unavailable. It never holds the user's signing key.
+
 ### Gateway
 
 Run the gateway as a small container with the Rust core and the Git executable. Its file cache is disposable: a replacement instance rebuilds it from the primary. It keeps only small durable state for clients, permissions and revocation, and refuses requests when that state is unavailable. Allow one active instance per primary.
 
-Its repository credential covers only enrolled folder repositories. It holds no credential for the computer and gains no administrative access to the daemon.
+Its repository credential covers only the primaries of folders and repositories with remote access turned on. It is read-only until offline changes are enabled. It holds no credential for the computer and gains no administrative access to the daemon.
 
 ### Authorization
 
