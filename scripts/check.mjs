@@ -43,7 +43,7 @@ export const jobs = {
     const posix = ['packaging/homebrew/render', 'packaging/homebrew/render.test.sh'];
     for (const file of posix) run('sh', ['-n', file]);
     if (optional('shellcheck', 'shell analysis')) run('shellcheck', ['--severity=warning', ...tracked('*.sh'), posix[0]]);
-    run('bash', ['tests/secret-scan.sh']);
+    run('bash', ['scripts/secret-scan.sh']);
     if (optional('actionlint', 'workflow syntax')) run('actionlint', []);
   },
 

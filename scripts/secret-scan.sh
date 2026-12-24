@@ -8,7 +8,7 @@
 # Judging the commit, not the working tree: files are read from <rev> (default HEAD) with
 # `git grep <rev>`, so an untracked or modified file cannot hide a leak and cannot invent one.
 #
-# Usage: bash tests/secret-scan.sh [--rev <rev>]
+# Usage: bash scripts/secret-scan.sh [--rev <rev>]
 # Exit: 0 clean, 1 findings, 2 cannot scan (not a git checkout, bad rev, nothing to scan).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,7 +18,7 @@ REV=HEAD
 while [ $# -gt 0 ]; do
   case $1 in
     --rev) [ $# -ge 2 ] || { echo "xx secret scan: --rev needs a revision" >&2; exit 2; }; REV=$2; shift 2 ;;
-    -h|--help) echo "usage: bash tests/secret-scan.sh [--rev <rev>]"; exit 0 ;;
+    -h|--help) echo "usage: bash scripts/secret-scan.sh [--rev <rev>]"; exit 0 ;;
     *) echo "xx secret scan: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
