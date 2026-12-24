@@ -1,0 +1,645 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+#[derive(Debug)]
+pub enum RegistryError {
+    Invalid,
+    Capacity,
+    StaleRevision,
+    Validation,
+    Io(std::io::Error),
+    PublicationUncertain(std::io::Error),
+}
+impl From<std::io::Error> for RegistryError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    pub version: u8,
+    pub revision: u64,
+    pub repositories: BTreeMap<String, Repository>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repository {
+    pub source: String,
+    pub common_dir: String,
+    pub branch: String,
+    pub groups: Vec<Group>,
+    pub commit_message: String,
+    pub command_timeout_seconds: u64,
+    pub ssh_auth_sock: Option<String>,
+    pub paused: bool,
+    #[serde(default = "legacy")]
+    pub sync_mode: String,
+    pub targets: Vec<Target>,
+}
+fn legacy() -> String {
+    "legacy".into()
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub path: String,
+    pub commit_message: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub id: String,
+    pub url: String,
+    pub enabled: bool,
+    pub target_ref: String,
+    pub checkpoint_namespace: String,
+}
+/// Performs read-only Git identity, ancestry, transport and namespace checks.
+/// Implementations must not create or delete remote refs.
+pub trait TargetValidator {
+    fn validate(
+        &self,
+        repository: &Repository,
+        targets: &[Target],
+    ) -> impl std::future::Future<Output = Result<(), RegistryError>> + Send;
+}
+#[derive(Debug, Clone)]
+pub struct TargetPreview {
+    repository_id: String,
+    revision: u64,
+    targets: Vec<Target>,
+    original: Repository,
+}
+impl TargetPreview {
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+fn safe_id(s: &str) -> bool {
+    s.bytes()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.len() <= 64
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+}
+fn text(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && !s.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r')
+}
+fn absolute_clean(s: &str) -> bool {
+    text(s, 4096)
+        && Path::new(s).is_absolute()
+        && !Path::new(s).components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+}
+fn relative_group(s: &str) -> bool {
+    text(s, 4096) && !s.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+}
+fn reference(s: &str) -> bool {
+    text(s, 512)
+        && s.starts_with("refs/")
+        && !s.contains("..")
+        && !s.contains("@{")
+        && !s.contains("//")
+        && !s.ends_with('/')
+        && !s.ends_with('.')
+        && !s
+            .split('/')
+            .any(|p| p.starts_with('.') || p.ends_with(".lock"))
+        && !s
+            .bytes()
+            .any(|b| b <= 32 || b == 127 || b"~^:?*[\\".contains(&b))
+}
+#[derive(Debug, Clone)]
+pub struct EnrollmentPreview {
+    id: String,
+    revision: u64,
+    repository: Repository,
+}
+impl EnrollmentPreview {
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+impl Registry {
+    pub fn parse(bytes: &[u8]) -> Result<Self, RegistryError> {
+        if bytes.len() > 1024 * 1024 {
+            return Err(RegistryError::Capacity);
+        }
+        let strict: meshed_protocol::StrictValue =
+            serde_json::from_slice(bytes).map_err(|_| RegistryError::Invalid)?;
+        let registry: Self =
+            serde_json::from_value(strict.0).map_err(|_| RegistryError::Invalid)?;
+        registry.check()?;
+        Ok(registry)
+    }
+    pub fn check(&self) -> Result<(), RegistryError> {
+        if self.version != 2 || self.repositories.len() > 32 {
+            return Err(RegistryError::Capacity);
+        }
+        let mut common = HashSet::new();
+        let mut roots: Vec<&Path> = Vec::new();
+        for (id, repo) in &self.repositories {
+            if !safe_id(id)
+                || !absolute_clean(&repo.source)
+                || !absolute_clean(&repo.common_dir)
+                || !common.insert(&repo.common_dir)
+                || !reference(&format!("refs/heads/{}", repo.branch))
+                || !text(&repo.commit_message, 1024)
+                || !(1..=300).contains(&repo.command_timeout_seconds)
+                || repo.sync_mode != "legacy"
+                || repo
+                    .ssh_auth_sock
+                    .as_ref()
+                    .is_some_and(|p| !Path::new(p).is_absolute() || !text(p, 4096))
+                || repo.groups.len() > 128
+                || repo
+                    .groups
+                    .iter()
+                    .any(|g| !text(&g.commit_message, 1024) || !relative_group(&g.path))
+            {
+                return Err(RegistryError::Invalid);
+            }
+            let root = Path::new(&repo.source);
+            if roots
+                .iter()
+                .any(|other| root.starts_with(other) || other.starts_with(root))
+            {
+                return Err(RegistryError::Invalid);
+            }
+            roots.push(root);
+            Self::check_targets(&repo.targets)?;
+        }
+        self.check_status_capacity()?;
+        Ok(())
+    }
+    /// Actor status producers must enforce these field limits before publication.
+    pub fn check_status_capacity(&self) -> Result<(), RegistryError> {
+        use meshed_protocol::*;
+        let repositories = self
+            .repositories
+            .iter()
+            .map(|(id, repo)| RepositoryStatusV1 {
+                repository_id: RepoId(id.clone()),
+                phase: RepositoryPhaseV1::Integrating,
+                state: AggregateStateV1::Unavailable,
+                destinations: repo
+                    .targets
+                    .iter()
+                    .map(|t| DestinationStatusV1 {
+                        target_id: TargetId(t.id.clone()),
+                        enabled: t.enabled,
+                        latest_result: DeliveryResultV1::NotAttempted,
+                        reason: Some("\0".repeat(256)),
+                        last_verified_at: Some("x".repeat(64)),
+                        last_verified_sha: Some("x".repeat(64)),
+                        binding: TargetBindingV1 {
+                            fingerprint: "x".repeat(128),
+                        },
+                    })
+                    .collect(),
+            })
+            .collect();
+        let snapshot = StatusSnapshotV1 {
+            sequence: u64::MAX,
+            registry_revision: Revision(u64::MAX),
+            aggregate: AggregateStateV1::Unavailable,
+            paused: true,
+            current_operation: Some(OperationId("x".repeat(64))),
+            repositories,
+        };
+        let event = ServerFrameV1::Event(StatusEventV1 {
+            sequence: u64::MAX,
+            registry_revision: Revision(u64::MAX),
+            repository_id: RepoId("x".repeat(64)),
+            operation_id: Some(OperationId("x".repeat(64))),
+            status: snapshot,
+        });
+        if serde_json::to_vec(&event)
+            .map_err(|_| RegistryError::Capacity)?
+            .len()
+            > MAX_FRAME_SIZE / 2
+        {
+            return Err(RegistryError::Capacity);
+        }
+        Ok(())
+    }
+    fn check_targets(targets: &[Target]) -> Result<(), RegistryError> {
+        if targets.len() > 32 {
+            return Err(RegistryError::Capacity);
+        }
+        if !targets.iter().any(|t| t.enabled) {
+            return Err(RegistryError::Invalid);
+        }
+        let mut ids = HashSet::new();
+        for t in targets {
+            if !ids.insert(&t.id)
+                || meshed_core::targets::validate_target_fields(&t.id, &t.url, &t.target_ref)
+                    .is_err()
+                || meshed_core::targets::validate_checkpoint_namespace(&t.checkpoint_namespace)
+                    .is_err()
+            {
+                return Err(RegistryError::Invalid);
+            }
+        }
+        Ok(())
+    }
+    pub async fn preview_enrollment(
+        &self,
+        id: &str,
+        revision: u64,
+        mut repository: Repository,
+        validator: &impl TargetValidator,
+    ) -> Result<EnrollmentPreview, RegistryError> {
+        if self.revision != revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        if self.repositories.contains_key(id) {
+            return Err(RegistryError::Invalid);
+        }
+        repository.paused = true;
+        let mut candidate = self.clone();
+        candidate
+            .repositories
+            .insert(id.to_owned(), repository.clone());
+        candidate.check()?;
+        validator.validate(&repository, &repository.targets).await?;
+        Ok(EnrollmentPreview {
+            id: id.into(),
+            revision,
+            repository,
+        })
+    }
+    pub async fn preview_targets(
+        &self,
+        id: &str,
+        revision: u64,
+        targets: Vec<Target>,
+        validator: &impl TargetValidator,
+    ) -> Result<TargetPreview, RegistryError> {
+        if revision != self.revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        Self::check_targets(&targets)?;
+        let repo = self.repositories.get(id).ok_or(RegistryError::Invalid)?;
+        let mut candidate = self.clone();
+        candidate
+            .repositories
+            .get_mut(id)
+            .ok_or(RegistryError::Invalid)?
+            .targets = targets.clone();
+        candidate.check()?;
+        validator.validate(repo, &targets).await?;
+        Ok(TargetPreview {
+            repository_id: id.into(),
+            revision,
+            targets,
+            original: repo.clone(),
+        })
+    }
+    pub async fn apply_targets(
+        &mut self,
+        preview: TargetPreview,
+        validator: &impl TargetValidator,
+    ) -> Result<(), RegistryError> {
+        if self.revision != preview.revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        let repo = self
+            .repositories
+            .get(&preview.repository_id)
+            .ok_or(RegistryError::Invalid)?;
+        if *repo != preview.original {
+            return Err(RegistryError::StaleRevision);
+        }
+        Self::check_targets(&preview.targets)?;
+        validator.validate(repo, &preview.targets).await?;
+        let mut candidate = self.clone();
+        candidate
+            .repositories
+            .get_mut(&preview.repository_id)
+            .ok_or(RegistryError::Invalid)?
+            .targets = preview.targets.clone();
+        candidate.check()?;
+        let next = self
+            .revision
+            .checked_add(1)
+            .ok_or(RegistryError::Capacity)?;
+        self.repositories
+            .get_mut(&preview.repository_id)
+            .ok_or(RegistryError::Invalid)?
+            .targets = preview.targets;
+        self.revision = next;
+        Ok(())
+    }
+}
+
+/// Registry transactions anchor all file operations to a verified private directory.
+pub struct RegistryStore {
+    path: std::path::PathBuf,
+}
+struct Transaction {
+    dir: std::fs::File,
+    _lock: std::fs::File,
+    name: std::ffi::CString,
+    original: std::fs::Metadata,
+    bytes: Vec<u8>,
+    registry: Registry,
+}
+fn open_at(
+    dir: &std::fs::File,
+    name: &std::ffi::CStr,
+    flags: i32,
+    mode: libc::mode_t,
+) -> Result<std::fs::File, RegistryError> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            mode as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(RegistryError::Io(std::io::Error::last_os_error()));
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+fn private_file(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file()
+        && meta.uid() == unsafe { libc::geteuid() }
+        && meta.mode() & 0o7777 == 0o600
+        && meta.nlink() == 1
+}
+fn read_registry(
+    dir: &std::fs::File,
+    name: &std::ffi::CStr,
+) -> Result<(std::fs::Metadata, Vec<u8>), RegistryError> {
+    use std::io::Read;
+    let file = open_at(dir, name, libc::O_RDONLY, 0)?;
+    let meta = file.metadata()?;
+    if !private_file(&meta) {
+        return Err(RegistryError::Invalid);
+    }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(RegistryError::Capacity);
+    }
+    Ok((meta, bytes))
+}
+impl RegistryStore {
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self { path }
+    }
+    fn directory(&self) -> Result<(std::fs::File, std::ffi::CString), RegistryError> {
+        use std::os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        };
+        let parent = self.path.parent().ok_or(RegistryError::Invalid)?;
+        let canonical = std::fs::canonicalize(parent)?;
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(canonical)?;
+        let meta = dir.metadata()?;
+        if !meta.is_dir()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o7777 != 0o700
+        {
+            return Err(RegistryError::Invalid);
+        }
+        let name = std::ffi::CString::new(
+            self.path
+                .file_name()
+                .ok_or(RegistryError::Invalid)?
+                .as_bytes(),
+        )
+        .map_err(|_| RegistryError::Invalid)?;
+        Ok((dir, name))
+    }
+    pub fn load(&self) -> Result<Registry, RegistryError> {
+        let (dir, name) = self.directory()?;
+        let (_, bytes) = read_registry(&dir, &name)?;
+        Registry::parse(&bytes)
+    }
+    fn locked_read(&self) -> Result<Transaction, RegistryError> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let (dir, name) = self.directory()?;
+        let lock_name = std::ffi::CString::new(format!(".{}.lock", name.to_string_lossy()))
+            .map_err(|_| RegistryError::Invalid)?;
+        let lock = open_at(&dir, &lock_name, libc::O_RDWR | libc::O_CREAT, 0o600)?;
+        let meta = lock.metadata()?;
+        if !private_file(&meta) {
+            return Err(RegistryError::Invalid);
+        }
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(RegistryError::Io(std::io::Error::last_os_error()));
+        }
+        let check = open_at(&dir, &lock_name, libc::O_RDONLY, 0)?.metadata()?;
+        if !private_file(&check) || check.dev() != meta.dev() || check.ino() != meta.ino() {
+            return Err(RegistryError::Invalid);
+        }
+        let (original, bytes) = read_registry(&dir, &name)?;
+        let registry = Registry::parse(&bytes)?;
+        Ok(Transaction {
+            dir,
+            _lock: lock,
+            name,
+            original,
+            bytes,
+            registry,
+        })
+    }
+    fn publish(tx: &Transaction, registry: &Registry) -> Result<(), RegistryError> {
+        use std::io::{Read, Write};
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        let bytes = serde_json::to_vec(registry).map_err(|_| RegistryError::Invalid)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(RegistryError::Capacity);
+        }
+        let mut random = [0u8; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let temp_name =
+            std::ffi::CString::new(format!(".{}.{suffix}.tmp", tx.name.to_string_lossy()))
+                .map_err(|_| RegistryError::Invalid)?;
+        let mut temp = open_at(
+            &tx.dir,
+            &temp_name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            0o600,
+        )?;
+        let temp_meta = temp.metadata()?;
+        let prepared = (|| -> Result<(), RegistryError> {
+            temp.write_all(&bytes)?;
+            temp.sync_all()?;
+            let (current, current_bytes) = read_registry(&tx.dir, &tx.name)?;
+            if current.dev() != tx.original.dev()
+                || current.ino() != tx.original.ino()
+                || current_bytes != tx.bytes
+            {
+                return Err(RegistryError::StaleRevision);
+            }
+            if unsafe {
+                libc::renameat(
+                    tx.dir.as_raw_fd(),
+                    temp_name.as_ptr(),
+                    tx.dir.as_raw_fd(),
+                    tx.name.as_ptr(),
+                )
+            } != 0
+            {
+                return Err(RegistryError::Io(std::io::Error::last_os_error()));
+            }
+            Ok(())
+        })();
+        if let Err(error) = prepared {
+            if open_at(&tx.dir, &temp_name, libc::O_RDONLY, 0)
+                .and_then(|f| f.metadata().map_err(Into::into))
+                .is_ok_and(|m| {
+                    m.is_file() && m.dev() == temp_meta.dev() && m.ino() == temp_meta.ino()
+                })
+            {
+                unsafe {
+                    libc::unlinkat(tx.dir.as_raw_fd(), temp_name.as_ptr(), 0);
+                }
+            }
+            return Err(error);
+        }
+        tx.dir
+            .sync_all()
+            .map_err(RegistryError::PublicationUncertain)
+    }
+    pub async fn apply_targets(
+        &self,
+        preview: TargetPreview,
+        validator: &impl TargetValidator,
+    ) -> Result<Registry, RegistryError> {
+        self.apply_targets_pinned(preview, validator, |_, _| async { Ok(()) })
+            .await
+    }
+    pub async fn apply_targets_pinned<F, Fut>(
+        &self,
+        preview: TargetPreview,
+        validator: &impl TargetValidator,
+        before_publish: F,
+    ) -> Result<Registry, RegistryError>
+    where
+        F: FnOnce(Registry, Registry) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RegistryError>>,
+    {
+        let tx = self.locked_read()?;
+        let mut registry = tx.registry.clone();
+        registry.apply_targets(preview, validator).await?;
+        before_publish(tx.registry.clone(), registry.clone()).await?;
+        Self::publish(&tx, &registry)?;
+        Ok(registry)
+    }
+    pub async fn apply_enrollment(
+        &self,
+        preview: EnrollmentPreview,
+        validator: &impl TargetValidator,
+    ) -> Result<Registry, RegistryError> {
+        self.apply_enrollment_pinned(preview, validator, |_, _| async { Ok(()) })
+            .await
+    }
+    pub async fn apply_enrollment_pinned<F, Fut>(
+        &self,
+        preview: EnrollmentPreview,
+        validator: &impl TargetValidator,
+        before_publish: F,
+    ) -> Result<Registry, RegistryError>
+    where
+        F: FnOnce(Registry, Registry) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RegistryError>>,
+    {
+        let tx = self.locked_read()?;
+        let mut registry = tx.registry.clone();
+        if registry.revision != preview.revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        if registry.repositories.contains_key(&preview.id) || !preview.repository.paused {
+            return Err(RegistryError::Invalid);
+        }
+        let mut candidate = registry.clone();
+        candidate
+            .repositories
+            .insert(preview.id.clone(), preview.repository.clone());
+        candidate.check()?;
+        validator
+            .validate(&preview.repository, &preview.repository.targets)
+            .await?;
+        registry.revision = registry
+            .revision
+            .checked_add(1)
+            .ok_or(RegistryError::Capacity)?;
+        registry.repositories.insert(preview.id, preview.repository);
+        before_publish(tx.registry.clone(), registry.clone()).await?;
+        Self::publish(&tx, &registry)?;
+        Ok(registry)
+    }
+    pub async fn set_paused(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        paused: bool,
+    ) -> Result<Registry, RegistryError> {
+        self.set_paused_pinned(id, expected_revision, paused, |_, _| async { Ok(()) })
+            .await
+    }
+    pub async fn set_paused_pinned<F, Fut>(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        paused: bool,
+        before_publish: F,
+    ) -> Result<Registry, RegistryError>
+    where
+        F: FnOnce(Registry, Registry) -> Fut,
+        Fut: std::future::Future<Output = Result<(), RegistryError>>,
+    {
+        let tx = self.locked_read()?;
+        let mut registry = tx.registry.clone();
+        if registry.revision != expected_revision {
+            return Err(RegistryError::StaleRevision);
+        }
+        registry
+            .repositories
+            .get_mut(id)
+            .ok_or(RegistryError::Invalid)?
+            .paused = paused;
+        registry.revision = registry
+            .revision
+            .checked_add(1)
+            .ok_or(RegistryError::Capacity)?;
+        before_publish(tx.registry.clone(), registry.clone()).await?;
+        Self::publish(&tx, &registry)?;
+        Ok(registry)
+    }
+    /// Call while holding the runner lease. The registry flock remains held throughout inspection.
+    pub async fn inspect_locked<F, Fut, T>(&self, inspect: F) -> Result<T, RegistryError>
+    where
+        F: FnOnce(Registry) -> Fut,
+        Fut: std::future::Future<Output = Result<T, RegistryError>>,
+    {
+        let tx = self.locked_read()?;
+        inspect(tx.registry.clone()).await
+    }
+}

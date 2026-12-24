@@ -2,7 +2,7 @@
 type: entrypoint
 scope: technical
 children: [tech-operations.md, tech-release.md, tech-cloud.md, tech-conflicts.md]
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # Mesh — Technical contract
@@ -17,6 +17,8 @@ This is the implementation contract for the [product](product.md). The native Ru
 | +code: `repo-sync.test.mjs` | Disposable repositories/bare remotes; preservation, failure and PR-merge regressions |
 | `crates/meshed-core` | Native Git subprocesses, lock receipts, candidate validation and version 1 reconciliation |
 | `crates/meshed-cli` | Native CLI, LaunchAgent rendering and signal handling |
+| `crates/meshed-protocol`, `crates/meshed-client` | Versioned local wire types and shared authenticated client |
+| `crates/meshed-daemon` | Local daemon, registry, queue, status, recovery and Unix IPC |
 | `repos.brain.json`, `repos.agents.example.json` | Installation examples; active configuration stays outside source |
 | `README.md` | Operating commands and schedule/recovery instructions |
 | `docs/releases/` | Dated source, installation and runtime evidence |
@@ -65,6 +67,12 @@ Never reset, rebase, autostash, auto-abort, choose a conflict side, force-push, 
 Repository failures do not stop other entries. Any repository/remote failure yields nonzero exit. An occupied coordination lock reports a skip and can exit successfully; a skip never proves synchronization. Failures may appear on stdout as well as stderr. Count attempts by terminal events rather than duplicate scheduler copies.
 
 The [release contract](tech-release.md) defines source verification and the evidence required for installed execution and live delivery.
+
+## Daemon and registry source implementation
+
+The source implements a per-user daemon with an authenticated owner-only Unix socket, bounded versioned frames, a revisioned registry, ordered targets and a shared client. Enrollment is previewed and applied paused. Target previews use read-only advertisements; write and deletion capability remain unverified until separately authorized operations. The generalized engine holds the shared runner and canonical repository exclusions, fetches every enabled target before local changes, integrates captured tips in order and independently verifies delivery. The version 1 schedule retains each existing repository until its separately approved [handoff](#enrolled-repositories).
+
+The daemon serializes operations by repository, persists idempotency receipts keyed by client, key and payload, and recovers only when pins and Git state permit it. Status carries ordered destination outcomes, independent last-verified evidence bound to target configuration, aggregate state and a monotonic snapshot sequence. A fresh partial delivery remains partial even without earlier verification for the failed target; stale evidence cannot establish current success. Event subscriptions resume from the snapshot sequence or require a fresh snapshot. Closing a client does not cancel work or scheduling. The server can return an uncorrelated typed error frame when no request can be correlated.
 
 ## Planned application architecture
 

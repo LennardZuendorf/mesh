@@ -1,0 +1,27 @@
+[package]
+name = "meshed-menu-bar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+meshed-client = { path = "../meshed-client" }
+meshed-protocol = { path = "../meshed-protocol" }
+tokio.workspace = true
+tokio-util.workspace = true
+libc.workspace = true
+time = { workspace = true, features = ["parsing"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "=2.12.4", default-features = false, features = ["wry"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSWorkspace", "NSAccessibilityProtocols", "NSStatusBar", "NSImage", "objc2-core-foundation", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSButton", "NSControl", "NSResponder", "NSView"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "NSData", "NSGeometry", "block2"] }
+block2 = "0.6"
+muda = { version = "=0.20.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+tauri-build = { version = "=2.7.3", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
