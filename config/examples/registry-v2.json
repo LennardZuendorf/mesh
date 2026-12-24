@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "revision": 0,
+  "repositories": {
+    "notes": {
+      "source": "/Users/example/notes",
+      "common_dir": "/Users/example/notes/.git",
+      "branch": "main",
+      "groups": [{"path": "journal", "commit_message": "chore: update journal"}],
+      "commit_message": "chore: sync notes",
+      "command_timeout_seconds": 120,
+      "ssh_auth_sock": null,
+      "paused": true,
+      "sync_mode": "legacy",
+      "targets": [{"id": "origin", "url": "ssh://git@example.com/notes.git", "enabled": true, "target_ref": "refs/heads/main", "checkpoint_namespace": "refs/meshed/checkpoints"}]
+    }
+  }
+}

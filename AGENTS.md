@@ -40,10 +40,11 @@
 ## Development project rules
 
 - Develop in `/Users/lennarddib/Development/repo-sync`; the installed runtime is a separate copy.
-- Run `node --check repo-sync.mjs`, `node --check repo-sync.test.mjs`, and `node --test repo-sync.test.mjs` before claiming verification.
+- Run `node --check repo-sync.mjs`, `node --check repo-sync.test.mjs`, and `node --test repo-sync.test.mjs` for Node changes.
+- Run the locked Cargo workspace build and tests, formatting check and Clippy with warnings denied before claiming verification.
 - Do not run the executable against its default live configuration during development checks. Use disposable test repositories.
 - Install a development version or change the running scheduler only after a reviewed release and explicit approval.
-- Create commits only on an explicit user request. The development remote is `https://github.com/LennardZuendorf/meshed.git`, branch `main`.
+- Create commits only on an explicit user request. The development remote is `https://github.com/LennardZuendorf/mesh.git`, branch `main`.
 - Read `docs/spec/lessons.md`. Inspect the actual configuration keys, count sync attempts by terminal events, and inspect stdout failures as well as stderr. Resume from Git history and operation markers, not a separate state file.
 - Before claiming an operational fix, verify the installed hash, a completed scheduler exit, and live remote branch heads; source tests or disposable scheduler rehearsals alone are insufficient.
 - Git metadata and signing-agent access may require separate sandbox elevation even when project files are writable; inspect HEAD/index before retrying an authorized signed operation.
