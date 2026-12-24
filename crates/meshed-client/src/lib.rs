@@ -1,9 +1,33 @@
 use meshed_protocol::{
-    ClientFrameV1, FrameError, RequestV1, ResponseV1, SecretBytes, ServerFrameV1, StatusEventV1,
-    StatusSnapshotV1, VERSION, read_frame, write_frame,
+    ClientFrameV1, CommandResultV1, CommandV1, FrameError, RequestId, RequestV1, ResponseV1,
+    Revision, SecretBytes, ServerFrameV1, StatusEventV1, StatusSnapshotV1, VERSION, read_frame,
+    write_frame,
 };
 use std::path::{Path, PathBuf};
-use tokio::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::{
+    net::UnixStream,
+    time::{Instant, timeout_at},
+};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A transport failure after dispatch cannot rule out admission of a mutation.
+/// A correlated rejection is returned in ResponseV1::result instead.
+#[derive(Debug)]
+pub enum RequestError {
+    BeforeSend(ClientError),
+    AfterSend(ClientError),
+}
+
+impl RequestError {
+    fn into_inner(self) -> ClientError {
+        match self {
+            Self::BeforeSend(error) | Self::AfterSend(error) => error,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -17,6 +41,7 @@ pub enum ClientError {
     StreamInvalidated,
     UnsupportedVersion(u16),
     UnsupportedResult,
+    ConfirmationUnsupported,
     Api(meshed_protocol::ApiErrorV1),
     InvalidCursor,
     InvalidEventSequence,
@@ -43,6 +68,24 @@ impl From<FrameError> for ClientError {
         }
     }
 }
+// Tokio polls the inner future first. After suspension, a queued reply and the
+// timer may both be ready, so check the clock again before accepting the result.
+async fn by_deadline<T>(
+    deadline: Instant,
+    action: impl Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    if Instant::now() >= deadline {
+        return Err(ClientError::Timeout);
+    }
+    let result = timeout_at(deadline, action)
+        .await
+        .map_err(|_| ClientError::Timeout)?;
+    if Instant::now() >= deadline {
+        return Err(ClientError::Timeout);
+    }
+    result
+}
+
 pub struct DaemonClient {
     socket: PathBuf,
     credential: SecretBytes,
@@ -53,9 +96,7 @@ impl DaemonClient {
             socket: socket.to_owned(),
             credential,
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), client.open())
-            .await
-            .map_err(|_| ClientError::Timeout)??;
+        by_deadline(Instant::now() + DEFAULT_TIMEOUT, client.open()).await?;
         Ok(client)
     }
     async fn open(&self) -> Result<UnixStream, ClientError> {
@@ -81,18 +122,56 @@ impl DaemonClient {
         }
     }
     pub async fn request(&self, request: RequestV1) -> Result<ResponseV1, ClientError> {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            self.request_inner(request),
+        self.request_until(request, Instant::now() + DEFAULT_TIMEOUT)
+            .await
+            .map_err(RequestError::into_inner)
+    }
+
+    /// The deadline covers the entire request, including connection and authentication.
+    /// Authentication never inherits a longer operation or preview timeout.
+    pub async fn request_until(
+        &self,
+        request: RequestV1,
+        deadline: Instant,
+    ) -> Result<ResponseV1, RequestError> {
+        let (_, response) = self.exchange(request, deadline).await?;
+        Ok(response)
+    }
+
+    async fn exchange(
+        &self,
+        request: RequestV1,
+        deadline: Instant,
+    ) -> Result<(UnixStream, ResponseV1), RequestError> {
+        use RequestError::{AfterSend, BeforeSend};
+
+        let auth_deadline = deadline.min(Instant::now() + DEFAULT_TIMEOUT);
+        let mut stream = by_deadline(auth_deadline, self.open())
+            .await
+            .map_err(BeforeSend)?;
+        let id = request.request_id.clone();
+        timeout_at(
+            deadline,
+            write_frame(&mut stream, &ClientFrameV1::Request(request)),
         )
         .await
-        .map_err(|_| ClientError::Timeout)?
+        .map_err(|_| AfterSend(ClientError::Timeout))?
+        .map_err(|error| match error {
+            // write_frame encodes and bounds the frame before the first byte.
+            FrameError::Json(_) | FrameError::InvalidLength(_) => BeforeSend(error.into()),
+            FrameError::Io(_) => AfterSend(error.into()),
+        })?;
+        let response = by_deadline(deadline, Self::read_response(&mut stream, id))
+            .await
+            .map_err(AfterSend)?;
+        Ok((stream, response))
     }
-    async fn request_inner(&self, request: RequestV1) -> Result<ResponseV1, ClientError> {
-        let mut stream = self.open().await?;
-        let id = request.request_id.clone();
-        write_frame(&mut stream, &ClientFrameV1::Request(request)).await?;
-        let value = read_frame::<_, meshed_protocol::StrictValue>(&mut stream)
+
+    async fn read_response(
+        stream: &mut UnixStream,
+        id: RequestId,
+    ) -> Result<ResponseV1, ClientError> {
+        let value = read_frame::<_, meshed_protocol::StrictValue>(stream)
             .await?
             .0;
         if let Some(response) = value.get("response") {
@@ -146,89 +225,167 @@ impl DaemonClient {
                 Err(ClientError::UnsupportedVersion(response.version))
             }
             ServerFrameV1::Response(response) => Ok(response),
+            ServerFrameV1::Error(error) => Err(ClientError::Api(error)),
             _ => Err(ClientError::UnexpectedFrame),
         }
     }
+    async fn snapshot_on_socket(
+        &self,
+        deadline: Instant,
+    ) -> Result<(UnixStream, StatusSnapshotV1), ClientError> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let request = RequestV1 {
+            version: VERSION,
+            request_id: RequestId(format!(
+                "watch-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )),
+            command: CommandV1::Status,
+            idempotency_key: None,
+        };
+        let (stream, response) = self
+            .exchange(request, deadline)
+            .await
+            .map_err(RequestError::into_inner)?;
+        let CommandResultV1::Status(snapshot) = response.result.map_err(ClientError::Api)? else {
+            return Err(ClientError::UnsupportedResult);
+        };
+        Ok((stream, snapshot))
+    }
+
+    /// One authenticated socket binds the cursor to the daemon that supplied it.
+    pub async fn snapshot_and_subscribe(
+        &self,
+    ) -> Result<(StatusSnapshotV1, StatusStream), ClientError> {
+        let deadline = Instant::now() + DEFAULT_TIMEOUT;
+        let (stream, snapshot) = self.snapshot_on_socket(deadline).await?;
+        let feed = by_deadline(
+            deadline,
+            Self::subscribe_on(
+                stream,
+                Some(snapshot.sequence),
+                Some(snapshot.registry_revision),
+            ),
+        )
+        .await?;
+        Ok((snapshot, feed))
+    }
+
+    /// Return only the daemon's confirmed snapshot after replay on the status socket.
+    pub async fn snapshot_and_subscribe_confirmed(
+        &self,
+    ) -> Result<(StatusSnapshotV1, StatusStream), ClientError> {
+        let deadline = Instant::now() + DEFAULT_TIMEOUT;
+        let (stream, snapshot) = self.snapshot_on_socket(deadline).await?;
+        by_deadline(
+            deadline,
+            Self::confirm_on(stream, snapshot.sequence, Some(snapshot.registry_revision)),
+        )
+        .await
+    }
+
+    /// Confirm a caller-provided cursor. The new connection can have a different
+    /// authoritative snapshot after a daemon restart at the same sequence.
+    pub async fn subscribe_confirmed(
+        &self,
+        after_sequence: u64,
+    ) -> Result<(StatusSnapshotV1, StatusStream), ClientError> {
+        let deadline = Instant::now() + DEFAULT_TIMEOUT;
+        let stream = by_deadline(deadline, self.open()).await?;
+        by_deadline(deadline, Self::confirm_on(stream, after_sequence, None)).await
+    }
+
+    async fn confirm_on(
+        mut stream: UnixStream,
+        after_sequence: u64,
+        last_revision: Option<Revision>,
+    ) -> Result<(StatusSnapshotV1, StatusStream), ClientError> {
+        write_frame(
+            &mut stream,
+            &ClientFrameV1::SubscribeConfirmed { after_sequence },
+        )
+        .await?;
+        let mut feed = StatusStream {
+            stream: None,
+            last_sequence: Some(after_sequence),
+            last_revision,
+        };
+        loop {
+            let frame = read_frame(&mut stream).await?;
+            if let ServerFrameV1::Subscribed(snapshot) = frame {
+                if feed.last_sequence != Some(snapshot.sequence)
+                    || feed
+                        .last_revision
+                        .is_some_and(|last| last != snapshot.registry_revision)
+                {
+                    return Err(ClientError::InvalidCursor);
+                }
+                feed.last_revision = Some(snapshot.registry_revision);
+                feed.stream = Some(stream);
+                return Ok((snapshot, feed));
+            }
+            // Daemons predating SubscribeConfirmed reject the frame itself.
+            if matches!(
+                frame,
+                ServerFrameV1::Error(
+                    meshed_protocol::ApiErrorV1::InvalidRequest
+                        | meshed_protocol::ApiErrorV1::UnsupportedCommand
+                )
+            ) {
+                return Err(ClientError::ConfirmationUnsupported);
+            }
+            feed.accept_event(frame)?;
+        }
+    }
+
     pub async fn subscribe(
         &self,
         after_sequence: Option<u64>,
     ) -> Result<StatusStream, ClientError> {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            self.subscribe_inner(after_sequence),
-        )
-        .await
-        .map_err(|_| ClientError::Timeout)?
+        let deadline = Instant::now() + DEFAULT_TIMEOUT;
+        let stream = by_deadline(deadline, self.open()).await?;
+        by_deadline(deadline, Self::subscribe_on(stream, after_sequence, None)).await
     }
-    /// Catch up from a status snapshot before reporting a live connection.
-    /// Older daemons reject this frame. Never fall back to an unconfirmed stream.
-    pub async fn subscribe_confirmed(
-        &self,
-        mut after_sequence: u64,
-    ) -> Result<(StatusSnapshotV1, StatusStream), ClientError> {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let mut stream = self.open().await?;
-            write_frame(
-                &mut stream,
-                &ClientFrameV1::SubscribeConfirmed { after_sequence },
-            )
-            .await?;
-            loop {
-                let frame = read_frame(&mut stream).await?;
-                if let ServerFrameV1::Subscribed(snapshot) = frame {
-                    if after_sequence != snapshot.sequence {
-                        return Err(ClientError::InvalidCursor);
-                    }
-                    return Ok((
-                        snapshot,
-                        StatusStream {
-                            stream: Some(stream),
-                            last_sequence: Some(after_sequence),
-                        },
-                    ));
-                }
-                after_sequence =
-                    StatusStream::validate_event(frame, Some(after_sequence))?.sequence;
-            }
-        })
-        .await
-        .map_err(|_| ClientError::Timeout)?
-    }
-    async fn subscribe_inner(
-        &self,
+    async fn subscribe_on(
+        mut stream: UnixStream,
         after_sequence: Option<u64>,
+        last_revision: Option<Revision>,
     ) -> Result<StatusStream, ClientError> {
-        let mut stream = self.open().await?;
         write_frame(&mut stream, &ClientFrameV1::Subscribe { after_sequence }).await?;
         Ok(StatusStream {
             stream: Some(stream),
             last_sequence: after_sequence,
+            last_revision,
         })
     }
 }
 pub struct StatusStream {
     stream: Option<UnixStream>,
     last_sequence: Option<u64>,
+    last_revision: Option<Revision>,
 }
 impl StatusStream {
     pub async fn next(&mut self) -> Result<StatusEventV1, ClientError> {
         let mut stream = self.stream.take().ok_or(ClientError::StreamInvalidated)?;
-        let event = Self::validate_event(read_frame(&mut stream).await?, self.last_sequence)?;
-        self.last_sequence = Some(event.sequence);
+        let event = self.accept_event(read_frame(&mut stream).await?)?;
         self.stream = Some(stream);
         Ok(event)
     }
 
-    fn validate_event(
-        frame: ServerFrameV1,
-        last_sequence: Option<u64>,
-    ) -> Result<StatusEventV1, ClientError> {
+    fn accept_event(&mut self, frame: ServerFrameV1) -> Result<StatusEventV1, ClientError> {
         match frame {
             ServerFrameV1::Event(event) => {
-                if event.sequence == 0 || event.status.sequence != event.sequence {
+                if event.sequence == 0
+                    || event.status.sequence != event.sequence
+                    || event.registry_revision != event.status.registry_revision
+                    || self
+                        .last_revision
+                        .is_some_and(|last| last.0 > event.registry_revision.0)
+                {
                     return Err(ClientError::InvalidEventSequence);
                 }
-                if let Some(last) = last_sequence
+                if let Some(last) = self.last_sequence
                     && last.checked_add(1) != Some(event.sequence)
                 {
                     return Err(ClientError::SequenceGap {
@@ -236,6 +393,8 @@ impl StatusStream {
                         actual: event.sequence,
                     });
                 }
+                self.last_sequence = Some(event.sequence);
+                self.last_revision = Some(event.registry_revision);
                 Ok(event)
             }
             ServerFrameV1::Error(meshed_protocol::ApiErrorV1::InvalidCursor) => {

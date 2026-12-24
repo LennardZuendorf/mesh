@@ -35,6 +35,7 @@ for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-mus
 done
 if [ "$ok" -eq 1 ]; then pass pins-match; else fail pins-match "a sha256 is not the archive's"; fi
 if grep -q 'homepage "https://github.com/LennardZuendorf/mesh"' "$formula"; then pass homepage; else fail homepage "wrong homepage"; fi
+if grep -q 'bin.install "mesh"' "$formula" && grep -q '/mesh --version' "$formula"; then pass installs-mesh; else fail installs-mesh "missing mesh or version test"; fi
 if grep -q 'bin.install "meshed"' "$formula"; then pass installs-meshed; else fail installs-meshed "no bin.install"; fi
 if grep -q -- '--check' "$formula" && grep -q -- '--version' "$formula"; then pass safe-test; else fail safe-test "test must use --version and --check"; fi
 # brew style exempts URLs from Layout/LineLength; every other line must fit.
