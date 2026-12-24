@@ -46,6 +46,7 @@ pub struct DestinationView {
     pub enabled: bool,
     pub last_result: bool,
     pub reason: Option<&'static str>,
+    pub has_verification: bool,
     pub verified_at_ms: Option<i64>,
 }
 #[derive(Default)]
@@ -73,8 +74,13 @@ fn safe(value: &str) -> bool {
         && value != "."
         && value != ".."
 }
+fn has_verification(d: &DestinationStatusV1) -> bool {
+    d.latest_result == DeliveryResultV1::Delivered
+        || d.last_verified_sha.is_some()
+        || verified(d).is_some()
+}
 fn observed(d: &DestinationStatusV1) -> bool {
-    d.latest_result != DeliveryResultV1::NotAttempted || verified(d).is_some()
+    d.latest_result != DeliveryResultV1::NotAttempted || has_verification(d)
 }
 fn attention(r: &RepositoryStatusV1) -> bool {
     matches!(
@@ -215,6 +221,7 @@ impl StatusProjector {
                                                 | AggregateStateV1::Running
                                         )),
                                 reason: reason(d),
+                                has_verification: has_verification(d),
                                 verified_at_ms: verified(d),
                             });
                         }

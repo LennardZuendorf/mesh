@@ -16,10 +16,10 @@ fn destination(
     DestinationStatusV1 {
         target_id: TargetId(name.into()),
         enabled: true,
+        last_verified_sha: (result == ResultV1::Delivered).then(|| "secret-sha".into()),
         latest_result: result,
         reason: reason.map(str::to_owned),
         last_verified_at: time.map(str::to_owned),
-        last_verified_sha: Some("secret-sha".into()),
         binding: TargetBindingV1 {
             fingerprint: "secret-binding".into(),
         },
@@ -411,4 +411,25 @@ fn first_partial_and_in_progress_observations_remain_distinct() {
         assert_eq!(serde_json::to_value(row).unwrap()["phase"], label);
         assert!(row.destinations.iter().all(|d| d.last_result));
     }
+}
+
+#[test]
+fn untimed_verification_keeps_evidence_private_and_distinguishes_first_failure() {
+    let first = destination("first", ResultV1::Failed, None, None);
+    let mut prior = destination("prior", ResultV1::Failed, Some("invalid"), None);
+    prior.last_verified_sha = Some("secret-sha".into());
+    let targets = vec![
+        first,
+        prior,
+        destination("current", ResultV1::Delivered, None, None),
+    ];
+    let model = StatusProjector::default().project(&current(
+        State::Partial,
+        vec![repo("Notes", State::Partial, targets)],
+    ));
+    let rows = serde_json::to_value(&model.repositories[0].destinations).unwrap();
+    assert_eq!(rows[0]["hasVerification"], false);
+    assert_eq!(rows[1]["hasVerification"], true);
+    assert_eq!(rows[2]["hasVerification"], true);
+    assert!(!rows.to_string().contains("secret-sha"));
 }

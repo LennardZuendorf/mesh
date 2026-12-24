@@ -35,6 +35,8 @@ export function detailText(destination, now) {
   if (verified) {
     const label = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult ? 'Verified' : 'Last verified';
     parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` | ${verified.exact}`}`);
+  } else if (destination.hasVerification) {
+    parts.push('Verification time unavailable');
   } else if (destination.enabled) {
     parts.push('No verified delivery');
   }
@@ -79,7 +81,7 @@ export function statusAnnouncement(next, previous) {
     for (const destination of repo.destinations) {
       const prior = oldDestinations.get(destination.key);
       oldDestinations.delete(destination.key);
-      if (!prior || ['outcome', 'stale', 'enabled', 'lastResult', 'reason'].some(field => destination[field] !== prior[field])) {
+      if (!prior || ['outcome', 'stale', 'enabled', 'lastResult', 'reason', 'hasVerification'].some(field => destination[field] !== prior[field])) {
         return `${bounded(repo.name)}, ${bounded(destination.name)}: ${destination.outcome}${destination.enabled ? '' : ', disabled'}${destination.stale ? ', stale' : ''}${destination.lastResult ? ', last result' : ''}${destination.reason ? `, ${bounded(destination.reason)}` : ''}`;
       }
     }

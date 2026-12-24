@@ -103,3 +103,11 @@ test('changing local phase is announced even when the aggregate stays running', 
     repositories: [{ key: 'r', name: 'Notes', state: 'Running', phase, destinations: [] }] });
   assert.equal(statusAnnouncement(running('Pushing'), running('Fetching')), 'Notes: Running, Pushing');
 });
+
+test('unknown verification time does not erase current or previous delivery', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  for (const outcome of ['Synchronized', 'Failed']) {
+    const d = { enabled: true, outcome, hasVerification: true, verifiedAtMs: null };
+    assert.equal(detailText(d, 61000), 'Verification time unavailable');
+  }
+});
