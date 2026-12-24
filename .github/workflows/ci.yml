@@ -29,6 +29,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Rust tests
         run: cargo test --workspace --all-targets --locked
+      # The menu bar's panel/status logic is plain ES modules under `ui/`; these
+      # tests exercise it without a macOS host, so they belong in the Linux job.
+      - name: Node menu bar tests
+        run: node --test crates/meshed-menu-bar/tests/panel.test.mjs
       - name: Node CLI tests
         run: node --test repo-sync.test.mjs
       - name: Homebrew render
