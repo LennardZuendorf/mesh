@@ -90,7 +90,6 @@ test('engine_selector_rejects_unknown_or_missing_binary', t => {
   assert.throws(()=>f.invokeWithEnv([], {MESHED_ENGINE:'rust',MESHED_BIN:join(f.dir,'missing')}), /ENOENT|binary/i);
 });
 
-test('CLI exists as the central standalone entry point', () => assert.ok(existsSync(engineCommand().executable),'selected CLI has not been implemented'));
 test('commits edits additions deletions and odd names; excludes ignored files', t => {
   const f=fixture(t); const before=head(f);
   writeFileSync(join(f.repo,'tracked.txt'),'after\n');

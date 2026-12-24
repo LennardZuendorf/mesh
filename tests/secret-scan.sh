@@ -2,10 +2,8 @@
 # Secret scan for a commit: a tracked-path invariant plus a high-signal token pattern scan over
 # the files at a git revision.
 #
-# Why not gitleaks: gitleaks is what CI's secret-scan job runs, but this gate has to work on a
-# box with no gitleaks binary and no network, and it must be able to go red. The patterns below
-# are the high-signal subset of gitleaks' default set, and the path allowlist is read from
-# .gitleaks.toml so the two scanners agree on what is a template rather than a secret.
+# The patterns are a narrow, high-signal subset of gitleaks' default set, so the scan needs no
+# binary and no network. Paths allowlisted in .gitleaks.toml, when present, are skipped.
 #
 # Judging the commit, not the working tree: files are read from <rev> (default HEAD) with
 # `git grep <rev>`, so an untracked or modified file cannot hide a leak and cannot invent one.
@@ -29,8 +27,8 @@ git rev-parse --git-dir >/dev/null 2>&1 || { echo "xx secret scan: $ROOT is not 
 git rev-parse --verify --quiet "$REV^{commit}" >/dev/null || { echo "xx secret scan: no such revision: $REV" >&2; exit 2; }
 full=$(git rev-parse --verify "$REV^{commit}")
 
-# High-signal credential shapes. Deliberately narrow: a false positive makes the gate red on a
-# clean commit, which is how a gate stops being trusted. Long random-looking values that are not
+# High-signal credential shapes. Deliberately narrow: a false positive makes the check red on a
+# clean commit, which is how a check stops being trusted. Long random-looking values that are not
 # tied to a known credential shape belong to a human review, not this check.
 PATTERNS=(
   '-----BEGIN [A-Z ]*PRIVATE KEY-----'
