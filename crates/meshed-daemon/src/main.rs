@@ -16,24 +16,19 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct TimerTarget {
     actor: Arc<Actor>,
-    registry: PathBuf,
     shutdown: tokio::sync::watch::Receiver<bool>,
 }
 impl SchedulerTarget for TimerTarget {
     fn tick(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
         let actor = self.actor.clone();
-        let registry = self.registry.clone();
         let shutdown = self.shutdown.clone();
         Box::pin(async move {
-            let Ok(registry) = RegistryStore::new(registry).load() else {
+            let Ok(repositories) = actor.scheduled_repositories() else {
                 return;
             };
-            for (id, repo) in registry.repositories {
+            for id in repositories {
                 if *shutdown.borrow() {
                     return;
-                }
-                if repo.paused || !repo.targets.iter().any(|t| t.enabled) {
-                    continue;
                 }
                 let mut nonce = [0u8; 16];
                 use std::io::Read;
@@ -48,7 +43,7 @@ impl SchedulerTarget for TimerTarget {
                     client_id: ClientId("daemon-scheduler".into()),
                     grants: ClientGrants::NativeAdmin,
                 };
-                let Ok(mut op) = actor.submit_sync(context.clone(), key, RepoId(id)).await else {
+                let Ok(mut op) = actor.submit_sync(context.clone(), key, id).await else {
                     return;
                 };
                 while matches!(op.state, OperationState::Pending | OperationState::Running) {
@@ -113,15 +108,28 @@ async fn run() -> Result<(), String> {
     if init && (state.is_some() || admin_state.is_some() || logs.is_some() || interval.is_some()) {
         return Err("initialization cannot enable writer".into());
     }
-    let mut registry = RegistryStore::new(registry_path.clone())
-        .load()
-        .map_err(|_| "registry unavailable")?;
-    let mut transport = Runtime::create(&runtime).map_err(|_| "runtime unavailable")?;
+    if admin_state.is_some() && (state.is_some() || logs.is_some() || interval.is_some()) {
+        return Err("admin state cannot be combined with writer options".into());
+    }
+    let writer_config = match (state, logs, interval) {
+        (None, None, None) => None,
+        (Some(state), Some(logs), Some(seconds @ 1..=86400)) => Some((state, logs, seconds)),
+        _ => {
+            return Err(
+                "writer requires explicit state, logs and interval between 1 and 86400 seconds"
+                    .into(),
+            );
+        }
+    };
+    let store = RegistryStore::new(registry_path.clone());
+    let observation_state = writer_config
+        .as_ref()
+        .map(|(dir, _, _)| dir.clone())
+        .or_else(|| admin_state.clone());
     if init {
-        if !transport.fresh_auth()
-            || std::fs::symlink_metadata(runtime.join("status.json")).is_ok()
-            || std::fs::symlink_metadata(runtime.join("operations.json")).is_ok()
-        {
+        let registry = store.load().map_err(|_| "registry unavailable")?;
+        let transport = Runtime::create(&runtime).map_err(|_| "runtime unavailable")?;
+        if !transport.fresh_auth() {
             return Err("runtime is not fresh".into());
         }
         StatusJournal::create(
@@ -135,6 +143,14 @@ async fn run() -> Result<(), String> {
             .map_err(|_| "operation initialization failed")?;
         return Ok(());
     }
+    let mut transport = Runtime::open(&runtime).map_err(|_| "runtime unavailable")?;
+    // Hold through shutdown and detached worker drain, including startup recovery.
+    let _ownership = observation_state
+        .as_deref()
+        .map(|dir| transport.claim_writer(&registry_path, dir))
+        .transpose()
+        .map_err(|_| "registry or writer state unavailable")?;
+    let mut registry = store.load().map_err(|_| "registry unavailable")?;
     let journal = StatusJournal::open(&runtime.join("status.json"), 128, 16)
         .map_err(|_| "status journal unavailable")?;
     let operations = OperationStore::open(&runtime.join("operations.json"))
@@ -145,13 +161,9 @@ async fn run() -> Result<(), String> {
         .reconcile_registry(&registry)
         .await
         .map_err(|_| "registry and status reconciliation failed")?;
-    if admin_state.is_some() && (state.is_some() || logs.is_some() || interval.is_some()) {
-        return Err("admin state cannot be combined with writer options".into());
-    }
-    let observation_state = state.clone().or_else(|| admin_state.clone());
-    let writer = match (state, logs, interval) {
-        (None, None, None) => None,
-        (Some(state), Some(logs), Some(seconds @ 1..=86400)) => {
+    let writer = match writer_config {
+        None => None,
+        Some((state, logs, seconds)) => {
             let sink = actor.status_sink(registry.clone());
             let queues: Arc<meshed_daemon::queue::RepositoryQueues> = Arc::default();
             let executor = SyncExecutor::new(
@@ -163,12 +175,6 @@ async fn run() -> Result<(), String> {
             )
             .map_err(|_| "writer configuration unavailable")?;
             Some((Arc::new(executor), seconds, state, queues))
-        }
-        _ => {
-            return Err(
-                "writer requires explicit state, logs and interval between 1 and 86400 seconds"
-                    .into(),
-            );
         }
     };
     let (actor, seconds) = match writer {
@@ -256,7 +262,6 @@ async fn run() -> Result<(), String> {
     let timer = if let Some(seconds) = seconds.filter(|_| !recovery_required) {
         let target = Arc::new(TimerTarget {
             actor: actor.clone(),
-            registry: registry_path,
             shutdown: receiver.clone(),
         });
         let scheduler =

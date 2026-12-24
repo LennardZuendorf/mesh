@@ -32,6 +32,23 @@ struct PublicationPin {
     after_revision: u64,
     after_digest: String,
 }
+impl PublicationPin {
+    fn matches_command(&self, command: &CommandV1) -> bool {
+        if self.before_revision.checked_add(1) != Some(self.after_revision) {
+            return false;
+        }
+        match command {
+            CommandV1::Pause { .. } | CommandV1::Resume { .. } => true,
+            CommandV1::ApplyTargets {
+                expected_revision, ..
+            }
+            | CommandV1::ApplyEnrollment {
+                expected_revision, ..
+            } => expected_revision.0 == self.before_revision,
+            _ => false,
+        }
+    }
+}
 fn legacy_uncertain() -> bool {
     true
 }
@@ -106,8 +123,15 @@ impl OperationStore {
             {
                 return Err(ApiErrorV1::Internal);
             }
-            if record.operation.state == OperationState::Pending && !legacy {
-                record.uncertain = false;
+            // Only a registry mutation that crossed the publication boundary can
+            // carry pins. Never resolve interrupted Git work from registry state.
+            if record.publication.as_ref().is_some_and(|pin| {
+                record.operation.state == OperationState::Pending
+                    || !pin.matches_command(&record.command)
+            }) {
+                return Err(ApiErrorV1::Internal);
+            }
+            if record.operation.state == OperationState::Pending && !legacy && !record.uncertain {
                 record.operation.state = OperationState::Failed;
                 record.operation.result =
                     Some(serde_json::json!({"reason":"interrupted before execution"}));
@@ -115,12 +139,15 @@ impl OperationStore {
                 record.operation.state,
                 OperationState::Pending | OperationState::Running
             ) {
-                data.recovery_required = true;
                 record.uncertain = true;
                 record.operation.state = OperationState::Blocked;
                 record.operation.result =
                     Some(serde_json::json!({"reason":"interrupted; inspection required"}));
             }
+            // Older stores may lack the summary flag. Never clear a recorded
+            // recovery requirement or ignore an individual uncertain receipt.
+            data.recovery_required |=
+                record.uncertain && record.operation.state == OperationState::Blocked;
         }
         data.version = 2;
         let mut store = Self {
@@ -250,9 +277,6 @@ impl OperationStore {
             &serde_json::to_vec(after).map_err(|_| ApiErrorV1::InvalidRequest)?,
         )
         .map_err(|_| ApiErrorV1::InvalidRequest)?;
-        if before_registry.revision.checked_add(1) != Some(after_registry.revision) {
-            return Err(ApiErrorV1::InvalidRequest);
-        }
         let record = self
             .data
             .records
@@ -262,12 +286,6 @@ impl OperationStore {
         if !matches!(
             record.operation.state,
             OperationState::Pending | OperationState::Running
-        ) || !matches!(
-            record.command,
-            CommandV1::Pause { .. }
-                | CommandV1::Resume { .. }
-                | CommandV1::ApplyTargets { .. }
-                | CommandV1::ApplyEnrollment { .. }
         ) || record.publication.is_some()
         {
             return Err(ApiErrorV1::InvalidRequest);
@@ -314,13 +332,17 @@ impl OperationStore {
         if expected != after_registry {
             return Err(ApiErrorV1::InvalidRequest);
         }
-        record.operation.state = OperationState::Running;
-        record.publication = Some(PublicationPin {
+        let pin = PublicationPin {
             before_revision: before_registry.revision,
             before_digest: registry_digest(&before_registry)?,
             after_revision: after_registry.revision,
             after_digest: registry_digest(&after_registry)?,
-        });
+        };
+        if !pin.matches_command(&record.command) {
+            return Err(ApiErrorV1::InvalidRequest);
+        }
+        record.operation.state = OperationState::Running;
+        record.publication = Some(pin);
         self.persist()
     }
     /// Identify only exact pinned before/after matches while the caller holds the original exclusions.

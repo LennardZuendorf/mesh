@@ -9,7 +9,7 @@ use meshed_protocol::{
     ServerFrameV1, StatusEventV1, StatusSnapshotV1, VERSION,
 };
 use std::{future::Future, pin::Pin, sync::Arc};
-use tokio::sync::{Mutex, Semaphore, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub type SyncFuture = Pin<
     Box<
@@ -133,14 +133,43 @@ struct State {
     journal: StatusJournal,
     operations: OperationStore,
     status_failed: bool,
+    writer_tail: Option<oneshot::Receiver<()>>,
     previews: std::collections::HashMap<String, Preview>,
     preview_order: std::collections::VecDeque<String>,
 }
+impl State {
+    fn publish_blocked(
+        &mut self,
+        registry: &crate::registry::Registry,
+        repo: String,
+        id: OperationId,
+    ) -> Result<(), ApiErrorV1> {
+        let mut snapshot = self.journal.snapshot();
+        if let Some(status) = snapshot
+            .repositories
+            .iter_mut()
+            .find(|r| r.repository_id.0 == repo)
+            && let Some(config) = registry.repositories.get(&repo)
+        {
+            crate::status::project_completion(status, config, None, None);
+            snapshot.current_operation = None;
+            snapshot.aggregate =
+                crate::status::aggregate(snapshot.repositories.iter().map(|r| r.state.clone()));
+            self.journal
+                .publish(snapshot, RepoId(repo), Some(id))
+                .map_err(|_| {
+                    self.status_failed = true;
+                    ApiErrorV1::Internal
+                })?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Actor {
     state: Arc<Mutex<State>>,
     runner: Option<Arc<dyn SyncRunner>>,
-    permits: Option<Arc<Semaphore>>,
     mutations: Option<Arc<MutationGateway>>,
     registry_state: Arc<std::sync::RwLock<Option<crate::registry::Registry>>>,
     lifecycle: Arc<Lifecycle>,
@@ -153,17 +182,51 @@ impl Actor {
                 journal,
                 operations,
                 status_failed: false,
+                writer_tail: None,
                 previews: std::collections::HashMap::new(),
                 preview_order: std::collections::VecDeque::new(),
             })),
             runner: None,
-            permits: None,
             mutations: None,
             registry_state: Arc::new(std::sync::RwLock::new(None)),
             lifecycle: Arc::new(Lifecycle::default()),
             status_sender: Arc::new(std::sync::Mutex::new(None)),
         }
     }
+    // Reserve a position while holding the same mutex that admitted the durable
+    // receipt. Spawn order alone does not guarantee FIFO. All mutations share
+    // runner.lock, so only one can execute even with a higher runner ceiling.
+    // The operation store bounds outstanding receipts and reserves terminal space.
+    fn enqueue<T: Send + 'static>(
+        &self,
+        state: &mut State,
+        work: impl Future<Output = Result<T, ApiErrorV1>> + Send + 'static,
+    ) -> tokio::task::JoinHandle<Result<T, ApiErrorV1>> {
+        let (done, next) = oneshot::channel();
+        let previous = state.writer_tail.replace(next);
+        let shared = self.state.clone();
+        tokio::spawn(async move {
+            if let Some(previous) = previous
+                && previous.await.is_err()
+            {
+                shared.lock().await.status_failed = true;
+                return Err(ApiErrorV1::Internal);
+            }
+            {
+                let state = shared.lock().await;
+                if state.status_failed
+                    || state.operations.is_poisoned()
+                    || state.operations.recovery_required()
+                {
+                    return Err(ApiErrorV1::Internal);
+                }
+            }
+            let result = work.await;
+            let _ = done.send(());
+            result
+        })
+    }
+
     /// Installs an explicitly authorized runner; the default actor refuses writes.
     pub fn with_authorized_runner(
         mut self,
@@ -174,7 +237,6 @@ impl Actor {
             return Err(ApiErrorV1::InvalidRequest);
         }
         self.runner = Some(runner);
-        self.permits = Some(Arc::new(Semaphore::new(max_active)));
         Ok(self)
     }
     /// Stop new write admission, await all detached workers and flush status updates.
@@ -287,6 +349,17 @@ impl Actor {
         before: crate::registry::Registry,
         after: crate::registry::Registry,
     ) -> Result<(), crate::registry::RegistryError> {
+        // A revision number alone cannot identify an externally replaced file.
+        // Compare the entire locked before-image before allowing publication.
+        if self
+            .registry_state
+            .read()
+            .map_err(|_| crate::registry::RegistryError::Invalid)?
+            .as_ref()
+            != Some(&before)
+        {
+            return Err(crate::registry::RegistryError::StaleRevision);
+        }
         let before =
             serde_json::to_value(before).map_err(|_| crate::registry::RegistryError::Invalid)?;
         let after =
@@ -318,9 +391,8 @@ impl Actor {
             Begin::New(op) => op,
         };
         let revision = guard.journal.snapshot().registry_revision.0;
-        drop(guard);
         let actor = self.clone();
-        let task = tokio::spawn(async move {
+        let task = self.enqueue(&mut guard, async move {
             let _active = active;
             let result = async {
                 let _lease = meshed_core::acquire_lock(&gateway.state_dir.join("runner.lock"))
@@ -403,6 +475,7 @@ impl Actor {
                 .finish(&operation.operation_id, terminal, value)
                 .map(CommandResultV1::Operation)
         });
+        drop(guard);
         task.await.map_err(|_| ApiErrorV1::Internal)?
     }
     async fn apply_command(
@@ -490,9 +563,8 @@ impl Actor {
                 )
                 .map(CommandResultV1::Operation);
         }
-        drop(state);
         let actor = self.clone();
-        tokio::spawn(async move {
+        let task = self.enqueue(&mut state, async move {
             let _active = active;
             let result = async {
                 let lease = meshed_core::acquire_lock(&gateway.state_dir.join("runner.lock"))
@@ -601,9 +673,9 @@ impl Actor {
                 .operations
                 .finish(&operation.operation_id, terminal, value)
                 .map(CommandResultV1::Operation)
-        })
-        .await
-        .map_err(|_| ApiErrorV1::Internal)?
+        });
+        drop(state);
+        task.await.map_err(|_| ApiErrorV1::Internal)?
     }
     async fn preview_command(
         &self,
@@ -762,6 +834,22 @@ impl Actor {
             }
         }
     }
+    /// Schedule from the actor's admitted registry. The executor rechecks disk
+    /// under the runner lease, so a missing registry produces a visible failure.
+    pub fn scheduled_repositories(&self) -> Result<Vec<RepoId>, ApiErrorV1> {
+        let current = self
+            .registry_state
+            .read()
+            .map_err(|_| ApiErrorV1::Internal)?;
+        let current = current.as_ref().ok_or(ApiErrorV1::Internal)?;
+        Ok(current
+            .repositories
+            .iter()
+            .filter(|(_, repo)| !repo.paused && repo.targets.iter().any(|t| t.enabled))
+            .map(|(id, _)| RepoId(id.clone()))
+            .collect())
+    }
+
     /// Admit scheduled work through exactly the same durable path as IPC.
     pub async fn submit_sync(
         &self,
@@ -830,7 +918,6 @@ impl Handler for Actor {
         let state = self.state.clone();
         let runner = self.runner.clone();
         let registry_state = self.registry_state.clone();
-        let permits = self.permits.clone();
         Box::pin(async move {
             if request.version == VERSION
                 && matches!(
@@ -931,8 +1018,8 @@ impl Handler for Actor {
                             .map_err(|_| ApiErrorV1::Internal)
                     }
                     CommandV1::SyncNow { ref repo_id } => {
-                        if let (Some(runner), Some(permits), Some(key)) =
-                            (runner, permits, request.idempotency_key.as_ref())
+                        if let (Some(runner), Some(key)) =
+                            (runner, request.idempotency_key.as_ref())
                         {
                             let active = actor.lifecycle.admit();
                             if let Err(error) = active {
@@ -968,34 +1055,42 @@ impl Handler for Actor {
                                                 })
                                                 .cloned()
                                         });
-                                    let permit = permits.try_acquire_owned().ok();
-                                    if let (Some(permit), Some(admitted)) = (permit, admitted) {
-                                        let op =
-                                            match guard.operations.mark_running(&op.operation_id) {
-                                                Ok(op) => op,
-                                                Err(error) => {
-                                                    return ResponseV1 {
-                                                        version: VERSION,
-                                                        request_id: request.request_id,
-                                                        result: Err(error),
-                                                    };
-                                                }
-                                            };
+                                    if let Some(admitted) = admitted {
                                         let id = op.operation_id.clone();
                                         let repo = repo_id.0.clone();
                                         let revision = snapshot.registry_revision.0;
                                         let actor_state = state.clone();
-                                        tokio::spawn(async move {
-                                            let _permit = permit;
+                                        actor.enqueue(&mut guard, async move {
                                             let _active = active;
-                                            let (terminal, result) = runner
-                                                .run(id.clone(), repo, revision, admitted)
-                                                .await;
-                                            let _ = actor_state
+                                            actor_state
                                                 .lock()
                                                 .await
                                                 .operations
-                                                .finish_if_running(&id, terminal, result);
+                                                .mark_running(&id)?;
+                                            let (terminal, result) = runner
+                                                .run(id.clone(), repo.clone(), revision, admitted)
+                                                .await;
+                                            let mut state = actor_state.lock().await;
+                                            let blocked = terminal
+                                                == meshed_protocol::OperationState::Blocked;
+                                            if state
+                                                .operations
+                                                .finish_if_running(&id, terminal, result)?
+                                                && blocked
+                                            {
+                                                // A preflight failure precedes the executor's normal
+                                                // completion callback. Invalidate earlier success.
+                                                let current = registry_state
+                                                    .read()
+                                                    .map_err(|_| ApiErrorV1::Internal)?;
+                                                if let Some(registry) = current
+                                                    .as_ref()
+                                                    .filter(|r| r.revision == revision)
+                                                {
+                                                    state.publish_blocked(registry, repo, id)?;
+                                                }
+                                            }
+                                            Ok(())
                                         });
                                         Ok(CommandResultV1::Operation(op))
                                     } else {

@@ -52,7 +52,33 @@ async fn executable_serves_authenticated_status_with_explicit_existing_state() {
             .output()
             .unwrap()
     };
+    // A restart is not an implicit first run. A typo must not mint a
+    // credential and make a subsequent explicit initialization impossible.
+    assert!(
+        !Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args(base)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read_dir(&runtime).unwrap().count(), 0);
     assert!(run_init(&[]).status.success());
+    let other = root.path().join("second-runtime");
+    let other_base = [
+        "--runtime",
+        other.to_str().unwrap(),
+        "--registry",
+        registry_path.to_str().unwrap(),
+    ];
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args(other_base)
+            .arg("--init")
+            .status()
+            .unwrap()
+            .success()
+    );
     let path = runtime.join("operations.json");
     let mut store = OperationStore::open(&path).unwrap();
     let op = match store
@@ -141,6 +167,33 @@ async fn executable_serves_authenticated_status_with_explicit_existing_state() {
         let _ = child.0.wait();
         panic!("daemon did not bind");
     }
+    // A second runtime must not become an independent mutation authority.
+    let journal = other.join("status.json");
+    let original = std::fs::read(&journal).unwrap();
+    let mut competing = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .args(other_base)
+            .arg("--admin-state")
+            .arg(&other)
+            .spawn()
+            .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            assert!(
+                !other.join("daemon.sock").exists(),
+                "two admins for one registry"
+            );
+            if let Some(exit) = competing.0.try_wait().unwrap() {
+                assert!(!exit.success());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(&journal).unwrap(), original);
     let credential = std::fs::read(runtime.join("admin.credential")).unwrap();
     let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
     write_frame(
@@ -224,12 +277,7 @@ async fn executable_serves_authenticated_status_with_explicit_existing_state() {
 
 #[tokio::test]
 async fn writer_timer_runs_after_client_exit_and_runs_again() {
-    use meshed_daemon::{
-        actor::initial_snapshot,
-        operations::OperationStore,
-        registry::{Registry, Repository, Target},
-        status::StatusJournal,
-    };
+    use meshed_daemon::registry::{Registry, Repository, Target};
     use meshed_protocol::{
         AggregateStateV1, ClientFrameV1, CommandResultV1, CommandV1, RequestId, RequestV1,
         SecretBytes, ServerFrameV1, VERSION, read_frame, write_frame,
@@ -309,14 +357,7 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
     let registry_path = root.join("registry.json");
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
     std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    StatusJournal::create(
-        &runtime.join("status.json"),
-        initial_snapshot(&registry),
-        16,
-        4,
-    )
-    .unwrap();
-    OperationStore::create(&runtime.join("operations.json")).unwrap();
+    common::initialize(&runtime, &registry_path);
     struct Guard(std::process::Child);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -441,6 +482,39 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
         .unwrap();
     assert!(local.status.success() && remote_head.status.success());
     assert_eq!(local.stdout, remote_head.stdout);
+    // Losing the registry must invalidate current success, retain historical
+    // verification, and recover on the next tick without restarting the service.
+    let saved = root.join("saved-registry.json");
+    std::fs::rename(&registry_path, &saved).unwrap();
+    let wait_status = |expected| {
+        let path = runtime.join("status.json");
+        async move {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let journal: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    let status: meshed_protocol::StatusSnapshotV1 =
+                        serde_json::from_value(journal["snapshot"].clone()).unwrap();
+                    if status.aggregate == expected {
+                        return status;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("scheduled status did not change")
+        }
+    };
+    let blocked = wait_status(AggregateStateV1::Blocked).await;
+    assert_eq!(
+        blocked.repositories[0].destinations[0]
+            .last_verified_sha
+            .as_deref(),
+        Some(std::str::from_utf8(&local.stdout).unwrap().trim())
+    );
+    std::fs::rename(saved, &registry_path).unwrap();
+    let recovered = wait_status(AggregateStateV1::Synchronized).await;
+    assert!(recovered.sequence > blocked.sequence);
     unsafe {
         libc::kill(child.0.id() as i32, libc::SIGINT);
     }
@@ -458,12 +532,7 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
 
 #[tokio::test]
 async fn sigterm_holds_runtime_exclusion_until_blocked_sync_drains() {
-    use meshed_daemon::{
-        actor::initial_snapshot,
-        operations::OperationStore,
-        registry::{Registry, Repository, Target},
-        status::StatusJournal,
-    };
+    use meshed_daemon::registry::{Registry, Repository, Target};
     use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, path::Path, time::Duration};
     fn git(path: &Path, args: &[&str]) {
         let output = Command::new("/usr/bin/git")
@@ -539,14 +608,7 @@ async fn sigterm_holds_runtime_exclusion_until_blocked_sync_drains() {
     let registry_path = root.join("registry.json");
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
     std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    StatusJournal::create(
-        &runtime.join("status.json"),
-        initial_snapshot(&registry),
-        16,
-        4,
-    )
-    .unwrap();
-    OperationStore::create(&runtime.join("operations.json")).unwrap();
+    common::initialize(&runtime, &registry_path);
     struct Guard(std::process::Child);
     impl Drop for Guard {
         fn drop(&mut self) {

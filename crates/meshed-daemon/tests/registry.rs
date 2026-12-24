@@ -344,3 +344,31 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+#[tokio::test]
+async fn writer_claim_survives_registry_replacement_and_excludes_shared_state() {
+    use meshed_daemon::registry::RegistryStore;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let path = root.join("registry.json");
+    write_private(&path, &serde_json::to_vec(&fixture()).unwrap());
+    let store = RegistryStore::new(path.clone());
+    let first = meshed_daemon::ipc::Runtime::create(&root.join("first")).unwrap();
+    let second = meshed_daemon::ipc::Runtime::create(&root.join("second")).unwrap();
+    let state = root.join("other-state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let owner = first.claim_writer(&path, &root).unwrap();
+    store.set_paused("repo", 1, false).await.unwrap();
+    // Displacing a transaction lock must not displace daemon ownership.
+    std::fs::rename(root.join(".registry.json.lock"), root.join("saved-lock")).unwrap();
+    assert!(second.claim_writer(&path, &state).is_err());
+    assert!(
+        second
+            .claim_writer(&state.join("other.json"), &root)
+            .is_err()
+    );
+    drop(owner);
+    let _next = second.claim_writer(&path, &state).unwrap();
+    assert_eq!(store.load().unwrap().revision, 2);
+}

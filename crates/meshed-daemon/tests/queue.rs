@@ -41,3 +41,21 @@ async fn nonexistent_common_directory_is_rejected() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn independent_runtimes_cannot_write_the_same_git_common_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let common = dir.path().join("common");
+    std::fs::create_dir(&common).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&common, &alias).unwrap();
+    let first = RepositoryQueues::default();
+    let second = RepositoryQueues::default();
+    let owner = first.acquire(&common).await.unwrap();
+    assert!(
+        matches!(second.acquire(&alias).await, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    drop(owner);
+    let _next = second.acquire(&alias).await.unwrap();
+    assert_eq!(std::fs::read_dir(common).unwrap().count(), 0);
+}

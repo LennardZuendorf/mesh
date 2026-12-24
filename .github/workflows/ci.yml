@@ -35,6 +35,8 @@ jobs:
         run: node --test crates/meshed-menu-bar/tests/panel.test.mjs
       - name: Node CLI tests
         run: node --test repo-sync.test.mjs
+      - name: Homebrew render
+        run: sh packaging/homebrew/render.test.sh
 
   # The menu bar is a macOS application: its Tauri/objc2/muda dependencies live
   # under `cfg(target_os = "macos")` and `main.rs` gates `mod tray` behind the
