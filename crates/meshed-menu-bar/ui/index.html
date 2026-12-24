@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="panel.css">
+  <title>Mesh status</title>
+</head>
+<body>
+  <header class="header">
+    <img class="app-icon" src="icon.svg" alt="">
+    <div class="heading"><h1>Mesh</h1><div class="header-status"><span id="aggregate">Unavailable</span><span id="attention"></span></div></div>
+    <span id="connection" class="connection"></span>
+  </header>
+  <main id="repositories" class="repositories" tabindex="0" aria-label="Repositories"></main>
+  <footer><span class="footer-note">Sync continues after quitting</span><div class="footer-actions"><button id="reveal" type="button" aria-label="Reveal Config in Finder" hidden>Reveal Config</button><button id="quit" type="button">Quit Mesh</button></div><div id="config-status" class="config-status" role="status" aria-live="polite" aria-atomic="true"></div></footer>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <script type="module" src="panel.mjs"></script>
+</body>
+</html>
