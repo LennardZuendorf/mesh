@@ -227,11 +227,7 @@ async fn interrupted_receipt_blocks_replay_and_new_mutations_through_daemon() {
 
 #[tokio::test]
 async fn killed_partial_delivery_retains_uncertain_receipt_and_exclusions() {
-    use meshed_daemon::{
-        actor::initial_snapshot,
-        registry::{Repository, Target},
-        status::StatusJournal,
-    };
+    use meshed_daemon::registry::{Repository, Target};
     use std::{os::unix::fs::MetadataExt, path::Path};
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("/usr/bin/git")
@@ -310,14 +306,7 @@ async fn killed_partial_delivery_retains_uncertain_receipt_and_exclusions() {
     let registry_path = root.join("registry.json");
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
     std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    StatusJournal::create(
-        &runtime.join("status.json"),
-        initial_snapshot(&registry),
-        16,
-        4,
-    )
-    .unwrap();
-    OperationStore::create(&runtime.join("operations.json")).unwrap();
+    common::initialize(&runtime, &registry_path);
     let daemon_command = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_meshed-daemon"));
         c.args([

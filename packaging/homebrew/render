@@ -1,0 +1,109 @@
+#!/bin/sh
+# Render the mesh Homebrew formula for the shared tap: render <release-dir> <out-dir>
+#
+# The tap's reconciler (LennardZuendorf/homebrew-tap, publish.yml) runs this at the release tag,
+# after downloading every release asset into <release-dir>. It writes only
+# <out-dir>/Formula/mesh.rb. No network, no token, POSIX sh only.
+#
+# <release-dir> must hold SHA256SUMS naming exactly one version and the four archives below, and
+# every archive on disk must match its recorded digest.
+set -eu
+unset CDPATH
+
+TRIPLES='aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl'
+REPOSITORY=LennardZuendorf/mesh
+
+die() { printf 'render: %s\n' "$*" >&2; exit 1; }
+
+[ $# -eq 2 ] || { echo 'usage: render <release-dir> <out-dir>' >&2; exit 2; }
+rel=$(cd -- "$1" && pwd) || die "not a directory: $1"
+sums=$rel/SHA256SUMS
+[ -f "$sums" ] || die "missing $sums"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else die 'need sha256sum or shasum'; fi
+}
+
+version=$(for triple in $TRIPLES; do
+  sed -n "s/^[0-9a-f]\{64\}  mesh-\(.*\)-$triple\.tar\.gz\$/\1/p" "$sums"
+done | sort -u)
+case $version in
+  ''|*'
+'*) die 'SHA256SUMS must name exactly one mesh version' ;;
+esac
+printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+  die "not a stable version: $version"
+
+archives=$(grep -c '  mesh-.*\.tar\.gz$' "$sums" || true)
+[ "$archives" -eq 4 ] || die "SHA256SUMS must list exactly four mesh archives, found $archives"
+
+digest() { # <triple>: the verified digest of that archive
+  name=mesh-$version-$1.tar.gz
+  recorded=$(awk -v n="$name" '$2 == n { print $1 }' "$sums")
+  [ -n "$recorded" ] || die "SHA256SUMS has no $name"
+  [ -f "$rel/$name" ] || die "missing $rel/$name"
+  [ "$(sha256 "$rel/$name")" = "$recorded" ] || die "checksum mismatch: $name"
+  printf '%s\n' "$recorded"
+}
+
+for triple in $TRIPLES; do digest "$triple" >/dev/null; done
+
+base=https://github.com/$REPOSITORY/releases/download/v$version
+mkdir -p "$2/Formula"
+out=$(cd -- "$2" && pwd)
+tmp=$out/Formula/.mesh.rb.tmp
+trap 'rm -f "$tmp"' EXIT
+
+cat >"$tmp" <<EOF
+class Mesh < Formula
+  desc "Keep a local Git folder and two remotes in sync"
+  homepage "https://github.com/$REPOSITORY"
+
+  on_macos do
+    on_arm do
+      url "$base/mesh-$version-aarch64-apple-darwin.tar.gz"
+      sha256 "$(digest aarch64-apple-darwin)"
+    end
+    on_intel do
+      url "$base/mesh-$version-x86_64-apple-darwin.tar.gz"
+      sha256 "$(digest x86_64-apple-darwin)"
+    end
+  end
+  on_linux do
+    on_arm do
+      url "$base/mesh-$version-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "$(digest aarch64-unknown-linux-musl)"
+    end
+    on_intel do
+      url "$base/mesh-$version-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "$(digest x86_64-unknown-linux-musl)"
+    end
+  end
+
+  def install
+    bin.install "meshed"
+  end
+
+  def caveats
+    <<~EOS
+      Running meshed without a mode syncs every configured repository: it fetches,
+      commits, merges and pushes. Validate a configuration first:
+        meshed --config PATH --check
+    EOS
+  end
+
+  test do
+    assert_equal "meshed #{version}", shell_output("#{bin}/meshed --version").strip
+    (testpath/"repos.json").write <<~JSON
+      {"version":1,"repos":[{"id":"example","path":"#{testpath}/work","branch":"main",
+      "commitMessage":"chore: save","remotes":[{"name":"origin","url":"#{testpath}/a"},
+      {"name":"mirror","url":"#{testpath}/b"}]}]}
+    JSON
+    output = shell_output("#{bin}/meshed --config #{testpath}/repos.json --check")
+    assert_equal "Configuration OK: example", output.strip
+  end
+end
+EOF
+mv "$tmp" "$out/Formula/mesh.rb"

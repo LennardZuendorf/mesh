@@ -2,8 +2,8 @@
 type: tech-topic
 parent: tech.md
 scope: release
-covers: source verification, installation, scheduler handoff, live Git access, rollback
-updated: 2026-11-22
+covers: source verification, binary distribution, installation, scheduler handoff, live Git access, rollback
+updated: 2026-12-23
 ---
 
 # Mesh — Release and cutover
@@ -17,6 +17,12 @@ This topic defines how Mesh verifies source, changes an installed service, and p
 Verify the exact publication tree. Run both Node syntax checks and the complete shared suite against Node and Rust with disposable repositories, two bare remotes, and isolated configuration, state and logs. Verify the selected executable and its CLI output. Run the Rust workspace tests, formatting, Clippy and a locked build. Check whitespace, spec validation and pre-merge drift on the publication tree. Run history-aware validation in the signed checkout.
 
 Rehearse scheduler changes with a disposable job. Record the candidate artifact identity, a completed scheduled run, preservation after a failed required fetch, and rollback. Keep fixtures separate from installed configuration. A checked plist and a successful disposable rehearsal establish source and deployment evidence for that candidate. Live verification has its own acceptance criteria below.
+
+### Binary distribution
+
+A `vX.Y.Z` tag equal to the Cargo workspace version publishes the native `meshed` CLI as a GitHub release: `mesh-<version>-<triple>.tar.gz` for `aarch64`/`x86_64` macOS and static musl Linux, plus `SHA256SUMS` (`.github/workflows/release.yml`). A tag with a prerelease suffix publishes a prerelease. Published assets are immutable; a broken release gets a new patch version. Stable releases notify the shared Homebrew tap through its `notify.yml`; the tap renders `packaging/homebrew/render` at the tag into `Formula/mesh.rb` (`brew install LennardZuendorf/tap/mesh`). The formula's test runs only `--version` and `--check` against a throwaway configuration.
+
+Distribution is not installation. Publishing or `brew install` changes no configured repository, installed service or scheduler; Live admission below still governs any installed writer.
 
 ### Live admission
 
@@ -39,6 +45,18 @@ An engine swap preserves the version 1 configuration, enrolled roots, branches, 
 | Delivery | Independently query each required live branch and compare its head with the expected local publication tip. Check pending work and applicable commit signatures. |
 | Failure and recovery | Record each destination outcome. Preserve accepted commits and pending work. Restore the previous writer only after checking later edits, branch layout, remote advances and exclusion ownership. |
 
+### Daemon beside the version 1 schedule
+
+Installing the daemon for enrolled folders leaves the version 1 job, its configuration and its repositories unchanged. Verify that no enrolled folder overlaps a configured repository. Observe a completed cycle of each writer and check their destinations independently. Rolling back stops the daemon and leaves folders, managed history and backups in place.
+
+### Repository handoff
+
+Moving a repository from the version 1 job to the daemon needs ship approval for that repository. Verify every configured remote first. After the handoff, confirm that the version 1 configuration no longer names it, observe a completed daemon cycle, and compare each live branch and its signature with the local tip. Hand over one repository and observe it before the next.
+
+### Gateway
+
+Deploying the gateway needs its own ship approval bound to the image identity, public address, client permissions and repository credential scope. Verify sign-in, refusal without permission, revocation and replacement of the instance before it serves a real folder. Rolling back removes public access without affecting local backup.
+
 Record dated outcomes and limits in release evidence. Rollback preserves Git history, pending files and foreign locks. If an identity, branch layout or exclusion is ambiguous, preserve the evidence for inspected recovery.
 
 ## File layout
@@ -55,5 +73,31 @@ Record dated outcomes and limits in release evidence. Rollback preserves Git his
 | Surface | Release obligation |
 |---|---|
 | Sync engine and scheduling | Prove one writer, exact installed identity and a completed cycle with verified delivery. |
-| Daemon and history, when implemented | Verify mode and ownership transitions and expected branch heads before resuming the writer. |
+| Daemon and folder backup, when implemented | Verify folder ownership, separation from version 1 and the device branch at every destination. |
+| Gateway, when implemented | Verify the deployed image, access rules and routing from a real remote client. |
 | Desktop and MCP, when implemented | Verify the client talks to the intended installed service and leaves scheduler ownership with that service. |
+
+## Distribution: the Homebrew tap
+
+`mesh#26` added the two pieces the tap contract requires, and `v0.2.0` shipped through them.
+
+- **`packaging/homebrew/render <release-dir> <out-dir>`** — POSIX `sh`, writes only `<out>/Formula/mesh.rb`, no
+  network and no token; it refuses a `SHA256SUMS` that does not name exactly one mesh version.
+  `packaging/homebrew/render.test.sh` executes it against seeded release directories, including the refusal.
+- **`.github/workflows/release.yml`**, on tag `vX.Y.Z`: `plan` (version, prerelease flag) → `build` ×4
+  (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, and both Darwin triples; each runs
+  `cargo test --workspace --locked` for its target) → `assemble` → `publish` (drafts, then publishes — assets
+  may only be replaced while the release is a draft) → `notify-tap`, which calls the tap's shared
+  `LennardZuendorf/homebrew-tap/.github/workflows/notify.yml@main`.
+
+The operator procedure is the same four steps as any product on the tap: a version PR touching only
+`Cargo.toml`/`Cargo.lock`, merge on green CI, tag the **merged** commit `vX.Y.Z`, and let the workflow run. The
+tap then renders the formula from the release tag and opens its own PR.
+
+**The coupling that breaks silently:** the tap's formula test asserts `meshed --version` prints exactly
+`meshed <version>`. Change that banner and the render script's formula and the tap test must move in the same
+release, or every subsequent release is red for a reason nobody will look for.
+
+**Two infrastructure failure modes, both measured:** the arm64 build job failed runner acquisition twice before
+succeeding, and the tap's release PR waits at `action_required` (bot-authored push, no collaborator PAT) until a
+human approves it. Neither is a defect — re-run the job once, approve the PR once.

@@ -117,18 +117,23 @@ impl StatusJournal {
         }
         let mut stored: Stored =
             serde_json::from_slice(&bytes).map_err(|_| StatusError::Invalid)?;
-        let mut prior = None;
-        for event in &stored.events {
-            if event.sequence != event.status.sequence
-                || event.sequence > stored.snapshot.sequence
-                || prior.is_some_and(|p| p + 1 != event.sequence)
+        // The retained suffix ends at the exact snapshot persisted in the same write.
+        if stored
+            .events
+            .back()
+            .is_some_and(|last| last.status != stored.snapshot)
+        {
+            return Err(StatusError::Invalid);
+        }
+        let mut expected = stored.snapshot.sequence;
+        for event in stored.events.iter().rev() {
+            if event.sequence != expected
+                || event.sequence != event.status.sequence
+                || event.registry_revision != event.status.registry_revision
             {
                 return Err(StatusError::Invalid);
             }
-            prior = Some(event.sequence);
-        }
-        if prior.is_some_and(|p| p != stored.snapshot.sequence) {
-            return Err(StatusError::Invalid);
+            expected = expected.checked_sub(1).ok_or(StatusError::Invalid)?;
         }
         // Evidence is historical after a restart. Old events must not replay as current.
         stored.events.clear();
@@ -194,6 +199,7 @@ impl StatusJournal {
         }
         if let Err(e) = self.persist() {
             self.stored.snapshot = previous;
+            self.stored.events.clear();
             self.poisoned = true;
             self.subscribers.clear();
             return Err(e);
@@ -207,14 +213,14 @@ impl StatusJournal {
         if after > latest {
             return Err(SubscribeError::InvalidCursor);
         }
-        let oldest = self
+        let earliest_cursor = self
             .stored
             .events
             .front()
-            .map_or(latest.saturating_add(1), |e| e.sequence);
-        if after < oldest.saturating_sub(1) {
+            .map_or(latest, |e| e.sequence - 1);
+        if self.poisoned || after < earliest_cursor {
             return Err(SubscribeError::ResyncRequired {
-                oldest_sequence: oldest,
+                oldest_sequence: earliest_cursor.saturating_add(1),
                 latest_sequence: latest,
             });
         }

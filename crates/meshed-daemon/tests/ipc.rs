@@ -209,6 +209,54 @@ async fn idle_unauthenticated_peer_is_disconnected() {
 }
 
 #[test]
+fn first_use_collision_preserves_the_path_without_claiming_the_runtime() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap().join("runtime");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = path.join("daemon.sock");
+    std::fs::write(&socket, b"foreign").unwrap();
+    assert!(Runtime::create(&path).is_err());
+    assert_eq!(std::fs::read(&socket).unwrap(), b"foreign");
+    assert!(!path.join("daemon.lock").exists());
+    std::fs::rename(socket, home.path().join("inspected")).unwrap();
+    assert!(Runtime::create(&path).unwrap().fresh_auth());
+}
+
+#[test]
+fn missing_credential_pair_does_not_reinitialize_an_existing_runtime() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap().join("runtime");
+    let runtime = Runtime::create(&path).unwrap();
+    assert!(runtime.fresh_auth());
+    drop(runtime);
+    for name in ["admin.credential", "auth.json"] {
+        std::fs::rename(path.join(name), home.path().join(name)).unwrap();
+    }
+    assert!(Runtime::create(&path).is_err());
+    for name in ["admin.credential", "auth.json"] {
+        assert!(!path.join(name).exists());
+        std::fs::rename(home.path().join(name), path.join(name)).unwrap();
+    }
+    assert!(!Runtime::create(&path).unwrap().fresh_auth());
+}
+
+#[test]
+fn moving_the_lock_file_cannot_admit_another_runtime_before_bind() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap().join("runtime");
+    let runtime = Runtime::create(&path).unwrap();
+    let lock = path.join("daemon.lock");
+    let saved = home.path().join("saved.lock");
+    std::fs::rename(&lock, &saved).unwrap();
+    assert!(Runtime::create(&path).is_err());
+    assert!(!lock.exists());
+    drop(runtime);
+    std::fs::rename(saved, lock).unwrap();
+    assert!(!Runtime::create(&path).unwrap().fresh_auth());
+}
+
+#[test]
 fn partial_credential_state_is_preserved() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().canonicalize().unwrap().join("runtime");

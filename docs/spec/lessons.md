@@ -101,12 +101,6 @@
 **Rule:** Distinguish tested source from installed code. Acquire runner exclusion, preserve a rollback copy, verify the installed hash, and prove a real completed scheduler cycle plus exact remote heads before claiming an operational fix.
 **Tags:** repo-sync, operations
 **Date:** 2026-10-27
-### Git metadata has a separate sandbox boundary
-**Pattern:** Publication had write access to the project directory, but `git remote add origin` failed with `could not lock config file .git/config: Operation not permitted` before making a Git change.
-**Rule:** Check actual Git state after a sandbox denial and retry the user-authorized metadata operation with the required elevation. Parent directory write permission does not prove `.git` metadata is writable.
-**Tags:** repo-sync, locks, git
-**Date:** 2026-10-27
-
 ### Ignore the final empty NUL record
 **Pattern:** The initial publication check split NUL-terminated `git ls-files --stage -z` output and counted the final empty record as a file. The assertion stopped after remote setup and staging, before committing.
 **Rule:** Filter the empty terminator record when parsing NUL-delimited Git output. Resume from inspected state rather than repeating an already-completed remote addition.
@@ -221,9 +215,9 @@
 **Tags:** repo-sync, spec, workflow, documentation, validation
 **Date:** 2026-10-31
 
-### Preserve signing across sandbox boundaries
-**Pattern:** The signed publication commit failed with `Couldn't get agent socket?` although the configured socket existed. HEAD stayed at the base and the reviewed index remained staged.
-**Rule:** Inspect HEAD and index after a signing failure, then retry the authorized signed commit with agent-socket sandbox access. Preserve the configured socket, hooks and signing policy; never create an unsigned fallback.
+### Verify Git metadata and signing access separately
+**Pattern:** A writable checkout did not allow locking .git/config. The signed publication commit failed with `Couldn't get agent socket?` although the configured socket existed. HEAD stayed at the base and the reviewed index remained staged.
+**Rule:** Inspect actual Git state, HEAD and index after a metadata or signing failure, then retry the authorized signed commit with agent-socket sandbox access. Preserve the configured socket, hooks and signing policy; never create an unsigned fallback.
 **Tags:** repo-sync, git, signing, sandbox, publication
 **Date:** 2026-10-31
 
@@ -300,7 +294,7 @@
 **Date:** 2026-11-22
 
 ### Verify daemon boundaries and recovery receipts
-**Pattern:** Development exposed recursive runner exclusion, broad remote advertisement matching and a stale `FETCH_HEAD` assumption. A sandbox denied Unix socket bind, and sandboxed `vibe-spec promote --dry-run` reported storage locked until scoped elevation. The pre-merge drift check rejected ten retained unrelated proposal artifacts. A restart fixture used Pending where the interrupted receipt needed Running; first partial and stale history cases needed explicit coverage.
+**Pattern:** Integrating the release version required refreshing workspace packages in Cargo.lock even after a clean text merge. Check the actual branch tip and run a locked build. Development exposed recursive runner exclusion, broad remote advertisement matching and a stale `FETCH_HEAD` assumption. A sandbox denied Unix socket bind, and sandboxed `vibe-spec promote --dry-run` reported storage locked until scoped elevation. The pre-merge drift check rejected ten retained unrelated proposal artifacts. A restart fixture used Pending where the interrupted receipt needed Running; first partial and stale history cases needed explicit coverage.
 **Rule:** Acquire runner exclusion before state reads and pass its ownership through nested work. Match the exact advertised ref and verify the fetched object. Test Unix sockets with an authorized disposable environment. Verify the holder before treating a storage error as a lock, and validate drift against the preserved publication snapshot. Pin receipt state for recovery tests and independently cover first partial delivery, stale evidence and retained verification history.
 **Tags:** repo-sync, daemon, git, recovery, sandbox, testing
 **Date:** 2026-12-11

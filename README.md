@@ -15,18 +15,17 @@ The Node.js CLI and the native Rust CLI implement the same version 1 sync workfl
 
 If one repository fails, Mesh continues with the others and exits with a nonzero status. An occupied sync lock can produce a successful exit with a skipped run. Check the per-destination results to confirm delivery. [Operations and recovery](docs/operators/operations.md)
 
-## Planned status clients
+## Where Mesh is going
 
-The next architectural step after Rust parity is one long-running, per-user Rust daemon. It will own the repository registry, Git work, and schedule. Its first clients will be two read-only views of the same status feed.
+These features are planned. They don’t ship in the current release.
 
-| Surface | What you’ll see |
-| --- | --- |
-| macOS menu bar (Tauri) | An icon signals that a repository needs attention. Open the menu to see the affected repository and destination, and when delivery was last verified. |
-| Terminal UI | Select a repository to see its current sync phase, the result for each destination, and the reason a delivery failed. |
+- **Folder backup:** back up an ordinary folder to one or more Git locations, with private GitHub as the default. The folder itself needs no Git setup.
+- **Your existing repositories too:** repositories that Mesh syncs today can be enrolled in place. They keep their remotes, hooks, signing and pull requests.
+- **File access for agents:** read and change granted files in folders and repositories through the CLI and MCP. A public, signed-in gateway will use the live folder when the computer is reachable and the backup otherwise.
+- **Automatic conflict resolution:** combine edits where possible and keep both versions where not. This is on for enrolled folders and optional for repositories. Without it, a repository still stops on a conflict.
+- **Status at a glance:** a macOS menu bar and a small terminal UI, both read-only. One CLI handles all configuration.
 
-If only `mirror` rejects a push, the menu bar will flag the repository and the terminal will show which push succeeded. After sleep or a lost connection, both views will mark the previous observation as stale until the daemon supplies a fresh snapshot. Closing both clients will leave the current run and the next scheduled cycle intact.
-
-The status clients come immediately after the daemon and registry. Daily history, file-management MCP, desktop controls, and a reviewed cutover follow in that order. [Delivery milestones](docs/spec/plan.md#feature-sequence) · [Technical contract](docs/spec/tech.md#planned-application-architecture) · [Design language](docs/spec/design.md)
+[Product direction](docs/spec/product.md#direction) · [Delivery order](docs/spec/plan.md#feature-sequence) · [Conflict rules](docs/spec/tech-conflicts.md)
 
 ## Configure and run
 
@@ -49,6 +48,14 @@ node repo-sync.mjs --config /absolute/path/repos.json \
 
 <a id="development"></a>
 
+## Install
+
+```sh
+brew install LennardZuendorf/tap/mesh
+```
+
+This installs the native `meshed` CLI on macOS and Linux. Release archives and `SHA256SUMS` are on the [releases page](https://github.com/LennardZuendorf/mesh/releases). Installing changes nothing else: run `meshed --config PATH --check` before the first sync, because `meshed` without a mode fetches, commits, merges and pushes every configured repository.
+
 ## Build and verify
 
 The full checks use macOS, Node.js 24 or newer, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile. The Node CLI uses only built-in modules.
@@ -65,6 +72,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 The shared tests use disposable working folders and local bare remotes. The Rust run uses `target/debug/meshed` by default. Set `MESHED_BIN` to the absolute executable path if you use a custom Cargo target directory. You can also use the built executable in place of `node repo-sync.mjs` in the configuration examples above. [Parity checks and platform limits](docs/operators/rust-parity.md)
+
+**When GitHub Actions is unavailable.** `task verify -- --pr <n>` ([docs/verification.md](docs/verification.md)) runs the gate on the machine that invokes it and publishes `vm/lint`, `vm/tests`, `vm/cli`, `vm/homebrew` and `vm/secret-scan` as commit statuses on a pull request's head SHA. A check that did not run posts `pending`, never `success`.
 
 ## Repository guide
 

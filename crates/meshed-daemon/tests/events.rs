@@ -1,4 +1,4 @@
-use meshed_daemon::status::{StatusJournal, SubscribeError};
+use meshed_daemon::status::{StatusError, StatusJournal, SubscribeError};
 use meshed_protocol::{AggregateStateV1, RepoId, Revision, StatusSnapshotV1};
 use std::os::unix::fs::PermissionsExt;
 
@@ -40,17 +40,132 @@ fn cursor_and_restart_are_checked() {
     journal
         .publish(snapshot(), RepoId("one".into()), None)
         .unwrap();
+    let mut success = snapshot();
+    success.aggregate = AggregateStateV1::Synchronized;
+    journal
+        .publish(success, RepoId("one".into()), None)
+        .unwrap();
+    assert!(matches!(
+        journal.subscribe(0),
+        Err(SubscribeError::ResyncRequired {
+            oldest_sequence: 2,
+            latest_sequence: 2
+        })
+    ));
+    drop(journal);
+    let mut journal = StatusJournal::open(&path, 1, 1).unwrap();
+    assert_eq!(journal.snapshot().sequence, 2);
+    assert_eq!(journal.snapshot().aggregate, AggregateStateV1::Unavailable);
+    assert!(matches!(
+        journal.subscribe(1),
+        Err(SubscribeError::ResyncRequired {
+            oldest_sequence: 3,
+            latest_sequence: 2
+        })
+    ));
+    let watermark = journal.snapshot().sequence;
+    let event = journal
+        .publish(snapshot(), RepoId("one".into()), None)
+        .unwrap();
+    assert_eq!(event.sequence, 3);
+    assert_eq!(journal.subscribe(watermark).unwrap().replay, [event]);
+}
+
+#[test]
+fn restart_rejects_inconsistent_replay_and_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("events.json");
+    let mut journal = StatusJournal::create(&path, snapshot(), 4, 1).unwrap();
+    for _ in 0..3 {
+        journal
+            .publish(snapshot(), RepoId("one".into()), None)
+            .unwrap();
+    }
+    drop(journal);
+    let intact: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let rejects = |value: &serde_json::Value| {
+        let bytes = serde_json::to_vec(value).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            StatusJournal::open(&path, 4, 1),
+            Err(StatusError::Invalid)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    };
+    for index in [1, 2] {
+        let mut truncated = intact.clone();
+        truncated["events"].as_array_mut().unwrap().remove(index);
+        rejects(&truncated);
+    }
+    let mut mismatch = intact.clone();
+    mismatch["snapshot"]["paused"] = true.into();
+    rejects(&mismatch);
+    let mut mismatch = intact.clone();
+    mismatch["events"][0]["registry_revision"] = 2.into();
+    rejects(&mismatch);
+    let mut zero = intact;
+    zero["events"] = serde_json::json!([zero["events"][0]]);
+    zero["snapshot"]["sequence"] = 0.into();
+    zero["events"][0]["sequence"] = 0.into();
+    zero["events"][0]["status"]["sequence"] = 0.into();
+    rejects(&zero);
+}
+
+#[test]
+fn exhausted_sequence_never_wraps_or_silently_skips_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("events.json");
+    let mut journal = StatusJournal::create(&path, snapshot(), 4, 1).unwrap();
     journal
         .publish(snapshot(), RepoId("one".into()), None)
         .unwrap();
+    drop(journal);
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["snapshot"]["sequence"] = u64::MAX.into();
+    stored["events"][0]["sequence"] = u64::MAX.into();
+    stored["events"][0]["status"]["sequence"] = u64::MAX.into();
+    let event = stored["events"][0].clone();
+    stored["events"].as_array_mut().unwrap().push(event);
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert!(matches!(
+        StatusJournal::open(&path, 4, 1),
+        Err(StatusError::Invalid)
+    ));
+    stored["events"].as_array_mut().unwrap().pop();
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let mut journal = StatusJournal::open(&path, 4, 1).unwrap();
+    assert!(matches!(
+        journal.publish(snapshot(), RepoId("one".into()), None),
+        Err(StatusError::Capacity)
+    ));
+    assert!(matches!(
+        journal.subscribe(u64::MAX - 1),
+        Err(SubscribeError::ResyncRequired { .. })
+    ));
+}
+
+#[test]
+fn failed_publication_cannot_enter_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("events.json");
+    let mut journal = StatusJournal::create(&path, snapshot(), 4, 1).unwrap();
+    let subscriber = journal.subscribe(0).unwrap().receiver;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        journal
+            .publish(snapshot(), RepoId("one".into()), None)
+            .is_err()
+    );
+    assert_eq!(journal.snapshot().sequence, 0);
+    assert!(subscriber.is_closed());
     assert!(matches!(
         journal.subscribe(0),
         Err(SubscribeError::ResyncRequired { .. })
     ));
-    drop(journal);
-    let journal = StatusJournal::open(&path, 1, 1).unwrap();
-    assert_eq!(journal.snapshot().sequence, 2);
-    assert_eq!(journal.snapshot().aggregate, AggregateStateV1::Unavailable);
 }
 #[tokio::test]
 async fn slow_subscriber_is_closed_and_other_subscriber_receives_events() {

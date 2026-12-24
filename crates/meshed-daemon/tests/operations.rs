@@ -239,7 +239,7 @@ async fn sync_now_replays_receipt_and_keeps_running_after_request() {
     let calls = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
     let actor = Actor::new(journal, store)
-        .with_authorized_runner(Arc::new(Runner(calls.clone(), release.clone())), 4)
+        .with_authorized_runner(Arc::new(Runner(calls.clone(), release.clone())), 1)
         .unwrap();
     let _sink = actor.status_sink(meshed_daemon::registry::Registry {
         version: 2,
@@ -318,6 +318,24 @@ async fn sync_now_replays_receipt_and_keeps_running_after_request() {
     assert!(matches!(status.result, Ok(CommandResultV1::Status(_))));
     tokio::task::yield_now().await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // A scheduled tick arriving during a manual sync waits in the same queue.
+    let scheduled = ActorContext {
+        client_id: ClientId("daemon-scheduler".into()),
+        grants: ClientGrants::NativeAdmin,
+    };
+    let tick = || {
+        actor.submit_sync(
+            scheduled.clone(),
+            IdempotencyKey("key".into()),
+            RepoId("one".into()),
+        )
+    };
+    let queued = tick().await.unwrap();
+    assert_eq!(queued.state, OperationState::Pending);
+    assert_ne!(queued.operation_id, id);
+    assert_eq!(tick().await.unwrap(), queued);
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     let shutdown_actor = actor.clone();
     let shutdown = tokio::spawn(async move { shutdown_actor.shutdown_and_drain().await });
     tokio::task::yield_now().await;
@@ -340,7 +358,24 @@ async fn sync_now_replays_receipt_and_keeps_running_after_request() {
         Err(meshed_protocol::ApiErrorV1::Internal)
     ));
     release.notify_one();
-    shutdown.await.unwrap().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while calls.load(Ordering::SeqCst) != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("queued sync did not run");
+    assert!(!shutdown.is_finished());
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(3), shutdown)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let replay = tick().await.unwrap();
+    assert_eq!(replay.operation_id, queued.operation_id);
+    assert_eq!(replay.state, OperationState::Succeeded);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     for _ in 0..100 {
         let op = actor
             .request(
@@ -658,6 +693,7 @@ async fn pause_is_durable_and_replayed_without_second_revision() {
         Arc::new(RepositoryQueues::default()),
     )
     .unwrap();
+    actor.reconcile_registry(&registry).await.unwrap();
     let ctx = ActorContext {
         client_id: ClientId("client".into()),
         grants: ClientGrants::NativeAdmin,
@@ -679,6 +715,28 @@ async fn pause_is_durable_and_replayed_without_second_revision() {
     let loaded = RegistryStore::new(path.clone()).load().unwrap();
     assert_eq!(loaded.revision, 2);
     assert!(loaded.repositories["repo"].paused);
+    // A replacement at the same revision is not the repository the user paused.
+    let mut swapped = loaded.clone();
+    swapped.repositories.get_mut("repo").unwrap().source = "/tmp/replacement".into();
+    std::fs::write(&path, serde_json::to_vec(&swapped).unwrap()).unwrap();
+    let rejected = actor
+        .request(
+            ctx.clone(),
+            RequestV1 {
+                version: VERSION,
+                request_id: RequestId("swapped".into()),
+                idempotency_key: Some(IdempotencyKey("swapped".into())),
+                command: CommandV1::Resume {
+                    repo_id: RepoId("repo".into()),
+                },
+            },
+        )
+        .await;
+    assert!(
+        matches!(rejected.result, Ok(CommandResultV1::Operation(op)) if op.state == OperationState::Blocked && op.result.as_ref().unwrap()["reason"] == "stale_revision")
+    );
+    assert_eq!(RegistryStore::new(path.clone()).load().unwrap(), swapped);
+    std::fs::write(&path, serde_json::to_vec(&loaded).unwrap()).unwrap();
     let state_dir = std::fs::canonicalize(dir.path()).unwrap();
     let lease = meshed_core::acquire_lock(&state_dir.join("runner.lock"))
         .unwrap()
@@ -1055,6 +1113,7 @@ async fn enrollment_preview_has_no_remote_writes_and_apply_is_paused() {
     )
     .with_registry_mutations(path.clone(), state, Arc::new(RepositoryQueues::default()))
     .unwrap();
+    actor.reconcile_registry(&registry).await.unwrap();
     let ctx = ActorContext {
         client_id: ClientId("client".into()),
         grants: ClientGrants::NativeAdmin,

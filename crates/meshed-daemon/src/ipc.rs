@@ -48,7 +48,7 @@ pub trait Handler: Send + Sync + 'static {
     ) -> HandlerFuture<Result<mpsc::Receiver<ServerFrameV1>, ApiErrorV1>>;
 }
 
-/// Owns the advisory process lock and only the socket inode it created.
+/// Holds both advisory locks and owns only the socket inode it created.
 pub struct Runtime {
     dir: PathBuf,
     dir_identity: (u64, u64),
@@ -61,13 +61,22 @@ pub struct Runtime {
 }
 impl Runtime {
     pub fn create(path: &Path) -> io::Result<Self> {
+        Self::acquire(path, true)
+    }
+    /// Reopen existing authority without creating or replacing credentials.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Self::acquire(path, false)
+    }
+    fn acquire(path: &Path, initialize: bool) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::Error::other("runtime path must be absolute"));
         }
-        match std::fs::DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        if initialize {
+            match std::fs::DirBuilder::new().mode(0o700).create(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
         }
         let meta = std::fs::symlink_metadata(path)?;
         let uid = unsafe { libc::geteuid() };
@@ -92,44 +101,61 @@ impl Runtime {
         {
             return Err(io::Error::other("runtime directory changed"));
         }
-        let lock = match open_at(
-            &directory,
-            c"daemon.lock",
-            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
-        ) {
-            Ok(file) => {
-                set_file_mode(&file)?;
-                file
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                open_at(&directory, c"daemon.lock", libc::O_RDWR)?
-            }
-            Err(e) => return Err(e),
-        };
-        validate_file(&lock.metadata()?, uid)?;
-        if unsafe {
-            libc::flock(
-                std::os::fd::AsRawFd::as_raw_fd(&lock),
-                libc::LOCK_EX | libc::LOCK_NB,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let socket = path.join("daemon.sock");
-        if std::fs::symlink_metadata(&socket).is_ok() {
-            return Err(io::Error::new(
+        // A renamed lock file must not admit another writer during startup or drain.
+        // Keep the file lock too, for exclusion with earlier daemons.
+        directory.try_lock()?;
+        let check_socket = || match stat_at(&directory, c"daemon.sock") {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "socket collision requires inspection",
-            ));
+            )),
+        };
+        // Do not leave a first-use lock behind for a foreign socket.
+        check_socket()?;
+        if initialize {
+            for name in [c"status.json", c"operations.json"] {
+                if !matches!(stat_at(&directory,name), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                {
+                    return Err(io::Error::other("runtime is not fresh"));
+                }
+            }
         }
+        let (lock, new_lock) = if !initialize {
+            (open_at(&directory, c"daemon.lock", libc::O_RDWR)?, false)
+        } else {
+            match open_at(
+                &directory,
+                c"daemon.lock",
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+            ) {
+                Ok(file) => {
+                    set_file_mode(&file)?;
+                    (file, true)
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    (open_at(&directory, c"daemon.lock", libc::O_RDWR)?, false)
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        validate_file(&lock.metadata()?, uid)?;
+        lock.try_lock()?;
+        // An older daemon may have bound the socket before we held both locks.
+        check_socket()?;
+        let socket = path.join("daemon.sock");
         let mut fresh_auth = false;
         let hash = match (
             stat_at(&directory, c"admin.credential"),
             stat_at(&directory, c"auth.json"),
         ) {
+            // daemon.lock persists across restarts. Never silently replace a lost
+            // credential pair in an existing runtime.
             (Err(a), Err(b))
-                if a.kind() == io::ErrorKind::NotFound && b.kind() == io::ErrorKind::NotFound =>
+                if new_lock
+                    && a.kind() == io::ErrorKind::NotFound
+                    && b.kind() == io::ErrorKind::NotFound =>
             {
                 let mut secret = [0u8; CREDENTIAL_LEN];
                 std::fs::File::open("/dev/urandom")?.read_exact(&mut secret)?;
@@ -192,6 +218,41 @@ impl Runtime {
             fresh_auth,
         })
     }
+    /// Keep a single writer for the private registry and state directories,
+    /// even when the registry or a lock file is atomically replaced. These
+    /// directories can coincide with each other or the locked runtime.
+    pub fn claim_writer(&self, registry: &Path, state: &Path) -> io::Result<Vec<std::fs::File>> {
+        let parent = registry
+            .parent()
+            .ok_or_else(|| io::Error::other("missing registry parent"))?;
+        let mut identities = vec![self.dir_identity];
+        let mut locks = Vec::new();
+        for path in [parent, state] {
+            if !path.is_absolute() || std::fs::canonicalize(path)? != path {
+                return Err(io::Error::other("noncanonical writer directory"));
+            }
+            let dir = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)?;
+            let meta = dir.metadata()?;
+            if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o7777 != 0o700 {
+                return Err(io::Error::other("writer directory is not private"));
+            }
+            let identity = (meta.dev(), meta.ino());
+            if !identities.contains(&identity) {
+                dir.try_lock()?;
+                identities.push(identity);
+                locks.push(dir);
+            }
+            let current = std::fs::symlink_metadata(path)?;
+            if (current.dev(), current.ino()) != identity {
+                return Err(io::Error::other("writer directory changed"));
+            }
+        }
+        Ok(locks)
+    }
+
     pub fn fresh_auth(&self) -> bool {
         self.fresh_auth
     }
