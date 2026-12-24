@@ -257,6 +257,10 @@ pub enum ClientFrameV1 {
     Subscribe {
         after_sequence: Option<u64>,
     },
+    /// Opt in to a confirmation after replay. Legacy Subscribe receives only events.
+    SubscribeConfirmed {
+        after_sequence: u64,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +270,9 @@ pub enum ServerFrameV1 {
     },
     Response(ResponseV1),
     Event(StatusEventV1),
+    /// Current snapshot at the end of replay. A restart can invalidate
+    /// observations between connections without changing the sequence.
+    Subscribed(StatusSnapshotV1),
     Error(ApiErrorV1),
     ResyncRequired {
         oldest_sequence: u64,

@@ -1,6 +1,6 @@
 use meshed_protocol::{
     ClientFrameV1, FrameError, RequestV1, ResponseV1, SecretBytes, ServerFrameV1, StatusEventV1,
-    VERSION, read_frame, write_frame,
+    StatusSnapshotV1, VERSION, read_frame, write_frame,
 };
 use std::path::{Path, PathBuf};
 use tokio::net::UnixStream;
@@ -160,6 +160,40 @@ impl DaemonClient {
         .await
         .map_err(|_| ClientError::Timeout)?
     }
+    /// Catch up from a status snapshot before reporting a live connection.
+    /// Older daemons reject this frame. Never fall back to an unconfirmed stream.
+    pub async fn subscribe_confirmed(
+        &self,
+        mut after_sequence: u64,
+    ) -> Result<(StatusSnapshotV1, StatusStream), ClientError> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stream = self.open().await?;
+            write_frame(
+                &mut stream,
+                &ClientFrameV1::SubscribeConfirmed { after_sequence },
+            )
+            .await?;
+            loop {
+                let frame = read_frame(&mut stream).await?;
+                if let ServerFrameV1::Subscribed(snapshot) = frame {
+                    if after_sequence != snapshot.sequence {
+                        return Err(ClientError::InvalidCursor);
+                    }
+                    return Ok((
+                        snapshot,
+                        StatusStream {
+                            stream: Some(stream),
+                            last_sequence: Some(after_sequence),
+                        },
+                    ));
+                }
+                after_sequence =
+                    StatusStream::validate_event(frame, Some(after_sequence))?.sequence;
+            }
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)?
+    }
     async fn subscribe_inner(
         &self,
         after_sequence: Option<u64>,
@@ -179,12 +213,22 @@ pub struct StatusStream {
 impl StatusStream {
     pub async fn next(&mut self) -> Result<StatusEventV1, ClientError> {
         let mut stream = self.stream.take().ok_or(ClientError::StreamInvalidated)?;
-        match read_frame(&mut stream).await? {
+        let event = Self::validate_event(read_frame(&mut stream).await?, self.last_sequence)?;
+        self.last_sequence = Some(event.sequence);
+        self.stream = Some(stream);
+        Ok(event)
+    }
+
+    fn validate_event(
+        frame: ServerFrameV1,
+        last_sequence: Option<u64>,
+    ) -> Result<StatusEventV1, ClientError> {
+        match frame {
             ServerFrameV1::Event(event) => {
                 if event.sequence == 0 || event.status.sequence != event.sequence {
                     return Err(ClientError::InvalidEventSequence);
                 }
-                if let Some(last) = self.last_sequence
+                if let Some(last) = last_sequence
                     && last.checked_add(1) != Some(event.sequence)
                 {
                     return Err(ClientError::SequenceGap {
@@ -192,13 +236,12 @@ impl StatusStream {
                         actual: event.sequence,
                     });
                 }
-                self.last_sequence = Some(event.sequence);
-                self.stream = Some(stream);
                 Ok(event)
             }
             ServerFrameV1::Error(meshed_protocol::ApiErrorV1::InvalidCursor) => {
                 Err(ClientError::InvalidCursor)
             }
+            ServerFrameV1::Error(error) => Err(ClientError::Api(error)),
             ServerFrameV1::ResyncRequired {
                 oldest_sequence,
                 latest_sequence,

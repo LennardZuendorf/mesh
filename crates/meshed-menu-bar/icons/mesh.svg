@@ -1,1 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="44" height="44"><g transform="translate(-4.6 -4.6) scale(1.2875)" fill="black"><path d="M10 11.5H22L16 21.5Z" fill="none" stroke="black" stroke-width="2.75" stroke-linejoin="round"/><circle cx="10" cy="11.5" r="4"/><circle cx="22" cy="11.5" r="4"/><circle cx="16" cy="21.5" r="4"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+  <title>Mesh</title>
+  <path d="M4 8H12L26 22V36H22L20 34V25L9 14H6L4 12Z
+           M4 18H10V34L8 36H4Z
+           M21 15L28 8H36L40 12V36H36L34 34V14H30L25 19Z"/>
+</svg>
