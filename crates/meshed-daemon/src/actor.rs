@@ -138,6 +138,10 @@ struct State {
     preview_order: std::collections::VecDeque<String>,
 }
 impl State {
+    fn status_unavailable(&self) -> bool {
+        self.status_failed || self.operations.is_poisoned()
+    }
+
     fn publish_blocked(
         &mut self,
         registry: &crate::registry::Registry,
@@ -1006,7 +1010,7 @@ impl Handler for Actor {
                 }
             }
             let mut guard = state.lock().await;
-            let result = if guard.status_failed || guard.operations.is_poisoned() {
+            let result = if guard.status_unavailable() {
                 Err(ApiErrorV1::Internal)
             } else if request.version != VERSION {
                 Err(ApiErrorV1::UnsupportedVersion)
@@ -1125,10 +1129,27 @@ impl Handler for Actor {
         _context: ActorContext,
         after_sequence: Option<u64>,
     ) -> HandlerFuture<Result<mpsc::Receiver<ServerFrameV1>, ApiErrorV1>> {
+        self.subscribe_inner(after_sequence, false)
+    }
+    fn subscribe_confirmed(
+        &self,
+        _context: ActorContext,
+        after_sequence: u64,
+    ) -> HandlerFuture<Result<mpsc::Receiver<ServerFrameV1>, ApiErrorV1>> {
+        self.subscribe_inner(Some(after_sequence), true)
+    }
+}
+
+impl Actor {
+    fn subscribe_inner(
+        &self,
+        after_sequence: Option<u64>,
+        confirm: bool,
+    ) -> HandlerFuture<Result<mpsc::Receiver<ServerFrameV1>, ApiErrorV1>> {
         let state = self.state.clone();
         Box::pin(async move {
             let mut guard = state.lock().await;
-            if guard.status_failed {
+            if guard.status_unavailable() {
                 return Err(ApiErrorV1::Internal);
             }
             let after = after_sequence.unwrap_or_else(|| guard.journal.snapshot().sequence);
@@ -1155,7 +1176,33 @@ impl Handler for Actor {
                                 return;
                             }
                         }
-                        while let Some(event) = subscription.receiver.recv().await {
+                        let mut confirming = confirm;
+                        loop {
+                            if confirming {
+                                // Catch up under the publisher's lock, but never
+                                // hold it while waiting for the client to drain.
+                                let Ok(slot) = sender.reserve().await else {
+                                    return;
+                                };
+                                let guard = actor_state.lock().await;
+                                if guard.status_unavailable() || subscription.receiver.is_closed() {
+                                    break;
+                                }
+                                if let Ok(event) = subscription.receiver.try_recv() {
+                                    slot.send(ServerFrameV1::Event(event));
+                                } else {
+                                    slot.send(ServerFrameV1::Subscribed(guard.journal.snapshot()));
+                                    confirming = false;
+                                }
+                                continue;
+                            }
+                            let event = tokio::select! {
+                                _ = sender.closed() => return,
+                                event = subscription.receiver.recv() => match event {
+                                    Some(event) => event,
+                                    None => break,
+                                },
+                            };
                             if sender.send(ServerFrameV1::Event(event)).await.is_err() {
                                 return;
                             }

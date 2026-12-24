@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="44" height="44"><g transform="translate(0 4) scale(.75) translate(-4.6 -4.6) scale(1.2875)" fill="black"><path d="M10 11.5H22L16 21.5Z" fill="none" stroke="black" stroke-width="2.75" stroke-linejoin="round"/><circle cx="10" cy="11.5" r="4"/><circle cx="22" cy="11.5" r="4"/><circle cx="16" cy="21.5" r="4"/></g><path d="M28 8.5v10" fill="none" stroke="black" stroke-width="3" stroke-linecap="round"/><circle cx="28" cy="23" r="1.7"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+  <title>Mesh needs attention</title>
+  <path d="M2 10H8L20 22V34H17L15 32V24L6 15H4L2 13Z
+           M2 19H7V32L5 34H2Z
+           M16 15L21 10H28L31 13V34H28L26 32V15H24L20 19Z
+           M36 9H41V23H36Z M36 29H41V34H36Z"/>
+</svg>

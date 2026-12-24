@@ -83,11 +83,12 @@ async fn snapshot_handoff_replays_and_gap_resnapshots() {
             } else if step == 2 {
                 assert_eq!(
                     read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
-                    ClientFrameV1::Subscribe {
-                        after_sequence: Some(4)
-                    }
+                    ClientFrameV1::SubscribeConfirmed { after_sequence: 4 }
                 );
                 for sequence in [5, 7] {
+                    if sequence == 7 {
+                        confirm(&mut stream, 5).await;
+                    }
                     write_frame(
                         &mut stream,
                         &ServerFrameV1::Event(StatusEventV1 {
@@ -104,10 +105,15 @@ async fn snapshot_handoff_replays_and_gap_resnapshots() {
             } else if step == 5 {
                 assert_eq!(
                     read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
-                    ClientFrameV1::Subscribe {
-                        after_sequence: Some(8)
-                    }
+                    ClientFrameV1::SubscribeConfirmed { after_sequence: 8 }
                 );
+                // A restart between status and subscribe can invalidate the
+                // original observation without incrementing the sequence.
+                let mut current = snapshot(8);
+                current.aggregate = AggregateStateV1::Unavailable;
+                write_frame(&mut stream, &ServerFrameV1::Subscribed(current))
+                    .await
+                    .unwrap();
             }
         }
     });
@@ -125,17 +131,13 @@ async fn snapshot_handoff_replays_and_gap_resnapshots() {
         Some(FeedState::Unavailable { last: None })
     ));
     assert!(
-        matches!(rx.recv().await.map(|u| u.state), Some(FeedState::Current(s)) if s.sequence == 4)
-    );
-    assert!(
         matches!(rx.recv().await.map(|u| u.state), Some(FeedState::Current(s)) if s.sequence == 5)
     );
     assert!(
         matches!(rx.recv().await.map(|u| u.state), Some(FeedState::Unavailable { last: Some(s) }) if s.sequence == 5)
     );
-    assert!(
-        matches!(rx.recv().await.map(|u| u.state), Some(FeedState::Current(s)) if s.sequence == 8)
-    );
+    assert!(matches!(recv_state(&mut rx).await, FeedState::Current(s)
+            if s.sequence == 8 && s.aggregate == AggregateStateV1::Unavailable));
     peer.await.unwrap();
     cancel.cancel();
     task.await.unwrap();
@@ -191,10 +193,9 @@ async fn display_stream_seeds_and_orders_reconnects() {
             } else if step == 2 {
                 assert_eq!(
                     read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
-                    ClientFrameV1::Subscribe {
-                        after_sequence: Some(4)
-                    }
+                    ClientFrameV1::SubscribeConfirmed { after_sequence: 4 }
                 );
+                confirm(&mut stream, 4).await;
                 for sequence in [5, 7] {
                     write_frame(
                         &mut stream,
@@ -212,10 +213,9 @@ async fn display_stream_seeds_and_orders_reconnects() {
             } else if step == 5 {
                 assert_eq!(
                     read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
-                    ClientFrameV1::Subscribe {
-                        after_sequence: Some(1)
-                    }
+                    ClientFrameV1::SubscribeConfirmed { after_sequence: 1 }
                 );
+                confirm(&mut stream, 1).await;
             }
         }
     });
@@ -326,7 +326,14 @@ async fn restart_and_wake_invalidate_before_refresh() {
                 .await
                 .unwrap();
             } else if step == 2 || step == 5 {
-                let _: ClientFrameV1 = read_frame(&mut stream).await.unwrap();
+                let sequence = if step == 2 { 4 } else { 8 };
+                assert_eq!(
+                    read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                    ClientFrameV1::SubscribeConfirmed {
+                        after_sequence: sequence
+                    }
+                );
+                confirm(&mut stream, sequence).await;
                 if step == 2 {
                     subscribed.take().unwrap().send(()).unwrap();
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -449,7 +456,20 @@ async fn cancellation_interrupts_full_output_channel() {
         .unwrap();
 }
 
+async fn confirm(stream: &mut tokio::net::UnixStream, sequence: u64) {
+    use meshed_protocol::{ServerFrameV1, write_frame};
+    write_frame(stream, &ServerFrameV1::Subscribed(snapshot(sequence)))
+        .await
+        .unwrap();
+}
+
 async fn serve_cycle(listener: &tokio::net::UnixListener, sequence: u64) -> tokio::net::UnixStream {
+    let mut stream = start_cycle(listener, sequence).await;
+    confirm(&mut stream, sequence).await;
+    stream
+}
+
+async fn start_cycle(listener: &tokio::net::UnixListener, sequence: u64) -> tokio::net::UnixStream {
     use meshed_protocol::*;
     for step in 0..3 {
         let (mut stream, _) =
@@ -483,8 +503,8 @@ async fn serve_cycle(listener: &tokio::net::UnixListener, sequence: u64) -> toki
         } else if step == 2 {
             assert_eq!(
                 read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
-                ClientFrameV1::Subscribe {
-                    after_sequence: Some(sequence)
+                ClientFrameV1::SubscribeConfirmed {
+                    after_sequence: sequence
                 }
             );
             return stream;
@@ -522,27 +542,32 @@ async fn rejected_and_closed_subscriptions_invalidate_and_rate_limit() {
         recv_state(&mut rx).await,
         FeedState::Unavailable { last: None }
     ));
-    for sequence in [4, 8] {
-        let mut stream = serve_cycle(&listener, sequence).await;
-        assert!(
-            matches!(recv_state(&mut rx).await, FeedState::Current(s) if s.sequence == sequence)
-        );
-        if sequence == 4 {
-            write_frame(&mut stream, &ServerFrameV1::Error(ApiErrorV1::Unauthorized))
-                .await
-                .unwrap();
-        } else {
-            drop(stream);
+    for sequence in [4, 8, 9, 10, 11] {
+        let mut stream = start_cycle(&listener, sequence).await;
+        let rejection = match sequence {
+            4 => Some(ServerFrameV1::Error(ApiErrorV1::Unauthorized)),
+            8 => None, // EOF before confirmation
+            // Older V1 daemons return InvalidRequest for an unknown frame.
+            9 => Some(ServerFrameV1::Error(ApiErrorV1::InvalidRequest)),
+            10 => Some(ServerFrameV1::Subscribed(snapshot(11))),
+            _ => Some(ServerFrameV1::ResyncRequired {
+                oldest_sequence: 15,
+                latest_sequence: 17,
+            }),
+        };
+        if let Some(frame) = rejection {
+            write_frame(&mut stream, &frame).await.unwrap();
         }
-        assert!(
-            matches!(recv_state(&mut rx).await, FeedState::Unavailable { last: Some(s) } if s.sequence == sequence)
-        );
+        drop(stream);
         assert!(
             tokio::time::timeout(Duration::from_millis(150), listener.accept())
                 .await
                 .is_err()
         );
+        assert!(rx.is_empty(), "unconfirmed snapshot reached the display");
     }
+    let _accepted = serve_cycle(&listener, 12).await;
+    assert!(matches!(recv_state(&mut rx).await, FeedState::Current(s) if s.sequence == 12));
     cancel.cancel();
     tokio::time::timeout(Duration::from_secs(2), task)
         .await
