@@ -103,82 +103,81 @@ async fn connect(settings: &FeedSettings) -> Result<(DaemonClient, StatusSnapsho
     }
 }
 
+/// The display assigns a new generation at wake, before any queued callbacks run.
+#[derive(Debug)]
+pub struct FeedUpdate {
+    pub generation: u64,
+    pub state: FeedState,
+}
+
+async fn follow(
+    settings: &FeedSettings,
+    sender: &mpsc::Sender<FeedUpdate>,
+    generation: u64,
+    last: &mut Option<StatusSnapshotV1>,
+) -> Result<(), ()> {
+    let (client, mut snapshot) = connect(settings).await?;
+    let mut stream = client
+        .subscribe(Some(snapshot.sequence))
+        .await
+        .map_err(|_| ())?;
+    // The snapshot is authoritative. The protocol has no subscription ACK.
+    loop {
+        sender
+            .send(FeedUpdate {
+                generation,
+                state: FeedState::Current(snapshot.clone()),
+            })
+            .await
+            .map_err(|_| ())?;
+        *last = Some(snapshot);
+        snapshot = stream.next().await.map_err(|_| ())?.status;
+    }
+}
+
 pub async fn run_status_feed(
     settings: FeedSettings,
-    mut wake: mpsc::Receiver<()>,
-    sender: mpsc::Sender<FeedState>,
+    mut wake: mpsc::Receiver<u64>,
+    sender: mpsc::Sender<FeedUpdate>,
     cancellation: CancellationToken,
 ) {
-    let mut last;
+    let mut last: Option<StatusSnapshotV1> = None;
+    let mut generation = 0;
     let mut wake_open = true;
-    tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => return,
-        result = sender.send(FeedState::Unavailable { last: None }) => if result.is_err() { return; },
-    }
+    let mut publish_unavailable = true;
+    let mut retry = false;
     loop {
-        // Every failed attempt waits, while an explicit wake can trigger an immediate retry.
-        let mut woke = false;
-        'attempt: loop {
-            let connected = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return,
-                signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; } continue; },
-                result = connect(&settings) => result,
+        if publish_unavailable {
+            let update = FeedUpdate {
+                generation,
+                state: FeedState::Unavailable { last: last.take() },
             };
-            if let Ok((client, snapshot)) = connected {
-                let stream = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => return,
-                    signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; } continue; },
-                    result = client.subscribe(Some(snapshot.sequence)) => result,
-                };
-                if let Ok(mut stream) = stream {
-                    tokio::select! {
-                        biased;
-                        _ = cancellation.cancelled() => return,
-                        signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; } continue; },
-                        result = sender.send(FeedState::Current(snapshot.clone())) => if result.is_err() { return; },
-                    }
-                    last = Some(snapshot);
-                    loop {
-                        let event = tokio::select! {
-                            biased;
-                            _ = cancellation.cancelled() => return,
-                            signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; continue; } woke = true; break 'attempt; },
-                            event = stream.next() => match event { Ok(event) => event, Err(_) => break },
-                        };
-                        tokio::select! {
-                            biased;
-                            _ = cancellation.cancelled() => return,
-                            signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; } else { woke = true; } break 'attempt; },
-                            result = sender.send(FeedState::Current(event.status.clone())) => if result.is_err() { return; },
-                        }
-                        last = Some(event.status);
-                    }
-                    break 'attempt;
-                }
-            }
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return,
-                signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; } },
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                result = sender.send(update) => if result.is_err() { return; },
             }
         }
-        // Stream failure becomes visible immediately, then is rate limited below.
+        let attempt = async {
+            if retry {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            follow(&settings, &sender, generation, &mut last).await
+        };
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => return,
-            result = sender.send(FeedState::Unavailable { last: last.clone() }) => if result.is_err() { return; },
+            _ = sender.closed() => return,
+            signal = wake.recv(), if wake_open => {
+                if let Some(next) = signal {
+                    generation = next;
+                } else {
+                    wake_open = false;
+                }
+                retry = false;
+            },
+            _ = attempt => retry = true,
         }
-        if !woke {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return,
-                signal = wake.recv(), if wake_open => { if signal.is_none() { wake_open = false; } },
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
-            }
-        }
+        publish_unavailable = last.is_some();
     }
 }

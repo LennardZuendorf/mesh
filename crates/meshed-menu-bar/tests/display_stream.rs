@@ -41,3 +41,22 @@ fn display_stream_seeds_and_orders_reconnects() {
     assert_eq!(opened.model, updates[3].model);
     assert_eq!(serde_json::to_value(opened).unwrap()["type"], "opened");
 }
+
+#[test]
+fn wake_rejects_queued_results_until_the_new_feed_reports() {
+    use meshed_menu_bar::status::FeedUpdate;
+    let mut display = DisplayStream::default();
+    let update = |generation, seq| FeedUpdate {
+        generation,
+        state: FeedState::Current(snapshot(seq)),
+    };
+    display.accept(&update(0, 4)).unwrap();
+    let stale = display.invalidate();
+    assert!(!stale.model.connected);
+    assert_eq!(stale.model.aggregate, "Unavailable");
+    assert!(display.accept(&update(0, 5)).is_none());
+    assert_eq!(display.status(), stale);
+    display.invalidate();
+    assert!(display.accept(&update(1, 6)).is_none());
+    assert!(display.accept(&update(2, 1)).unwrap().model.connected);
+}

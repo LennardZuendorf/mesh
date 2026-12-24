@@ -376,3 +376,39 @@ fn invalid_time_and_blank_ids_do_not_imply_observation() {
     assert!(!m.repositories[0].destinations[0].stale);
     assert!(!m.repositories[0].destinations[0].last_result);
 }
+
+#[test]
+fn first_partial_and_in_progress_observations_remain_distinct() {
+    let targets = vec![
+        destination(
+            "origin",
+            ResultV1::Delivered,
+            Some("2026-12-11T09:55:00Z"),
+            None,
+        ),
+        destination("mirror", ResultV1::Failed, None, Some("delivery failed")),
+    ];
+    let mut projector = StatusProjector::default();
+    let partial = projector.project(&current(
+        State::Partial,
+        vec![repo("Notes", State::Partial, targets.clone())],
+    ));
+    let row = &partial.repositories[0];
+    assert_eq!(row.state, "Partial");
+    assert_eq!(row.destinations[0].name, "mirror");
+    assert_eq!(row.destinations[0].verified_at_ms, None);
+    assert!(!row.destinations[0].last_result);
+    assert!(row.destinations[1].verified_at_ms.is_some());
+    assert_eq!(serde_json::to_value(row).unwrap()["phase"], "Idle");
+    for (state, phase, label) in [
+        (State::Running, RepositoryPhaseV1::Pushing, "Pushing"),
+        (State::Pending, RepositoryPhaseV1::Queued, "Queued"),
+    ] {
+        let mut r = repo("Notes", state.clone(), targets.clone());
+        r.phase = phase;
+        let model = projector.project(&current(state, vec![r]));
+        let row = &model.repositories[0];
+        assert_eq!(serde_json::to_value(row).unwrap()["phase"], label);
+        assert!(row.destinations.iter().all(|d| d.last_result));
+    }
+}

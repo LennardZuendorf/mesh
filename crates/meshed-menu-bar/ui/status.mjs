@@ -25,9 +25,26 @@ export function formatVerification(timestampMs, nowMs = Date.now()) {
   return { age, exact };
 }
 
+export function detailText(destination, now) {
+  const parts = [];
+  if (!destination.enabled) parts.push('Disabled');
+  if (destination.lastResult) parts.push('Last result');
+  if (destination.stale) parts.push('Stale');
+  if (destination.reason) parts.push(destination.reason);
+  const verified = formatVerification(destination.verifiedAtMs, now);
+  if (verified) {
+    const label = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult ? 'Verified' : 'Last verified';
+    parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` | ${verified.exact}`}`);
+  } else if (destination.enabled) {
+    parts.push('No verified delivery');
+  }
+  return parts.join(' | ');
+}
+
 export function repositorySummary(repo, nowMs = Date.now()) {
   const parts = [];
   if (repo.stale) parts.push('Stale');
+  if (repo.phase) parts.push(repo.phase);
   parts.push(repo.enabledCount === 0 ? 'No enabled destinations' : `${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
   if (!repo.stale) {
     const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked')).length;
@@ -54,8 +71,9 @@ export function statusAnnouncement(next, previous) {
   for (const repo of next.repositories) {
     const old = oldRepos.get(repo.key);
     oldRepos.delete(repo.key);
-    if (!old || repo.state !== old.state || repo.stale !== old.stale) {
-      return `${bounded(repo.name)}: ${repo.state}${repo.stale ? ', stale' : ''}`;
+    if (!old || repo.state !== old.state || repo.phase !== old.phase || repo.stale !== old.stale) {
+      const phase = repo.phase && repo.phase !== 'Idle' ? ', ' + repo.phase : '';
+      return `${bounded(repo.name)}: ${repo.state}${phase}${repo.stale ? ', stale' : ''}`;
     }
     const oldDestinations = new Map(old.destinations.map(destination => [destination.key, destination]));
     for (const destination of repo.destinations) {

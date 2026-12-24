@@ -1,6 +1,5 @@
 {
   "productName": "Mesh",
-  "version": "0.1.0",
   "identifier": "com.meshed.status",
   "build": {
     "frontendDist": "ui"

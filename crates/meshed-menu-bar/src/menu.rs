@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::status::FeedState;
 use meshed_protocol::{
-    AggregateStateV1, DeliveryResultV1, DestinationStatusV1, RepositoryStatusV1,
+    AggregateStateV1, DeliveryResultV1, DestinationStatusV1, RepositoryPhaseV1, RepositoryStatusV1,
 };
 use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -28,6 +28,7 @@ pub enum TrayAttention {
 pub struct RepositoryView {
     pub key: String,
     pub name: String,
+    pub phase: &'static str,
     pub state: &'static str,
     pub stale: bool,
     pub default_open: bool,
@@ -206,7 +207,13 @@ impl StatusProjector {
                                     || (r.state == AggregateStateV1::Unavailable && observed(d)),
                                 enabled: d.enabled,
                                 last_result: observed(d)
-                                    && (r.state == AggregateStateV1::Paused || !d.enabled),
+                                    && (!d.enabled
+                                        || matches!(
+                                            r.state,
+                                            AggregateStateV1::Paused
+                                                | AggregateStateV1::Pending
+                                                | AggregateStateV1::Running
+                                        )),
                                 reason: reason(d),
                                 verified_at_ms: verified(d),
                             });
@@ -218,6 +225,15 @@ impl StatusProjector {
                             r.repository_id.0.clone()
                         } else {
                             "Repository".into()
+                        },
+                        phase: match r.phase {
+                            RepositoryPhaseV1::Idle => "Idle",
+                            RepositoryPhaseV1::Queued => "Queued",
+                            RepositoryPhaseV1::Fetching => "Fetching",
+                            RepositoryPhaseV1::Committing => "Committing",
+                            RepositoryPhaseV1::Integrating => "Integrating",
+                            RepositoryPhaseV1::Pushing => "Pushing",
+                            RepositoryPhaseV1::Verifying => "Verifying",
                         },
                         state: label(&r.state),
                         stale: !connected

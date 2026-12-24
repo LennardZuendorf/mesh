@@ -1,4 +1,4 @@
-import { formatVerification, isNewerRevision, repositorySummary, statusAnnouncement } from './status.mjs';
+import { detailText, isNewerRevision, repositorySummary, statusAnnouncement } from './status.mjs';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const list = document.querySelector('#repositories');
@@ -57,19 +57,6 @@ function makeDestination(parent) {
   const state = element('span', 'state', head);
   const detail = element('div', 'destination-detail', node);
   return { node, name, state, detail };
-}
-function detailText(destination, now) {
-  const parts = [];
-  if (!destination.enabled) parts.push('Disabled');
-  if (destination.lastResult) parts.push('Last result');
-  if (destination.stale) parts.push('Stale');
-  if (destination.reason) parts.push(destination.reason);
-  const verified = formatVerification(destination.verifiedAtMs, now);
-  if (verified) {
-    const label = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult ? 'Verified' : 'Last verified';
-    parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` | ${verified.exact}`}`);
-  }
-  return parts.join(' | ');
 }
 function patchRepository(view, repo, now) {
   setText(view.name, repo.name);
@@ -139,12 +126,15 @@ function render(reset = false, announce = true) {
     repositories.delete(key);
   }
   let empty = list.querySelector('.empty');
-  if (model.connected && model.repositories.length === 0) {
+  if (model.repositories.length === 0) {
     if (!empty) empty = element('div', 'empty', list);
-    setText(empty, 'No repositories');
+    setText(empty, model.connected ? 'No repositories' : 'Waiting for the daemon. Retrying automatically.');
   } else if (empty) empty.remove();
-  if (reset) list.scrollTop = 0;
-  else {
+  if (reset) {
+    list.scrollTop = 0;
+    list.focus({ preventScroll: true });
+  } else {
+    if (disclosure && !disclosure.isConnected) list.focus({ preventScroll: true });
     list.scrollTop = oldScroll;
     if (oldTop !== null && anchor.isConnected) {
       if (focusAnchor) focusAnchor.focus({ preventScroll: true });

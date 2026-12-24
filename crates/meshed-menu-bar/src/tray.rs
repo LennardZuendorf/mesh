@@ -99,16 +99,26 @@ fn image(bytes: &[u8]) -> Result<Retained<NSImage>, &'static str> {
     image.setTemplate(true);
     Ok(image)
 }
-fn install_wake(sender: mpsc::Sender<()>) {
+fn install_wake(sender: mpsc::Sender<u64>) {
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     let callback = RcBlock::new(move |_| {
-        let _ = sender.try_send(());
+        DISPLAY.with(|display| {
+            let mut display = display.borrow_mut();
+            if let Ok(permit) = sender.try_reserve() {
+                let update = display.invalidate();
+                permit.send(display.generation());
+                drop(display);
+                render_tray(&update.model);
+                send_update(update);
+            }
+            // A full channel already contains a wake that has invalidated the display.
+        });
     });
     let observer = unsafe {
         center.addObserverForName_object_queue_usingBlock(
             Some(NSWorkspaceDidWakeNotification),
             None,
-            None,
+            Some(&NSOperationQueue::mainQueue()),
             &callback,
         )
     };
@@ -238,7 +248,8 @@ fn render_tray(model: &StatusModel) {
             && let Some(button) = status.item.button(marker)
         {
             button.setAccessibilityLabel(Some(&NSString::from_str(match model.tray_attention {
-                TrayAttention::None => "Mesh",
+                TrayAttention::None if !model.connected => "Mesh, status unavailable",
+                TrayAttention::None => "Mesh, sync status",
                 TrayAttention::Current => "Mesh, needs attention",
                 TrayAttention::LastKnown => "Mesh, last known status needs attention",
             })));
@@ -329,7 +340,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if first {
                         first = false;
                         // The display stream already contains this documented feed seed.
-                        if matches!(&state, FeedState::Unavailable { last: None }) {
+                        if matches!(&state.state, FeedState::Unavailable { last: None }) {
                             continue;
                         }
                         eprintln!(
@@ -340,7 +351,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if handle
                         .run_on_main_thread(move || {
                             DISPLAY.with(|display| {
-                                let update = display.borrow_mut().publish(&state);
+                                let Some(update) = display.borrow_mut().accept(&state) else {
+                                    return;
+                                };
                                 render_tray(&update.model);
                                 send_update(update);
                             });
@@ -450,8 +463,18 @@ async fn subscribe_status(
     check_source(&window)?;
     on_main(window.app_handle().clone(), move || {
         DISPLAY.with(|display| {
+            let visible = STATUS.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|status| status.panel.is_visible().unwrap_or(false))
+            });
+            let display = display.borrow();
             channel
-                .send(display.borrow().status())
+                .send(if visible {
+                    display.opened()
+                } else {
+                    display.status()
+                })
                 .map_err(|e| e.to_string())?;
             SUBSCRIBER.with(|slot| *slot.borrow_mut() = Some(channel));
             Ok(())

@@ -2,7 +2,7 @@
   color-scheme: light dark;
   font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
   --background: #1c1c1e; --card: #29292c; --text: #ededee; --muted: #b6b6bb;
-  --border: #3a3a3d; --button: #343438; --button-hover: #414145; --control-border: #85858d;
+  --border: #3a3a3d; --button: #343438; --button-hover: #414145; --control-border: #92929b;
   --focus: #8bc6d1; --connection: #a7b9ac; --attention: #e6b780;
   --badge: #3b3b40; --badge-text: #ededee;
   --success-bg: #304638; --success-text: #d3efda;
@@ -52,8 +52,13 @@ details[open] .chevron::before { content: '⌄'; }
 .state[data-state="Synchronized"]::before { content: '✓'; }
 .state[data-state="Partial"] { background: var(--warning-bg); color: var(--warning-text); }
 .state[data-state="Failed"], .state[data-state="Blocked"] { background: var(--danger-bg); color: var(--danger-text); }
-.state[data-state="Partial"]::before, .state[data-state="Failed"]::before, .state[data-state="Blocked"]::before { content: '!'; }
-.state[data-state="Running"], .state[data-state="Pending"] { background: var(--activity-bg); color: var(--activity-text); }
+.state[data-state="Failed"]::before, .state[data-state="Blocked"]::before { content: '!'; }
+.state[data-state="Partial"]::before { content: '◐'; }
+.state[data-state="Running"]::before { content: '↻'; }
+.state[data-state="Pending"]::before { content: '…'; }
+.state[data-state="Paused"]::before { content: 'Ⅱ'; }
+.state[data-state="Unavailable"]::before { content: '×'; }
+.state[data-state="Running"] { background: var(--activity-bg); color: var(--activity-text); }
 .destination-list { border-top: 1px solid var(--border); padding: 0 12px; }
 .destination { padding: 10px 0; }
 .destination + .destination { border-top: 1px solid var(--border); }
