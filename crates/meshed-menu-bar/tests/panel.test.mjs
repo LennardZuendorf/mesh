@@ -1,0 +1,113 @@
+// `formatVerification` renders local clock time, so the expectations below are
+// Los Angeles renders. Pin the zone here — not in the workflow — so this suite
+// asserts real local-time and DST formatting on every runner instead of
+// inheriting whichever zone the host happens to use.
+process.env.TZ = 'America/Los_Angeles';
+
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+
+const { isNewerRevision, formatVerification, repositorySummary, statusAnnouncement } =
+  await import('../ui/status.mjs');
+
+test('revision rejects late, duplicate and out-of-order status', () => {
+  assert.equal(isNewerRevision('9007199254740994', '9007199254740993'), true);
+  assert.equal(isNewerRevision('9007199254740994', '9007199254740994'), false);
+  assert.equal(isNewerRevision('9007199254740993', '9007199254740994'), false);
+  assert.equal(isNewerRevision('10', null), true);
+  assert.equal(isNewerRevision('bad', '10'), false);
+});
+test('verification shows elapsed ages and local times', () => {
+  const winter = Date.parse('2026-01-15T12:00:00Z');
+  const summer = Date.parse('2026-07-15T12:00:00Z');
+  assert.equal(formatVerification(winter, winter + 47 * 60000).exact, '04:00');
+  assert.equal(formatVerification(winter, winter + 47 * 60000).age, '47m ago');
+  assert.equal(formatVerification(summer, summer).exact, '05:00');
+  const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(winter));
+  const otherDay = formatVerification(winter, winter + 86400000).exact;
+  assert.equal(otherDay, `${date} 04:00`);
+  assert.doesNotMatch(otherDay, /[+-]\d{2}:\d{2}/);
+});
+test('future and invalid verification stay unambiguous', () => {
+  const value = formatVerification(1800000000000, 1700000000000);
+  assert.equal(value.age, value.exact);
+  assert.equal(formatVerification(null, 0), null);
+  assert.equal(formatVerification(NaN, 0), null);
+  assert.equal(formatVerification(1e30, 0), null);
+});
+
+test('announcements ignore reordering and ages and describe only one changed result', async () => {
+  const repo = (key, outcome = 'Synchronized') => ({ key, name: key, state: 'Synchronized', stale: false, destinations: [{ key: 'origin', name: 'origin', outcome, enabled: true, stale: false, lastResult: false, reason: null, verifiedAtMs: 1 }] });
+  const before = { connected: true, aggregate: 'Synchronized', attentionCount: 0, repositories: [repo('A'), repo('B')] };
+  const reordered = { ...before, repositories: [repo('B'), repo('A')] };
+  reordered.repositories[0].destinations[0].verifiedAtMs = 2;
+  assert.equal(statusAnnouncement(reordered, before), null);
+  const changed = { ...reordered, repositories: [repo('B', 'Failed'), repo('A', 'Blocked')] };
+  assert.equal(statusAnnouncement(changed, before), 'B, origin: Failed');
+  assert.equal(statusAnnouncement({ ...before, connected: false, aggregate: 'Unavailable', attentionCount: null }, before), 'Unavailable');
+  assert.equal(statusAnnouncement(before, before), null);
+});
+
+
+test('repository summaries show counts and only current issues or verification', () => {
+  const base = { stale: false, state: 'Partial', enabledCount: 2, destinations: [{ enabled: true, stale: false, outcome: 'Failed' }, { enabled: false, stale: false, outcome: 'Blocked' }], oldestVerifiedAtMs: 1000 };
+  assert.equal(repositorySummary(base, 61000), '2 destinations | 1 issue');
+  assert.equal(repositorySummary({ ...base, stale: true }, 61000), 'Stale | 2 destinations');
+  assert.equal(repositorySummary({ ...base, state: 'Synchronized', destinations: [] }, 61000), '2 destinations | Verified 1m ago');
+  assert.equal(repositorySummary({ ...base, enabledCount: 0, destinations: [] }, 61000), 'No enabled destinations');
+});
+
+test('local phase and partial delivery separate current and historical results', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  const failed = { enabled: true, outcome: 'Failed', reason: 'delivery failed', verifiedAtMs: null };
+  const repo = { state: 'Running', phase: 'Pushing', enabledCount: 1, destinations: [{ ...failed, lastResult: true }] };
+  assert.equal(repositorySummary(repo, 61000), 'Pushing | 1 destination');
+  assert.equal(repositorySummary({ ...repo, stale: true }, 61000), 'Stale | Pushing | 1 destination');
+  assert.equal(detailText(failed, 61000), 'delivery failed | No verified delivery');
+  assert.match(detailText({ ...failed, verifiedAtMs: 1000 }, 61000), /^delivery failed \| Last verified 1m ago/);
+  assert.match(detailText({ enabled: true, outcome: 'Synchronized', stale: true, verifiedAtMs: 1000 }, 61000), /^Stale \| Last verified 1m ago/);
+});
+
+test('both palettes keep text, focus and control boundaries legible', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../ui/panel.css', import.meta.url), 'utf8');
+  function luminance(hex) {
+    const [r, g, b] = hex.match(/../g).map(pair => parseInt(pair, 16) / 255)
+      .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const themes = [...css.matchAll(/:root\s*\{([^}]+)\}/g)];
+  assert.equal(themes.length, 2);
+  for (const [, declarations] of themes) {
+    const palette = Object.fromEntries([...declarations.matchAll(/--([\w-]+):\s*#([\da-f]{6})/gi)]
+      .map(([, name, hex]) => [name, luminance(hex)]));
+    function check(a, b, minimum = 4.5) {
+      const pair = [palette[a], palette[b]];
+      const contrast = (Math.max(...pair) + 0.05) / (Math.min(...pair) + 0.05);
+      assert.ok(contrast >= minimum, a + ' against ' + b + ': ' + contrast);
+    }
+    for (const surface of ['card', 'background', 'button', 'button-hover']) {
+      check('text', surface);
+      check('focus', surface, 3);
+      if (surface !== 'card') check('control-border', surface, 3);
+    }
+    for (const text of ['muted', 'attention', 'connection']) check(text, 'background');
+    check('muted', 'card');
+    check('badge-text', 'badge');
+    for (const state of ['success', 'danger', 'warning', 'activity']) check(state + '-text', state + '-bg');
+  }
+});
+
+test('changing local phase is announced even when the aggregate stays running', () => {
+  const running = phase => ({ connected: true, aggregate: 'Running', attentionCount: 0,
+    repositories: [{ key: 'r', name: 'Notes', state: 'Running', phase, destinations: [] }] });
+  assert.equal(statusAnnouncement(running('Pushing'), running('Fetching')), 'Notes: Running, Pushing');
+});
+
+test('unknown verification time does not erase current or previous delivery', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  for (const outcome of ['Synchronized', 'Failed']) {
+    const d = { enabled: true, outcome, hasVerification: true, verifiedAtMs: null };
+    assert.equal(detailText(d, 61000), 'Verification time unavailable');
+  }
+});
