@@ -1,0 +1,586 @@
+use meshed_menu_bar::status::{FeedSettings, FeedState, run_status_feed};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+#[tokio::test]
+async fn cold_start_without_daemon_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let (wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(2);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings {
+            socket: std::fs::canonicalize(dir.path()).unwrap().join("socket"),
+            credential: std::fs::canonicalize(dir.path())
+                .unwrap()
+                .join("credential"),
+        },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        rx.recv().await,
+        Some(FeedState::Unavailable { last: None })
+    ));
+    cancel.cancel();
+    drop(wake_tx);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn snapshot_handoff_replays_and_gap_resnapshots() {
+    use meshed_protocol::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = std::fs::canonicalize(dir.path()).unwrap().join("s");
+    let credential = std::fs::canonicalize(dir.path()).unwrap().join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = tokio::spawn(async move {
+        for step in 0..6 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                ClientFrameV1::Authenticate { .. }
+            ));
+            write_frame(
+                &mut stream,
+                &ServerFrameV1::Authenticated {
+                    client_id: ClientId("c".into()),
+                },
+            )
+            .await
+            .unwrap();
+            if step == 1 || step == 4 {
+                let request = match read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap() {
+                    ClientFrameV1::Request(r) => r,
+                    _ => panic!(),
+                };
+                let sequence = if step == 1 { 4 } else { 8 };
+                write_frame(
+                    &mut stream,
+                    &ServerFrameV1::Response(ResponseV1 {
+                        version: 1,
+                        request_id: request.request_id,
+                        result: Ok(CommandResultV1::Status(snapshot(sequence))),
+                    }),
+                )
+                .await
+                .unwrap();
+            } else if step == 2 {
+                assert_eq!(
+                    read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                    ClientFrameV1::Subscribe {
+                        after_sequence: Some(4)
+                    }
+                );
+                for sequence in [5, 7] {
+                    write_frame(
+                        &mut stream,
+                        &ServerFrameV1::Event(StatusEventV1 {
+                            sequence,
+                            registry_revision: Revision(1),
+                            repository_id: RepoId("r".into()),
+                            operation_id: None,
+                            status: snapshot(sequence),
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                }
+            } else if step == 5 {
+                assert_eq!(
+                    read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                    ClientFrameV1::Subscribe {
+                        after_sequence: Some(8)
+                    }
+                );
+            }
+        }
+    });
+    let (_wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        rx.recv().await,
+        Some(FeedState::Unavailable { last: None })
+    ));
+    assert!(matches!(rx.recv().await, Some(FeedState::Current(s)) if s.sequence == 4));
+    assert!(matches!(rx.recv().await, Some(FeedState::Current(s)) if s.sequence == 5));
+    assert!(
+        matches!(rx.recv().await, Some(FeedState::Unavailable { last: Some(s) }) if s.sequence == 5)
+    );
+    assert!(matches!(rx.recv().await, Some(FeedState::Current(s)) if s.sequence == 8));
+    peer.await.unwrap();
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+fn snapshot(sequence: u64) -> meshed_protocol::StatusSnapshotV1 {
+    use meshed_protocol::*;
+    StatusSnapshotV1 {
+        sequence,
+        registry_revision: Revision(1),
+        aggregate: AggregateStateV1::Pending,
+        paused: false,
+        current_operation: None,
+        repositories: vec![],
+    }
+}
+
+#[tokio::test]
+async fn restart_and_wake_invalidate_before_refresh() {
+    use meshed_protocol::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::{net::UnixListener, sync::oneshot};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = std::fs::canonicalize(dir.path()).unwrap().join("s");
+    let credential = std::fs::canonicalize(dir.path()).unwrap().join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (release, hold) = oneshot::channel();
+    let (subscribed, ready) = oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let mut hold = Some(hold);
+        let mut subscribed = Some(subscribed);
+        for step in 0..6 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _: ClientFrameV1 = read_frame(&mut stream).await.unwrap();
+            write_frame(
+                &mut stream,
+                &ServerFrameV1::Authenticated {
+                    client_id: ClientId("c".into()),
+                },
+            )
+            .await
+            .unwrap();
+            if step == 1 || step == 4 {
+                let request = match read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap() {
+                    ClientFrameV1::Request(r) => r,
+                    _ => panic!(),
+                };
+                if step == 4 {
+                    hold.take().unwrap().await.unwrap();
+                }
+                write_frame(
+                    &mut stream,
+                    &ServerFrameV1::Response(ResponseV1 {
+                        version: 1,
+                        request_id: request.request_id,
+                        result: Ok(CommandResultV1::Status(snapshot(if step == 1 {
+                            4
+                        } else {
+                            8
+                        }))),
+                    }),
+                )
+                .await
+                .unwrap();
+            } else if step == 2 || step == 5 {
+                let _: ClientFrameV1 = read_frame(&mut stream).await.unwrap();
+                if step == 2 {
+                    subscribed.take().unwrap().send(()).unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    });
+    let (wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        rx.recv().await,
+        Some(FeedState::Unavailable { last: None })
+    ));
+    assert!(matches!(rx.recv().await, Some(FeedState::Current(s)) if s.sequence == 4));
+    ready.await.unwrap();
+    wake_tx.send(()).await.unwrap();
+    assert!(
+        matches!(rx.recv().await, Some(FeedState::Unavailable { last: Some(s) }) if s.sequence == 4)
+    );
+    release.send(()).unwrap();
+    assert!(matches!(rx.recv().await, Some(FeedState::Current(s)) if s.sequence == 8));
+    cancel.cancel();
+    task.await.unwrap();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn authentication_failure_waits_and_wake_retries() {
+    use meshed_protocol::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = std::fs::canonicalize(dir.path()).unwrap().join("s");
+    let credential = std::fs::canonicalize(dir.path()).unwrap().join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(1);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        rx.recv().await,
+        Some(FeedState::Unavailable { last: None })
+    ));
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let _: ClientFrameV1 = read_frame(&mut stream).await.unwrap();
+    write_frame(&mut stream, &ServerFrameV1::Error(ApiErrorV1::Unauthorized))
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    wake_tx.send(()).await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept())
+            .await
+            .is_ok()
+    );
+    cancel.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancellation_interrupts_full_output_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let (_wake_tx, wake) = mpsc::channel(1);
+    let (tx, _rx) = mpsc::channel(1);
+    tx.send(FeedState::Unavailable { last: None })
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings {
+            socket: std::fs::canonicalize(dir.path()).unwrap().join("s"),
+            credential: std::fs::canonicalize(dir.path()).unwrap().join("c"),
+        },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    cancel.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn serve_cycle(listener: &tokio::net::UnixListener, sequence: u64) -> tokio::net::UnixStream {
+    use meshed_protocol::*;
+    for step in 0..3 {
+        let (mut stream, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        let _: ClientFrameV1 = read_frame(&mut stream).await.unwrap();
+        write_frame(
+            &mut stream,
+            &ServerFrameV1::Authenticated {
+                client_id: ClientId("c".into()),
+            },
+        )
+        .await
+        .unwrap();
+        if step == 1 {
+            let ClientFrameV1::Request(request) = read_frame(&mut stream).await.unwrap() else {
+                panic!()
+            };
+            write_frame(
+                &mut stream,
+                &ServerFrameV1::Response(ResponseV1 {
+                    version: 1,
+                    request_id: request.request_id,
+                    result: Ok(CommandResultV1::Status(snapshot(sequence))),
+                }),
+            )
+            .await
+            .unwrap();
+        } else if step == 2 {
+            assert_eq!(
+                read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+                ClientFrameV1::Subscribe {
+                    after_sequence: Some(sequence)
+                }
+            );
+            return stream;
+        }
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn closed_subscriptions_are_rate_limited() {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = std::fs::canonicalize(dir.path()).unwrap().join("s");
+    let credential = std::fs::canonicalize(dir.path()).unwrap().join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        recv_state(&mut rx).await,
+        FeedState::Unavailable { last: None }
+    ));
+    for sequence in [4, 8] {
+        let stream = serve_cycle(&listener, sequence).await;
+        assert!(
+            matches!(recv_state(&mut rx).await, FeedState::Current(s) if s.sequence == sequence)
+        );
+        drop(stream);
+        assert!(
+            matches!(recv_state(&mut rx).await, FeedState::Unavailable { last: Some(s) } if s.sequence == sequence)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn queued_wake_precedes_backpressured_current() {
+    use meshed_protocol::*;
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = std::fs::canonicalize(dir.path()).unwrap().join("s");
+    let credential = std::fs::canonicalize(dir.path()).unwrap().join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(1);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap(),
+        Some(FeedState::Unavailable { last: None })
+    ));
+    let mut stream = serve_cycle(&listener, 4).await;
+    assert!(
+        matches!(tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap(), Some(FeedState::Current(s)) if s.sequence == 4)
+    );
+    for sequence in [5, 6] {
+        write_frame(
+            &mut stream,
+            &ServerFrameV1::Event(StatusEventV1 {
+                sequence,
+                registry_revision: Revision(1),
+                repository_id: RepoId("r".into()),
+                operation_id: None,
+                status: snapshot(sequence),
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while rx.len() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    wake_tx.send(()).await.unwrap();
+    assert!(
+        matches!(tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap(), Some(FeedState::Current(s)) if s.sequence == 5)
+    );
+    assert!(
+        matches!(tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap(), Some(FeedState::Unavailable { last: Some(s) }) if s.sequence == 5)
+    );
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn recv_state(rx: &mut mpsc::Receiver<FeedState>) -> FeedState {
+    tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rejects_hard_linked_credential_until_fixed() {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let runtime = std::fs::canonicalize(dir.path()).unwrap();
+    let socket = runtime.join("s");
+    let credential = runtime.join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = runtime.join("alias");
+    std::fs::hard_link(&credential, &alias).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(1);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings { socket, credential },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        recv_state(&mut rx).await,
+        FeedState::Unavailable { last: None }
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), listener.accept())
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(alias).unwrap();
+    wake_tx.send(()).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .is_ok()
+    );
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn replacement_socket_refreshes_after_disconnect() {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = std::fs::canonicalize(dir.path()).unwrap();
+    let socket = runtime.join("s");
+    let credential = runtime.join("c");
+    std::fs::write(&credential, [7; 32]).unwrap();
+    std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_wake_tx, wake) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(run_status_feed(
+        FeedSettings {
+            socket: socket.clone(),
+            credential,
+        },
+        wake,
+        tx,
+        cancel.clone(),
+    ));
+    assert!(matches!(
+        recv_state(&mut rx).await,
+        FeedState::Unavailable { last: None }
+    ));
+    let stream = serve_cycle(&listener, 4).await;
+    assert!(matches!(recv_state(&mut rx).await, FeedState::Current(s) if s.sequence == 4));
+    drop(stream);
+    drop(listener);
+    std::fs::remove_file(&socket).unwrap();
+    let replacement = UnixListener::bind(&socket).unwrap();
+    assert!(
+        matches!(recv_state(&mut rx).await, FeedState::Unavailable { last: Some(s) } if s.sequence == 4)
+    );
+    let _stream = serve_cycle(&replacement, 8).await;
+    assert!(matches!(recv_state(&mut rx).await, FeedState::Current(s) if s.sequence == 8));
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+}

@@ -19,6 +19,42 @@ pub struct LockGuard {
     ino: u64,
     token: String,
 }
+impl LockGuard {
+    pub fn owns_path(&self, path: &Path) -> bool {
+        if self.path != path {
+            return false;
+        }
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if !metadata.file_type().is_file()
+            || metadata.dev() != self.dev
+            || metadata.ino() != self.ino
+        {
+            return false;
+        }
+        let Ok(mut file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        else {
+            return false;
+        };
+        if !file
+            .metadata()
+            .is_ok_and(|m| m.dev() == self.dev && m.ino() == self.ino)
+        {
+            return false;
+        }
+        let mut contents = String::new();
+        file.read_to_string(&mut contents).is_ok()
+            && serde_json::from_str::<serde_json::Value>(&contents)
+                .ok()
+                .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(str::to_owned))
+                .as_deref()
+                == Some(&self.token)
+    }
+}
 impl Drop for LockGuard {
     fn drop(&mut self) {
         let Ok(meta) = fs::symlink_metadata(&self.path) else {

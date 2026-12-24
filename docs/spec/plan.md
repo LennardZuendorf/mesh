@@ -2,7 +2,7 @@
 type: entrypoint
 scope: implementation
 children: []
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # Mesh — Delivery state
@@ -23,8 +23,8 @@ The [product direction](product.md#direction) puts folder backup first, then the
 
 | Order | Feature | Deliverable | Verification gate | Status | Starts when |
 |---:|---|---|---|---|---|
-| 1 | `rust-parity` | Rust engine for version 1 repositories | [Source parity verified](../operators/rust-parity.md) and [installed](../releases/2026-12-09-rust-cli.md). Open: `main` and a published release contain the filename-casing fix that the installed build has. | IN PROGRESS | Plan approved |
-| 2 | `daemon-registry` | Daemon, authenticated local socket, registry and ordered status | Revision-bound enrollment, serialized operations, restart and event replay | IN PROGRESS | Plan approved; DONE requires rust-parity DONE |
+| 1 | `rust-parity` | Rust engine for version 1 repositories | [Source parity verified](../operators/rust-parity.md) and [installed](../releases/2026-12-09-rust-cli.md). The filename-casing fix and regression test are in this source tree. Delivery requires the fix on `main` and in a published release. | IN PROGRESS | Plan approved |
+| 2 | `daemon-registry` | Daemon, authenticated local socket, registry and ordered status | Source only. Verify revision-bound enrollment, exclusive ownership, serialization, restart and event replay | IN PROGRESS | Plan approved; DONE requires rust-parity DONE |
 | 3 | `read-only-status` | macOS menu bar and small terminal UI | Both agree on partial delivery and age, pass accessibility checks and can exit during work | IN PROGRESS | Menu bar work began with daemon-registry; DONE requires daemon-registry DONE |
 | 4 | `folder-backup` | Enrolled folders with several Git destinations, configuration CLI, history and restore, daemon installed beside the version 1 schedule | Plain folder without `.git`; offline save; one failed destination; oversized file; restore; no overlap with version 1 | NOT STARTED | daemon-registry DONE |
 | 5 | `repository-enrollment` | Existing Git repositories run by the daemon in place, with reviewed handoff from version 1 and back | Hooks, signing, groups and outside pull requests preserved; interrupted handoff leaves one owner; reversal; the operator's two repositories moved under separate ship approval | NOT STARTED | folder-backup DONE |

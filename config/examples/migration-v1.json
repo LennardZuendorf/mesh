@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "commandTimeoutSeconds": 120,
+  "repos": [{
+    "id": "notes",
+    "path": "/Users/example/notes",
+    "branch": "main",
+    "commitMessage": "chore: sync notes",
+    "groups": [{"path": "journal", "commitMessage": "chore: update journal"}],
+    "remotes": [
+      {"name": "origin", "url": "ssh://git@example.com/notes.git"},
+      {"name": "mirror", "url": "ssh://git@example.com/notes-mirror.git"}
+    ]
+  }]
+}

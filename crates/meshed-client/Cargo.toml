@@ -1,0 +1,13 @@
+[package]
+name = "meshed-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+meshed-protocol = { path = "../meshed-protocol" }
+tokio.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+[dev-dependencies]
+tempfile.workspace = true
