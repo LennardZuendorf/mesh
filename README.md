@@ -73,6 +73,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
+`task check` runs what a pull request runs for your changes, and `task check -- --all` runs every check. [scripts/changes.mjs](scripts/changes.mjs) holds the rules for both.
+
 The shared tests use disposable working folders and local bare remotes. The Rust run uses `target/debug/meshed` by default. Set `MESHED_BIN` to the absolute executable path if you use a custom Cargo target directory. You can also use the built executable in place of `node repo-sync.mjs` in the configuration examples above. [Parity checks and platform limits](docs/operators/rust-parity.md)
 
 **When GitHub Actions is unavailable.** `task verify -- --pr <n>` ([docs/verification.md](docs/verification.md)) runs the gate on the machine that invokes it and publishes `vm/lint`, `vm/tests`, `vm/cli`, `vm/homebrew` and `vm/secret-scan` as commit statuses on a pull request's head SHA. A check that did not run posts `pending`, never `success`.
