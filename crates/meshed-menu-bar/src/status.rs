@@ -1,4 +1,4 @@
-use meshed_client::DaemonClient;
+use meshed_client::{DaemonClient, StatusStream};
 use meshed_protocol::{
     CommandResultV1, CommandV1, RequestId, RequestV1, StatusSnapshotV1, VERSION,
 };
@@ -83,7 +83,7 @@ fn credential(settings: &FeedSettings) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn connect(settings: &FeedSettings) -> Result<(DaemonClient, StatusSnapshotV1), ()> {
+async fn connect(settings: &FeedSettings) -> Result<(StatusSnapshotV1, StatusStream), ()> {
     let secret = credential(settings).map_err(|_| ())?;
     let client = DaemonClient::connect(&settings.socket, secret.into())
         .await
@@ -97,10 +97,11 @@ async fn connect(settings: &FeedSettings) -> Result<(DaemonClient, StatusSnapsho
         })
         .await
         .map_err(|_| ())?;
-    match response.result {
-        Ok(CommandResultV1::Status(snapshot)) => Ok((client, snapshot)),
-        _ => Err(()),
-    }
+    let sequence = match response.result {
+        Ok(CommandResultV1::Status(snapshot)) => snapshot.sequence,
+        _ => return Err(()),
+    };
+    client.subscribe_confirmed(sequence).await.map_err(|_| ())
 }
 
 /// The display assigns a new generation at wake, before any queued callbacks run.
@@ -116,12 +117,7 @@ async fn follow(
     generation: u64,
     last: &mut Option<StatusSnapshotV1>,
 ) -> Result<(), ()> {
-    let (client, mut snapshot) = connect(settings).await?;
-    let mut stream = client
-        .subscribe(Some(snapshot.sequence))
-        .await
-        .map_err(|_| ())?;
-    // The snapshot is authoritative. The protocol has no subscription ACK.
+    let (mut snapshot, mut stream) = connect(settings).await?;
     loop {
         sender
             .send(FeedUpdate {

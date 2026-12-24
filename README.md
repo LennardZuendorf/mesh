@@ -1,6 +1,6 @@
 # Mesh
 
-<img src="docs/assets/icon-512.png" alt="Mesh icon" width="96" align="right" />
+<img src="crates/meshed-menu-bar/ui/icon.svg" alt="Mesh icon" width="96" align="right" />
 
 Mesh keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
 
@@ -26,6 +26,8 @@ These features are planned. They don’t ship in the current release.
 - **Status at a glance:** a macOS menu bar and a small terminal UI, both read-only. One CLI handles all configuration.
 
 [Product direction](docs/spec/product.md#direction) · [Delivery order](docs/spec/plan.md#feature-sequence) · [Conflict rules](docs/spec/tech-conflicts.md)
+
+The [macOS menu bar preview](packaging/macos/README.md) can be built and tested with a matching daemon in an isolated account. It is separate from the Homebrew CLI.
 
 ## Configure and run
 

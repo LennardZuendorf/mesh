@@ -433,12 +433,22 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
     assert_eq!(snapshot.repositories[0].state, AggregateStateV1::Running);
     write_frame(
         &mut client,
-        &ClientFrameV1::Subscribe {
-            after_sequence: Some(snapshot.sequence),
+        &ClientFrameV1::SubscribeConfirmed {
+            after_sequence: snapshot.sequence,
         },
     )
     .await
     .unwrap();
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            read_frame::<_, ServerFrameV1>(&mut client)
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        ServerFrameV1::Subscribed(snapshot)
+    );
     drop(client);
     std::fs::write(&release, "release").unwrap();
     let path = runtime.join("operations.json");

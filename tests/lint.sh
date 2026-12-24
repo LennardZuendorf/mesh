@@ -26,11 +26,10 @@ if command -v shellcheck >/dev/null 2>&1; then
   note "shellcheck tracked tests/*.sh (severity=warning)"
   # Enumerate the git index, never the working tree: a gate that walks the tree judges the box.
   while IFS= read -r -d '' f; do
+    [[ $f == *.sh ]] || continue
     [ -f "$f" ] || continue
     shellcheck --severity=warning "$f" || bad "shellcheck failed: $f"
-  done < <(git ls-files -z -- tests | while IFS= read -r -d '' f; do
-    case $f in *.sh) printf '%s\0' "$f" ;; esac
-  done)
+  done < <(git ls-files -z -- tests)
 else
   note "shellcheck not on PATH — skipping (CI does not install it for this repo)"
 fi

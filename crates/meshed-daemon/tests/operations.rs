@@ -176,10 +176,122 @@ async fn actor_subscription_replays_event_after_snapshot() {
         client_id: ClientId("client".into()),
         grants: ClientGrants::NativeAdmin,
     };
-    let mut stream = actor.subscribe(ctx, Some(0)).await.unwrap();
+    let mut stream = actor.subscribe(ctx.clone(), Some(0)).await.unwrap();
     assert!(
         matches!(stream.recv().await, Some(ServerFrameV1::Event(e)) if e.sequence == 1 && e.status.sequence == 1)
     );
+    let mut confirmed = actor.subscribe_confirmed(ctx, 0).await.unwrap();
+    let deadline = std::time::Duration::from_secs(2);
+    assert!(
+        matches!(tokio::time::timeout(deadline, confirmed.recv()).await.unwrap(), Some(ServerFrameV1::Event(e)) if e.sequence == 1)
+    );
+    assert!(matches!(
+        tokio::time::timeout(deadline, confirmed.recv()).await.unwrap(),
+        Some(ServerFrameV1::Subscribed(snapshot)) if snapshot.sequence == 1
+    ));
+}
+
+#[tokio::test]
+async fn replay_overflow_never_confirms_a_lost_subscription() {
+    check_interrupted_replay(ReplayFailure::Overflow).await;
+}
+
+#[tokio::test]
+async fn poisoned_store_blocks_confirmation_and_new_subscriptions() {
+    check_interrupted_replay(ReplayFailure::Persistence).await;
+}
+
+enum ReplayFailure {
+    Overflow,
+    Persistence,
+}
+
+async fn check_interrupted_replay(failure: ReplayFailure) {
+    use meshed_daemon::{
+        actor::Actor,
+        ipc::{ActorContext, ClientGrants, Handler},
+        status::StatusJournal,
+    };
+    use meshed_protocol::{
+        AggregateStateV1, ApiErrorV1, RequestId, RequestV1, Revision, ServerFrameV1,
+        StatusSnapshotV1, VERSION,
+    };
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let snapshot = StatusSnapshotV1 {
+        sequence: 0,
+        registry_revision: Revision(1),
+        aggregate: AggregateStateV1::Pending,
+        paused: false,
+        current_operation: None,
+        repositories: vec![],
+    };
+    let journal =
+        StatusJournal::create(&dir.path().join("status"), snapshot.clone(), 32, 1).unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("operations");
+    let store = OperationStore::create(&path).unwrap();
+    let actor = Actor::new(journal, store)
+        .with_registry_mutations(root.join("registry"), root, Default::default())
+        .unwrap();
+    let ctx = ActorContext {
+        client_id: ClientId("client".into()),
+        grants: ClientGrants::NativeAdmin,
+    };
+    let publish = || actor.publish(snapshot.clone(), RepoId("one".into()), None);
+    for _ in 0..16 {
+        publish().await.unwrap();
+    }
+    let mut stream = actor.subscribe_confirmed(ctx.clone(), 0).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        // Fill the actor's output so the acknowledgement cannot be enqueued.
+        while stream.len() < stream.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+        let latest = match failure {
+            ReplayFailure::Overflow => {
+                publish().await.unwrap();
+                publish().await.unwrap(); // overflows the one-event journal subscription
+                18
+            }
+            ReplayFailure::Persistence => {
+                // Force the receipt write to fail before the registry is touched.
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+                let result = actor
+                    .request(
+                        ctx.clone(),
+                        RequestV1 {
+                            version: VERSION,
+                            request_id: RequestId("pause".into()),
+                            idempotency_key: Some(IdempotencyKey("key".into())),
+                            command: CommandV1::Pause {
+                                repo_id: RepoId("one".into()),
+                            },
+                        },
+                    )
+                    .await
+                    .result;
+                assert_eq!(result, Err(ApiErrorV1::Internal));
+                assert!(matches!(
+                    actor.subscribe_confirmed(ctx, 16).await,
+                    Err(ApiErrorV1::Internal)
+                ));
+                16
+            }
+        };
+        loop {
+            match stream.recv().await {
+                Some(ServerFrameV1::Event(_)) => continue,
+                Some(ServerFrameV1::ResyncRequired {
+                    latest_sequence, ..
+                }) if latest_sequence == latest => break,
+                frame => panic!("expected resync, got {frame:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

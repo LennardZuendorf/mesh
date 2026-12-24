@@ -57,7 +57,7 @@ fi
 allowlisted() { # <repo-relative path>
   local f=$1 p
   for p in "${ALLOW[@]+"${ALLOW[@]}"}"; do
-    printf '%s\n' "$f" | grep -qE -- "$p" && return 0
+    grep -qE -- "$p" <<< "$f" && return 0
   done
   return 1
 }
