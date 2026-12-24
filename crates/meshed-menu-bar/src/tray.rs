@@ -150,7 +150,7 @@ fn resolve_runtime(
             }
         },
         [flag, path] if flag == "--runtime" => Ok(path.into()),
-        _ => Err("usage: meshed-menu-bar [--runtime PATH]".into()),
+        _ => Err("usage: meshed-menu-bar [--runtime PATH | --check-assets]".into()),
     }
 }
 
@@ -284,6 +284,30 @@ fn defer_focus_loss(app: &tauri::AppHandle) {
     unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&callback) };
 }
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let context = tauri::generate_context!();
+    // The archive smoke test must never open AppKit or touch the user's runtime.
+    if std::env::args_os().skip(1).eq(["--check-assets"]) {
+        if tauri::is_dev() {
+            return Err("package requires the Tauri custom protocol".into());
+        }
+        for path in [
+            "index.html",
+            "panel.css",
+            "panel.mjs",
+            "status.mjs",
+            "icon.svg",
+        ] {
+            if context
+                .assets()
+                .get(&path.into())
+                .is_none_or(|asset| asset.is_empty())
+            {
+                return Err(format!("missing embedded asset {path}").into());
+            }
+        }
+        println!("Mesh {}", context.package_info().version);
+        return Ok(());
+    }
     let mut runtime = runtime_path()?;
     let preview_runtime = std::env::var_os("MESH_MENU_BAR_PREVIEW_RUNTIME").map(PathBuf::from);
     let preview_registry = std::env::var_os("MESH_MENU_BAR_PREVIEW_REGISTRY").map(PathBuf::from);
@@ -368,7 +392,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())?
+        .build(context)?
         .run(move |_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 cancel_exit.cancel();

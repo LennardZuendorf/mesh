@@ -46,6 +46,13 @@ pub trait Handler: Send + Sync + 'static {
         context: ActorContext,
         after_sequence: Option<u64>,
     ) -> HandlerFuture<Result<mpsc::Receiver<ServerFrameV1>, ApiErrorV1>>;
+    fn subscribe_confirmed(
+        &self,
+        _context: ActorContext,
+        _after_sequence: u64,
+    ) -> HandlerFuture<Result<mpsc::Receiver<ServerFrameV1>, ApiErrorV1>> {
+        Box::pin(async { Err(ApiErrorV1::UnsupportedCommand) })
+    }
 }
 
 /// Holds both advisory locks and owns only the socket inode it created.
@@ -567,7 +574,7 @@ async fn connection(
         },
     )
     .await?;
-    loop {
+    let subscription = loop {
         let frame = timeout(DEADLINE, read_client_frame(&mut stream))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "read timeout"))?
@@ -581,26 +588,10 @@ async fn connection(
                 send(&mut stream, &ServerFrameV1::Response(response)).await?;
             }
             Ok(ClientFrameV1::Subscribe { after_sequence }) => {
-                match handler.subscribe(context.clone(), after_sequence).await {
-                    Ok(mut events) => loop {
-                        tokio::select! {
-                            event = events.recv() => match event {
-                                Some(event) => send(&mut stream, &event).await?,
-                                None => break,
-                            },
-                            result = stream.readable() => {
-                                result?;
-                                let mut byte = [0u8; 1];
-                                match stream.try_read(&mut byte) {
-                                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                                    _ => break,
-                                }
-                            },
-                        }
-                    },
-                    Err(e) => send(&mut stream, &ServerFrameV1::Error(e)).await?,
-                };
-                return Ok(());
+                break handler.subscribe(context, after_sequence);
+            }
+            Ok(ClientFrameV1::SubscribeConfirmed { after_sequence }) => {
+                break handler.subscribe_confirmed(context, after_sequence);
             }
             Ok(_) => {
                 send(&mut stream, &ServerFrameV1::Error(ApiErrorV1::Unauthorized)).await?;
@@ -618,6 +609,26 @@ async fn connection(
                 };
                 send(&mut stream, &frame).await?;
             }
+        }
+    };
+    let mut events = match subscription.await {
+        Ok(events) => events,
+        Err(error) => return send(&mut stream, &ServerFrameV1::Error(error)).await,
+    };
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(event) => send(&mut stream, &event).await?,
+                None => return Ok(()),
+            },
+            result = stream.readable() => {
+                result?;
+                let mut byte = [0u8; 1];
+                match stream.try_read(&mut byte) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    _ => return Ok(()),
+                }
+            },
         }
     }
 }
