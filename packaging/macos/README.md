@@ -10,7 +10,7 @@ ad hoc signature, architecture, accessory metadata and icon, then runs the
 packaged executable with `--check-assets`. This checks the embedded panel files
 and version without creating a window or connecting to a daemon.
 
-The macOS CI job retains its native Intel preview for seven days. Build locally
+The `e2e (macos)` CI job retains its native Intel preview for seven days. Build locally
 for Apple Silicon. These are test packages. Developer ID signing, notarization,
 public releases and installation are separate steps. Leave Gatekeeper enabled.
 

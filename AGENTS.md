@@ -49,3 +49,16 @@
 - Before claiming an operational fix, verify the installed hash, a completed scheduler exit, and live remote branch heads; source tests or disposable scheduler rehearsals alone are insufficient.
 - Git metadata and signing-agent access may require separate sandbox elevation even when project files are writable; inspect HEAD/index before retrying an authorized signed operation.
 - Filter the final empty record when parsing NUL-terminated Git output.
+
+## CI and tests
+
+CI runs only what the changed files can affect. The contract is [docs/spec/tech-ci.md](docs/spec/tech-ci.md). Keep it that way:
+
+- **One pull request workflow.** Add a step or job to `ci.yml`, never a second workflow for pull requests. `release.yml` runs on tags.
+- **Shared names only.** Jobs are `changes`, `spec`, `lint`, `test`, `test (macos)`, `e2e (macos)` and `ci`. `ci` is the one check a ruleset requires.
+- **The rules say what to skip.** They live in `scripts/changes.mjs`. When you add a top-level folder, add a
+  rule and a case in `scripts/changes.test.mjs`. A path without a rule runs everything.
+- **Tests have a place.** Behaviour both engines share goes in `repo-sync.test.mjs`; Rust tests go in
+  `crates/<crate>/tests/`. Name a test after the behaviour it covers.
+- **Test the product.** Do not add tests that pin docs wording, source text or the shape of CI.
+- **Run `task check` before you push.** It picks the same checks as a pull request.

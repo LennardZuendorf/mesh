@@ -1,13 +1,13 @@
 ---
 type: entrypoint
 scope: technical
-children: [tech-operations.md, tech-release.md, tech-cloud.md, tech-conflicts.md]
+children: [tech-operations.md, tech-release.md, tech-cloud.md, tech-conflicts.md, tech-ci.md]
 updated: 2026-12-24
 ---
 
 # Mesh — Technical contract
 
-This is the implementation contract for the [product](product.md). The native Rust engine runs the [installed service](../releases/2026-12-09-rust-cli.md). The Node.js engine implements the same version 1 configuration and Git workflow and remains in source as the parity reference. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The shared [design contract](design.md) owns presentation conventions for the planned clients.
+This is the implementation contract for the [product](product.md). The native Rust engine runs the [installed service](../releases/2026-12-09-rust-cli.md). The Node.js engine implements the same version 1 configuration and Git workflow and remains in source as the parity reference. [Operations](tech-operations.md) governs exclusion, privacy and recovery. The [release contract](tech-release.md) governs verification and live cutover. The [CI contract](tech-ci.md) governs checks and test placement. The shared [design contract](design.md) owns presentation conventions for the planned clients.
 
 ## Implemented surfaces
 

@@ -1,73 +1,208 @@
 name: CI
+
+# What runs is decided by scripts/changes.mjs; the commands are in scripts/check.mjs (also
+# `task check`). `ci` is the one job to require.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels the old run. Runs on main are never cancelled or replaced.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  changes:
+    name: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      spec: ${{ steps.changes.outputs.spec }}
+      lint: ${{ steps.changes.outputs.lint }}
+      rust: ${{ steps.changes.outputs.rust }}
+      test: ${{ steps.changes.outputs.test }}
+      test_macos: ${{ steps.changes.outputs.test_macos }}
+      e2e: ${{ steps.changes.outputs.e2e }}
+      plan: ${{ steps.changes.outputs.plan }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/changes.mjs
+
+  spec:
+    name: spec
+    needs: changes
+    if: needs.changes.outputs.spec == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VIBE_VERSION: 0.9.0
+      VIBE_SHA256: 1ad53cdea70ac7afa21f6d295708b9c45e0473a5a7f4d2c63512472a4524e6c7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install vibe
+        run: |
+          set -eu
+          archive="$RUNNER_TEMP/vibe.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/LennardZuendorf/vibe/releases/download/v$VIBE_VERSION/vibe-$VIBE_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$VIBE_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/vibe"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/vibe"
+          binary="$(find "$RUNNER_TEMP/vibe" -type f -name vibe)"
+          dirname "$binary" >> "$GITHUB_PATH"
+      - name: Validate the spec
+        run: vibe spec validate --strict
+
+  lint:
+    name: lint
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PLAN: ${{ needs.changes.outputs.plan }}
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # The toolchain and its components come from rust-toolchain.toml, whose
       # minimal profile has no rustfmt; install the channel explicitly instead
       # of relying on rustup's deprecated auto-install.
       - name: Rust toolchain
+        if: needs.changes.outputs.rust == 'true'
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
           rustc --version
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Rust tests
-        run: cargo test --workspace --all-targets --locked
-      # The menu bar's panel/status logic is plain ES modules under `ui/`; these
-      # tests exercise it without a macOS host, so they belong in the Linux job.
-      - name: Node menu bar tests
-        run: node --test crates/meshed-menu-bar/tests/panel.test.mjs
-      - name: Node CLI tests
-        run: node --test repo-sync.test.mjs
-      - name: Homebrew render
-        run: sh packaging/homebrew/render.test.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.changes.outputs.rust == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install actionlint
+        run: |
+          set -eu
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Lint
+        run: node scripts/check.mjs lint
 
-  # The menu bar is a macOS application: its Tauri/objc2/muda dependencies live
-  # under `cfg(target_os = "macos")` and `main.rs` gates `mod tray` behind the
-  # same predicate, so the Linux job above only builds a stub `main()` and never
-  # compiles tray, panel or the preview-config paths.
-  macos:
-    # The arm64 (`macos-14`/`macos-latest`) hosted pool would not acquire this
-    # job ("not acquired by Runner of type hosted"), so the gate runs on the
-    # x64 image the account's other repos already use; either image gives the
-    # real macOS compile of tray/panel that Linux can only stub out.
-    runs-on: macos-15-intel
+  test:
+    name: test
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLAN: ${{ needs.changes.outputs.plan }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Rust toolchain
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+          rustup toolchain install "$toolchain" --profile minimal
           rustc --version
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Rust tests
-        run: cargo test --workspace --all-targets --locked
-      - name: Check macOS shell compatibility
-        run: /bin/bash tests/lint.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test
+        run: node scripts/check.mjs test
+
+  # The menu bar is a macOS application: its Tauri/objc2/muda dependencies live
+  # under `cfg(target_os = "macos")` and `main.rs` gates `mod tray` behind the
+  # same predicate, so the Linux jobs only build a stub `main()` and never
+  # compile tray, panel or the preview-config paths.
+  test-macos:
+    name: test (macos)
+    needs: changes
+    if: needs.changes.outputs.test_macos == 'true'
+    # The arm64 (`macos-14`/`macos-latest`) hosted pool would not acquire this
+    # job ("not acquired by Runner of type hosted"), so the gate runs on the
+    # x64 image the account's other repos already use; either image gives the
+    # real macOS compile that Linux can only stub out.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component clippy
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test on macOS
+        run: node scripts/check.mjs test-macos
+
+  e2e:
+    name: e2e (macos)
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and verify the Mesh.app preview
-        run: python3 packaging/macos/build.py
+        run: node scripts/check.mjs e2e
       - uses: actions/upload-artifact@v4
         with:
           name: mesh-macos-preview-${{ runner.arch }}
           path: target/Mesh-*.zip
           if-no-files-found: error
           retention-days: 7
+
+  # The single required status check: green only when every job the changes called for is.
+  ci:
+    name: ci
+    needs: [changes, spec, lint, test, test-macos, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Every job did what the changes called for
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/changes.mjs gate
