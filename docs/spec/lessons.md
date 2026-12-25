@@ -268,33 +268,33 @@
 **Rule:** Keep edited spec dates current and run history-aware validation in the actual signed checkout. Use the exact committed archive for publication drift when unfinished proposals remain local; archive-only validation cannot inspect commit dates.
 **Tags:** repo-sync, spec, publication, validation
 **Date:** 2026-11-21
-
 ### Rebase roadmap edits on the current spec
 **Pattern:** A batched roadmap update failed to match a release-gate bullet. Review caught continuous sync depending on an undelivered checkpoint producer, storage treating all verified commits as checkpoints, and enrollment wording that could imply keeping the source worktree on its original branch.
 **Rule:** Re-read the exact section after a failed patch. Verify feature IDs, dependencies and links. Keep storage receipts independent of history policy. State which existing branch refs survive enrollment and when the approved checkpoint branch switch occurs.
 **Tags:** repo-sync, planning, spec, validation
 **Date:** 2026-11-21
-
 ### Continue checks when RTK tracking is unavailable
 **Pattern:** The installed RTK binary reported its version, but the tracking database failed to open in the restricted environment.
 **Rule:** Verify the binary and tracking separately. Run the underlying read-only commands when the tracking database cannot initialize.
 **Tags:** repo-sync, workflow, verification
 **Date:** 2026-11-21
-
 ### Check signing inputs and use ordinary script names
 **Pattern:** A signature probe lacked a local allowed-signers file. A snapshot-copy loop used zsh's special `path` variable, which changed `PATH` and stopped `cp`.
 **Rule:** Verify SSH signatures with the configured public signing key and a temporary allowed-signers file when needed. Use task-specific shell variable names and inspect partial snapshot state before retrying.
 **Tags:** repo-sync, publication, signing, workflow
 **Date:** 2026-11-22
-
 ### Verify PR metadata after a connector fallback
 **Pattern:** The PR update connector reported a missing repository field even though the call supplied its declared parameter. The PR body stayed unchanged.
 **Rule:** Read the current PR before retrying a failed write. For connector input errors, use the authenticated CLI with a body file, pin the PR head and base, and read the saved body back.
 **Tags:** repo-sync, github, publication, workflow
 **Date:** 2026-11-22
-
 ### Verify daemon boundaries and recovery receipts
 **Pattern:** Integrating the release version required refreshing workspace packages in Cargo.lock even after a clean text merge. Check the actual branch tip and run a locked build. Development exposed recursive runner exclusion, broad remote advertisement matching and a stale `FETCH_HEAD` assumption. A sandbox denied Unix socket bind, and sandboxed `vibe-spec promote --dry-run` reported storage locked until scoped elevation. The pre-merge drift check rejected ten retained unrelated proposal artifacts. A restart fixture used Pending where the interrupted receipt needed Running; first partial and stale history cases needed explicit coverage.
 **Rule:** Acquire runner exclusion before state reads and pass its ownership through nested work. Match the exact advertised ref and verify the fetched object. Test Unix sockets with an authorized disposable environment. Verify the holder before treating a storage error as a lock, and validate drift against the preserved publication snapshot. Pin receipt state for recovery tests and independently cover first partial delivery, stale evidence and retained verification history.
 **Tags:** repo-sync, daemon, git, recovery, sandbox, testing
 **Date:** 2026-12-11
+### Scheduled menu bar reports and installation
+**Pattern:** A successful delivery could look recent after an isolated merge line or an error before a repository log opened. Review also exposed premature failure during a second push and unreliable history after a clock or config change. The local cask required explicit Homebrew trust. The signed app passed bundle validation but its installed asset check waited for macOS approval. The iconset built with normalized bitmap slots. A CLI fixture timed out during the package build and passed when the suite ran separately.
+**Rule:** Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper.
+**Tags:** repo-sync, menu-bar, testing, release
+**Date:** 2026-12-25

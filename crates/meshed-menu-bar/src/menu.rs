@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusModel {
+    pub scheduled: bool,
     pub connected: bool,
     pub aggregate: &'static str,
     pub attention_count: Option<usize>,
@@ -136,6 +137,7 @@ impl StatusProjector {
     }
     pub fn project(&mut self, state: &FeedState) -> StatusModel {
         let (snapshot, connected) = match state {
+            FeedState::Scheduled(model) => return model.clone(),
             FeedState::Current(s) => (Some(s), true),
             FeedState::Unavailable { last } => (last.as_ref(), false),
         };
@@ -255,6 +257,7 @@ impl StatusProjector {
             }
         }
         StatusModel {
+            scheduled: false,
             connected,
             aggregate: if connected {
                 label(&snapshot.expect("current feed").aggregate)

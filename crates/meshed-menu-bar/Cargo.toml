@@ -4,13 +4,18 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+scheduled-logs = []
+
 [dependencies]
+meshed-core = { path = "../meshed-core" }
 meshed-client = { path = "../meshed-client" }
 meshed-protocol = { path = "../meshed-protocol" }
 tokio.workspace = true
 tokio-util.workspace = true
 libc.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 time = { workspace = true, features = ["parsing"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -25,5 +30,4 @@ block2 = "0.6"
 tauri-build = { version = "=2.7.3", default-features = false }
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true

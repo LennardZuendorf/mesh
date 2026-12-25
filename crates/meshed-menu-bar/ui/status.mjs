@@ -25,7 +25,22 @@ export function formatVerification(timestampMs, nowMs = Date.now()) {
   return { age, exact };
 }
 
-export function detailText(destination, now) {
+export function statusHeading({ scheduled, connected, aggregate }) {
+  if (scheduled) {
+    return {
+      source: 'Scheduled',
+      summary: connected && aggregate !== 'Unavailable' ? `Last report · ${aggregate}` : 'Unavailable',
+      empty: connected ? 'No repositories' : 'Sync reports unavailable. Retrying automatically.',
+    };
+  }
+  return {
+    source: connected ? 'Connected' : '',
+    summary: aggregate,
+    empty: connected ? 'No repositories' : 'Waiting for the daemon. Retrying automatically.',
+  };
+}
+
+export function detailText(destination, now, scheduled = false) {
   const parts = [];
   if (!destination.enabled) parts.push('Disabled');
   if (destination.lastResult) parts.push('Last result');
@@ -33,60 +48,63 @@ export function detailText(destination, now) {
   if (destination.reason) parts.push(destination.reason);
   const verified = formatVerification(destination.verifiedAtMs, now);
   if (verified) {
-    const label = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult ? 'Verified' : 'Last verified';
+    const current = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult;
+    const label = scheduled ? 'Last delivery' : current ? 'Verified' : 'Last verified';
     parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` | ${verified.exact}`}`);
   } else if (destination.hasVerification) {
-    parts.push('Verification time unavailable');
+    parts.push(scheduled ? 'Delivery time unavailable' : 'Verification time unavailable');
   } else if (destination.enabled) {
-    parts.push('No verified delivery');
+    parts.push(scheduled ? 'No delivery reported' : 'No verified delivery');
   }
   return parts.join(' | ');
 }
 
-export function repositorySummary(repo, nowMs = Date.now()) {
+export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
   const parts = [];
   if (repo.stale) parts.push('Stale');
-  if (repo.phase) parts.push(repo.phase);
+  if (repo.phase && !scheduled) parts.push(repo.phase);
   parts.push(repo.enabledCount === 0 ? 'No enabled destinations' : `${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
   if (!repo.stale) {
     const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked')).length;
     if (issues) parts.push(`${issues} ${issues === 1 ? 'issue' : 'issues'}`);
-    if (repo.state === 'Synchronized') {
-      const verified = formatVerification(repo.oldestVerifiedAtMs, nowMs);
-      if (verified) parts.push(`Verified ${verified.age}`);
-    }
+  }
+  if (repo.state === 'Synchronized' && (!repo.stale || scheduled)) {
+    const verified = formatVerification(repo.oldestVerifiedAtMs, nowMs);
+    if (verified) parts.push(`${scheduled ? 'Reported' : 'Verified'} ${verified.age}`);
   }
   return parts.join(' | ');
 }
 
 export function statusAnnouncement(next, previous) {
-  const summaryChanged = !previous || next.connected !== previous.connected ||
+  const summaryChanged = !previous || next.scheduled !== previous.scheduled || next.connected !== previous.connected ||
     next.aggregate !== previous.aggregate || next.attentionCount !== previous.attentionCount;
   if (summaryChanged) {
-    const parts = [next.connected ? 'Connected' : 'Unavailable'];
-    if (next.aggregate !== parts[0]) parts.push(next.aggregate);
+    const { source, summary } = statusHeading(next);
+    const parts = [source || 'Unavailable'];
+    if (summary !== parts[0]) parts.push(summary);
     if (next.attentionCount > 0) parts.push(`${next.attentionCount} ${next.attentionCount === 1 ? 'repository needs' : 'repositories need'} attention`);
     return parts.join('. ');
   }
   const bounded = value => String(value).slice(0, 100);
+  const report = repo => (next.scheduled ? 'Last report · ' : '') + bounded(repo.name);
   const oldRepos = new Map(previous.repositories.map(repo => [repo.key, repo]));
   for (const repo of next.repositories) {
     const old = oldRepos.get(repo.key);
     oldRepos.delete(repo.key);
     if (!old || repo.state !== old.state || repo.phase !== old.phase || repo.stale !== old.stale) {
-      const phase = repo.phase && repo.phase !== 'Idle' ? ', ' + repo.phase : '';
-      return `${bounded(repo.name)}: ${repo.state}${phase}${repo.stale ? ', stale' : ''}`;
+      const phase = !next.scheduled && repo.phase && repo.phase !== 'Idle' ? ', ' + repo.phase : '';
+      return `${report(repo)}: ${repo.state}${phase}${repo.stale ? ', stale' : ''}`;
     }
     const oldDestinations = new Map(old.destinations.map(destination => [destination.key, destination]));
     for (const destination of repo.destinations) {
       const prior = oldDestinations.get(destination.key);
       oldDestinations.delete(destination.key);
       if (!prior || ['outcome', 'stale', 'enabled', 'lastResult', 'reason', 'hasVerification'].some(field => destination[field] !== prior[field])) {
-        return `${bounded(repo.name)}, ${bounded(destination.name)}: ${destination.outcome}${destination.enabled ? '' : ', disabled'}${destination.stale ? ', stale' : ''}${destination.lastResult ? ', last result' : ''}${destination.reason ? `, ${bounded(destination.reason)}` : ''}`;
+        return `${report(repo)}, ${bounded(destination.name)}: ${destination.outcome}${destination.enabled ? '' : ', disabled'}${destination.stale ? ', stale' : ''}${destination.lastResult ? ', last result' : ''}${destination.reason ? `, ${bounded(destination.reason)}` : ''}`;
       }
     }
-    if (oldDestinations.size) return `${bounded(repo.name)}: destination removed`;
+    if (oldDestinations.size) return `${report(repo)}: destination removed`;
   }
-  if (oldRepos.size) return `${bounded(oldRepos.values().next().value.name)}: repository removed`;
+  if (oldRepos.size) return `${report(oldRepos.values().next().value)}: repository removed`;
   return null;
 }

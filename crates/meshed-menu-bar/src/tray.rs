@@ -6,6 +6,7 @@ use block2::RcBlock;
 use meshed_menu_bar::{
     display::{DisplayStream, PanelUpdate},
     menu::{StatusModel, TrayAttention},
+    scheduled,
     status::{FeedSettings, FeedState, run_status_feed},
 };
 use objc2::{
@@ -248,6 +249,10 @@ fn render_tray(model: &StatusModel) {
             && let Some(button) = status.item.button(marker)
         {
             button.setAccessibilityLabel(Some(&NSString::from_str(match model.tray_attention {
+                TrayAttention::LastKnown if model.scheduled => {
+                    "Mesh, scheduled reports unavailable"
+                }
+                TrayAttention::None if model.scheduled => "Mesh, scheduled sync reports",
                 TrayAttention::None if !model.connected => "Mesh, status unavailable",
                 TrayAttention::None => "Mesh, sync status",
                 TrayAttention::Current => "Mesh, needs attention",
@@ -296,6 +301,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             "panel.mjs",
             "status.mjs",
             "icon.svg",
+            "icon-light.svg",
         ] {
             if context
                 .assets()
@@ -308,20 +314,45 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("Mesh {}", context.package_info().version);
         return Ok(());
     }
-    let mut runtime = runtime_path()?;
-    let preview_runtime = std::env::var_os("MESH_MENU_BAR_PREVIEW_RUNTIME").map(PathBuf::from);
-    let preview_registry = std::env::var_os("MESH_MENU_BAR_PREVIEW_REGISTRY").map(PathBuf::from);
-    let config = PreviewConfig::from_launch(
-        &runtime,
-        preview_runtime.as_deref(),
-        preview_registry.as_deref(),
-    );
-    if config.availability() != ConfigAvailability::Hidden {
-        runtime = preview_runtime.expect("visible config has paired runtime");
+    enum Source {
+        Scheduled(PathBuf),
+        Daemon(FeedSettings),
     }
-    let settings = FeedSettings {
-        socket: runtime.join("daemon.sock"),
-        credential: runtime.join("admin.credential"),
+    let report = std::env::args_os().skip(1).eq(["--scheduled-status"]);
+    let (source, config) = if cfg!(feature = "scheduled-logs") {
+        if std::env::args_os().len() != 1 && !report {
+            return Err("usage: meshed-menu-bar [--scheduled-status | --check-assets]".into());
+        }
+        let home = std::env::home_dir().ok_or("missing home")?.canonicalize()?;
+        if report {
+            let model = scheduled::read_status(&home, time::OffsetDateTime::now_utc());
+            println!("{}", serde_json::to_string(&model)?);
+            return Ok(());
+        }
+        DISPLAY.with(|display| {
+            display
+                .borrow_mut()
+                .publish(&FeedState::Scheduled(scheduled::unavailable()))
+        });
+        (Source::Scheduled(home), PreviewConfig::hidden())
+    } else {
+        let mut runtime = runtime_path()?;
+        let preview_runtime = std::env::var_os("MESH_MENU_BAR_PREVIEW_RUNTIME").map(PathBuf::from);
+        let preview_registry =
+            std::env::var_os("MESH_MENU_BAR_PREVIEW_REGISTRY").map(PathBuf::from);
+        let config = PreviewConfig::from_launch(
+            &runtime,
+            preview_runtime.as_deref(),
+            preview_registry.as_deref(),
+        );
+        if config.availability() != ConfigAvailability::Hidden {
+            runtime = preview_runtime.expect("visible config has paired runtime");
+        }
+        let settings = FeedSettings {
+            socket: runtime.join("daemon.sock"),
+            credential: runtime.join("admin.credential"),
+        };
+        (Source::Daemon(settings), config)
     };
     let cancel = CancellationToken::new();
     let (wake_tx, wake_rx) = mpsc::channel(1);
@@ -357,9 +388,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             install_status(&handle)?;
             DISPLAY.with(|display| render_tray(&display.borrow().status().model));
             install_wake(wake_tx);
-            tauri::async_runtime::spawn(run_status_feed(settings, wake_rx, state_tx, cancel));
+            let daemon = matches!(source, Source::Daemon(_));
+            match source {
+                Source::Scheduled(home) => {
+                    tauri::async_runtime::spawn(scheduled::run(home, wake_rx, state_tx, cancel));
+                }
+                Source::Daemon(settings) => {
+                    tauri::async_runtime::spawn(run_status_feed(
+                        settings, wake_rx, state_tx, cancel,
+                    ));
+                }
+            }
             tauri::async_runtime::spawn(async move {
-                let mut first = true;
+                let mut first = daemon;
                 while let Some(state) = state_rx.recv().await {
                     if first {
                         first = false;

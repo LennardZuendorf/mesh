@@ -8,7 +8,10 @@
 </head>
 <body>
   <header class="header">
-    <img class="app-icon" src="icon.svg" alt="">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="icon-light.svg">
+      <img class="app-icon" src="icon.svg" alt="">
+    </picture>
     <div class="heading"><h1>Mesh</h1><div class="header-status"><span id="aggregate">Unavailable</span><span id="attention"></span></div></div>
     <span id="connection" class="connection"></span>
   </header>

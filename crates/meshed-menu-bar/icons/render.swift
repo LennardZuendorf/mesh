@@ -29,7 +29,8 @@ do {
         for scale in [1, 2] {
             let suffix = scale == 1 ? "" : "@2x"
             let file = iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png")
-            try render("../ui/icon.svg", pixels: size * scale, to: file)
+            let source = size * scale == 512 ? "icon-512.png" : "../ui/icon.svg"
+            try render(source, pixels: size * scale, to: file)
         }
     }
     let tool = Process()

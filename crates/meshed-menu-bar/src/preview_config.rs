@@ -23,22 +23,24 @@ pub struct PreviewConfig {
 }
 
 impl PreviewConfig {
+    pub fn hidden() -> Self {
+        Self {
+            path: None,
+            availability: ConfigAvailability::Hidden,
+        }
+    }
     pub fn from_launch(
         runtime: &Path,
         preview_runtime: Option<&Path>,
         preview_registry: Option<&Path>,
     ) -> Self {
-        let hidden = || Self {
-            path: None,
-            availability: ConfigAvailability::Hidden,
-        };
         let (Some(pair_runtime), Some(registry)) = (preview_runtime, preview_registry) else {
-            return hidden();
+            return Self::hidden();
         };
         if !canonical_directory(pair_runtime)
             || std::fs::canonicalize(runtime).ok().as_deref() != Some(pair_runtime)
         {
-            return hidden();
+            return Self::hidden();
         }
         let valid = validate_registry(registry, unsafe { libc::geteuid() });
         Self {
