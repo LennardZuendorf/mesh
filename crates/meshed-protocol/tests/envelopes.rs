@@ -79,10 +79,13 @@ fn status_snapshot_sequence_roundtrips_with_later_failure_and_prior_verification
         paused: false,
         current_operation: None,
         repositories: vec![RepositoryStatusV1 {
+            backup: None,
             repository_id: RepoId("repo".into()),
             phase: RepositoryPhaseV1::Idle,
             state: AggregateStateV1::Partial,
             destinations: vec![DestinationStatusV1 {
+                role: None,
+                label: None,
                 target_id: TargetId("target".into()),
                 enabled: true,
                 latest_result: DeliveryResultV1::Failed,

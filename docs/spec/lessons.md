@@ -106,61 +106,51 @@
 **Rule:** Filter the empty terminator record when parsing NUL-delimited Git output. Resume from inspected state rather than repeating an already-completed remote addition.
 **Tags:** repo-sync, filesystem
 **Date:** 2026-10-27
-
 ### Check optional workflow and skill paths before reading
 **Pattern:** Rewrite discovery used `ls` with an absent optional `.agents/skills/vibe` directory, which returned exit 1. A research skill lookup also failed before the skill was located and read successfully.
 **Rule:** Test optional workflow paths for existence before reading them. Locate a missing named skill before retrying. An absent optional workflow is not a repository defect; a present unreadable or corrupt cursor must stop workflow execution.
 **Tags:** repo-sync, filesystem, workflow
 **Date:** 2026-10-28
-
 ### Make ownership and rollover preconditions explicit
 **Pattern:** Independent review of the Rust proposal found ambiguous device ownership, unspecified cross-volume/overwrite move behavior, and incomplete ordering between daily integration and checkpoint rollover.
 **Rule:** State the supported writer topology and filesystem move contract. Require a clean resolved source checkpoint containing verified daily publication before preparing an equivalent-tree epoch rollover. Preserve old refs and defer on any mismatch.
 **Tags:** design, checkpoint-retention, filesystem
 **Date:** 2026-10-28
-
 ### Check implementation-plan seams before execution
 **Pattern:** Plan review found a daily delta incorrectly based on the publication parent instead of the covered checkpoint boundary, test-name filters that selected none of their intended cases, incompatible shared status types, and unsafe copy/recheck/unlink assumptions for external file writers. Planning also repeated an absent optional workflow probe, and several patch applications failed on stale context without changing files.
 **Rule:** Keep checkpoint boundaries separate from publication parents and test multi-day catch-up with independent remote edits. Check shared types and actual selected test names. Preserve displaced or moved inodes through durable recovery records instead of claiming an unavailable filesystem compare-and-swap. Check optional paths first; inspect actual file state after a patch failure before retrying.
 **Tags:** planning, recovery, git-history, filesystem-races
 **Date:** 2026-10-28
-
 ### Validate rollover delivery and migration action boundaries
 **Pattern:** Final plan review found that rollover could retire old remote refs before delivering the new epoch, that a fresh preview timestamp could invalidate an unchanged migration digest, and that a worker cycle would deadlock if migration kept its locks while waiting. Several later documentation patches also failed on mismatched or out-of-order contexts; one batched call had completed its first edit before a later patch failed.
 **Rule:** Verify the new epoch at every destination before retirement. Bind approval to frozen preview data, compare explicit action before/after states, and release only owned locks before resuming the worker. After any failed multi-edit call, inspect which edits actually completed before retrying; generate narrow patches from current text.
 **Tags:** planning, rollover, migration, locks
 **Date:** 2026-10-28
-
 ### Separate retention policy approval from plan approval
 **Pattern:** Independent review found that an expected-tip lease for deleting expired remote refs still conflicts with the active blanket no-force rule. General plan approval cannot silently authorize that exception.
 **Rule:** Keep remote deletion disabled until the user separately and explicitly approves the deletion-only policy. Preserve remote checkpoints while that decision is pending; keep live activation behind the ship gate.
 **Tags:** approval, git-retention
 **Date:** 2026-10-28
-
 ### Record each approval gate's current state
 **Pattern:** After the user approved the deletion-only exception, generic policy-approval wording in feature contracts still read as a pending request beside the dated authorization record.
 **Rule:** State fulfilled authorization with its date and scope. Keep implementation approval, runtime opt-in, and live ship approval distinct from that fulfilled gate.
 **Tags:** approval, documentation
 **Date:** 2026-10-28
-
 ### Verify native spec migrations through discovery and content checks
 **Pattern:** The new CLI did not discover separate product/tech artifact names as designs. A generated full-tree patch exceeded the tool output limit, and the drift checker rejected historical test-count prose in durable specs.
 **Rule:** Use canonical dated design/plan names and verify discovery, links, unit IDs, unchecked steps and code blocks. Keep large generated patches in local files and apply them in bounded sections. Retain numerical historical evidence in release records and link it from current specs; format lesson tags for native queries.
 **Tags:** spec, workflow, migration, documentation, validation
 **Date:** 2026-10-29
-
 ### Verify merged PR histories directly
 **Pattern:** The PR audit found linear remote-commit fixtures but no explicit two-parent PR merge. Omitting reconciliation in a disposable mutation made both new PR tests fail as expected. Initial discovery passed an absent optional `.agents` directory to `rg`, which exited 2.
 **Rule:** Exercise PR merge ancestry, content preservation, both destination heads and an unchanged retry in disposable repositories. Check optional search roots before passing them to discovery commands; the active-rules digest already carries this rule.
 **Tags:** repo-sync, git, testing, workflow
 **Date:** 2026-10-30
-
 ### Distinguish process access denial from an absent owner
 **Pattern:** A status audit's sandboxed `/bin/ps` probe raised `PermissionError: [Errno 1] Operation not permitted`. An authorized read-only retry found no process at the PID recorded in the Agents coordination lock.
 **Rule:** Treat denied process inspection as unknown until a permitted probe runs. PID absence alone never authorizes removing another operation's lock; preserve its ownership and recovery records. The active rules already restrict removal to owned locks.
 **Tags:** repo-sync, operations, locks, tooling
 **Date:** 2026-10-30
-
 ### Reproduce ignored-parent deletions and recreation
 **Pattern:** The live Brain error reproduced in a disposable test: candidate `git add -A` rejected tracked deletions beneath newly ignored parents. An edge-case fixture initially lost its parent directory after `git rm`; after correcting setup, `commit --only` was shown to include recreated ignored content following a staged deletion. One discovery command also repeated an absent optional-path probe.
 **Rule:** Build the complete fixture first. Stage tracked updates separately from eligible additions, preserve already-staged deletions, and reject extant cached-deletion paths with `lstat` before a selected commit. Do not use force staging to suppress ignore errors. Check optional paths before searches.
@@ -262,7 +252,6 @@
 **Rule:** Report hosted checks and rule visibility separately. An empty status list does not prove checks are required or passed. Preserve the reviewed publication tree and record postpublication inspection limits without inferring approval or bypassing account restrictions.
 **Tags:** repo-sync, publication, github, validation
 **Date:** 2026-11-21
-
 ### Validate signed history as well as archived content
 **Pattern:** The archive snapshot passed spec checks, but validation in the actual signed checkout found SF29 warnings for two root documents whose `updated:` dates preceded their publication commit.
 **Rule:** Keep edited spec dates current and run history-aware validation in the actual signed checkout. Use the exact committed archive for publication drift when unfinished proposals remain local; archive-only validation cannot inspect commit dates.
@@ -273,11 +262,11 @@
 **Rule:** Re-read the exact section after a failed patch. Verify feature IDs, dependencies and links. Keep storage receipts independent of history policy. State which existing branch refs survive enrollment and when the approved checkpoint branch switch occurs.
 **Tags:** repo-sync, planning, spec, validation
 **Date:** 2026-11-21
-### Continue checks when RTK tracking is unavailable
-**Pattern:** The installed RTK binary reported its version, but the tracking database failed to open in the restricted environment.
-**Rule:** Verify the binary and tracking separately. Run the underlying read-only commands when the tracking database cannot initialize.
-**Tags:** repo-sync, workflow, verification
-**Date:** 2026-11-21
+### Verify development tools independently
+**Pattern:** RTK reported its version but its tracking database failed to open in the restricted environment. The minimal Rust toolchain built Mesh but lacked cargo fmt and cargo clippy. Initial downloads timed out. A Git URL rewrite routed a later HTTPS fetch through an unavailable SSH agent. Confirm the effective URL before retrying with the approved GitHub CLI. The workspace tests could not bind disposable Unix sockets in the sandbox.
+**Rule:** Run underlying commands when RTK tracking is unavailable. Check the pinned toolchain for both lint components. Verify temporary archives against its manifest before running the matching tools directly. Run socket tests in an authorized environment with disposable fixtures.
+**Tags:** repo-sync, workflow, verification, tooling
+**Date:** 2026-12-25
 ### Check signing inputs and use ordinary script names
 **Pattern:** A signature probe lacked a local allowed-signers file. A snapshot-copy loop used zsh's special `path` variable, which changed `PATH` and stopped `cp`.
 **Rule:** Verify SSH signatures with the configured public signing key and a temporary allowed-signers file when needed. Use task-specific shell variable names and inspect partial snapshot state before retrying.
@@ -293,6 +282,17 @@
 **Rule:** Acquire runner exclusion before state reads and pass its ownership through nested work. Match the exact advertised ref and verify the fetched object. Test Unix sockets with an authorized disposable environment. Verify the holder before treating a storage error as a lock, and validate drift against the preserved publication snapshot. Pin receipt state for recovery tests and independently cover first partial delivery, stale evidence and retained verification history.
 **Tags:** repo-sync, daemon, git, recovery, sandbox, testing
 **Date:** 2026-12-11
+
+### Recheck content after a change to main's history
+**Pattern:** A sandboxed release query could not reach GitHub. An authorized metadata read confirmed the published version. Later, GitHub comparison returned no common ancestor even though the relevant spec and daemon files had identical blob IDs. The terminal PR had closed without merging. Appending this record hit SF15, so six blank separators were removed without changing earlier lesson text.
+**Rule:** Check the current commit, PR merge state and published release independently. If comparison has no common ancestor, compare relevant file identities at both pinned commits before carrying a design forward. Recheck the publication base before integration.
+**Tags:** repo-sync, planning, github, release
+**Date:** 2026-12-25
+### Separate the spec revision token from document content
+**Pattern:** A document write rejected the file digest as revision_changed. A later read was blocked by a stale document lock. A sandboxed GitHub read failed and the first process check timed out.
+**Rule:** Verify the exact holder and preserve unowned locks until authorized. Retry approved reads, compare the original content, supply the fresh context revision token to the document writer and verify the resulting bytes before validation.
+**Tags:** repo-sync, planning, spec, locks, github
+**Date:** 2026-12-25
 ### Scheduled menu bar reports and installation
 **Pattern:** A successful delivery could look recent after an isolated merge line or an error before a repository log opened. Review also exposed premature failure during a second push and unreliable history after a clock or config change. The local cask required explicit Homebrew trust. The signed app passed bundle validation but its installed asset check waited for macOS approval. The iconset built with normalized bitmap slots. A CLI fixture timed out during the package build and passed when the suite ran separately.
 **Rule:** Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper.

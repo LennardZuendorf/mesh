@@ -1,3 +1,5 @@
+use crate::backup::SourceRecord;
+use meshed_protocol::backup::{Binding, Profile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -22,6 +24,27 @@ pub struct Registry {
     pub version: u8,
     pub revision: u64,
     pub repositories: BTreeMap<String, Repository>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, Profile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, SourceRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_sha256: Option<[u8; 32]>,
+}
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            revision: 0,
+            repositories: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            v2_sha256: None,
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +103,7 @@ impl TargetPreview {
         self.revision
     }
 }
-fn safe_id(s: &str) -> bool {
+pub(crate) fn safe_id(s: &str) -> bool {
     s.bytes()
         .next()
         .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -88,10 +111,10 @@ fn safe_id(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
 }
-fn text(s: &str, max: usize) -> bool {
+pub(crate) fn text(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r')
 }
-fn absolute_clean(s: &str) -> bool {
+pub(crate) fn absolute_clean(s: &str) -> bool {
     text(s, 4096)
         && Path::new(s).is_absolute()
         && !Path::new(s).components().any(|c| {
@@ -140,13 +163,20 @@ impl Registry {
         }
         let strict: meshed_protocol::StrictValue =
             serde_json::from_slice(bytes).map_err(|_| RegistryError::Invalid)?;
+        if strict.0.get("version").and_then(|v| v.as_u64()) == Some(2)
+            && ["profiles", "sources", "bindings", "v2_sha256"]
+                .iter()
+                .any(|name| strict.0.get(*name).is_some())
+        {
+            return Err(RegistryError::Invalid);
+        }
         let registry: Self =
             serde_json::from_value(strict.0).map_err(|_| RegistryError::Invalid)?;
         registry.check()?;
         Ok(registry)
     }
     pub fn check(&self) -> Result<(), RegistryError> {
-        if self.version != 2 || self.repositories.len() > 32 {
+        if self.repositories.len() + self.sources.len() > 32 {
             return Err(RegistryError::Capacity);
         }
         let mut common = HashSet::new();
@@ -182,6 +212,7 @@ impl Registry {
             roots.push(root);
             Self::check_targets(&repo.targets)?;
         }
+        self.check_backups()?;
         self.check_status_capacity()?;
         Ok(())
     }
@@ -192,6 +223,7 @@ impl Registry {
             .repositories
             .iter()
             .map(|(id, repo)| RepositoryStatusV1 {
+                backup: None,
                 repository_id: RepoId(id.clone()),
                 phase: RepositoryPhaseV1::Integrating,
                 state: AggregateStateV1::Unavailable,
@@ -199,6 +231,8 @@ impl Registry {
                     .targets
                     .iter()
                     .map(|t| DestinationStatusV1 {
+                        role: None,
+                        label: None,
                         target_id: TargetId(t.id.clone()),
                         enabled: t.enabled,
                         latest_result: DeliveryResultV1::NotAttempted,
@@ -211,6 +245,22 @@ impl Registry {
                     })
                     .collect(),
             })
+            .chain(self.sources.values().map(|source| {
+                let mut row = crate::status::project_backup(self, source, None, &[]);
+                if let Some(local) = &mut row.backup {
+                    local.commit = Some("x".repeat(64));
+                    local.saved_at = Some(u64::MAX);
+                    local.problem = Some(backup::BackupError::MonitoringUnavailable);
+                    local.held = usize::MAX;
+                    local.excluded = Some(u64::MAX);
+                }
+                for d in &mut row.destinations {
+                    d.reason = Some("x".repeat(64));
+                    d.last_verified_at = Some("x".repeat(64));
+                    d.last_verified_sha = Some("x".repeat(64));
+                }
+                row
+            }))
             .collect();
         let snapshot = StatusSnapshotV1 {
             sequence: u64::MAX,
@@ -433,10 +483,77 @@ impl RegistryStore {
         .map_err(|_| RegistryError::Invalid)?;
         Ok((dir, name))
     }
+    fn original_name(name: &std::ffi::CStr) -> Result<std::ffi::CString, RegistryError> {
+        let mut bytes = name.to_bytes().to_vec();
+        bytes.extend_from_slice(b".v2");
+        std::ffi::CString::new(bytes).map_err(|_| RegistryError::Invalid)
+    }
+    fn verified(
+        dir: &std::fs::File,
+        name: &std::ffi::CStr,
+        bytes: &[u8],
+    ) -> Result<Registry, RegistryError> {
+        let registry = Registry::parse(bytes)?;
+        if let Some(pin) = registry.v2_sha256 {
+            let (_, original) = read_registry(dir, &Self::original_name(name)?)?;
+            let old = Registry::parse(&original)?;
+            if old.revision >= registry.revision || old.upgrade_v2()?.v2_sha256 != Some(pin) {
+                return Err(RegistryError::Invalid);
+            }
+        }
+        Ok(registry)
+    }
     pub fn load(&self) -> Result<Registry, RegistryError> {
         let (dir, name) = self.directory()?;
         let (_, bytes) = read_registry(&dir, &name)?;
-        Registry::parse(&bytes)
+        Self::verified(&dir, &name, &bytes)
+    }
+    /// Caller holds the runner lease. The registry flock protects comparison,
+    /// backup of the original bytes and publication as a single transaction.
+    pub fn commit_backups(&self, before: &Registry, after: &Registry) -> Result<(), RegistryError> {
+        let tx = self.locked_read()?;
+        if &tx.registry != before || before.revision.checked_add(1) != Some(after.revision) {
+            return Err(RegistryError::StaleRevision);
+        }
+        after.check()?;
+        let expected = if before.version == 2 {
+            before.upgrade_v2()?.v2_sha256
+        } else {
+            before.v2_sha256
+        };
+        if after.version != 3
+            || after.v2_sha256 != expected
+            || before.repositories != after.repositories
+        {
+            return Err(RegistryError::Invalid);
+        }
+        if serde_json::to_vec(after)
+            .map_err(|_| RegistryError::Invalid)?
+            .len()
+            > 1024 * 1024
+        {
+            return Err(RegistryError::Capacity);
+        }
+        if before.version == 2 {
+            let copy = Self::original_name(&tx.name)?;
+            match Self::publish_bytes(&tx, &tx.bytes, Some(&copy)) {
+                Ok(()) => {}
+                Err(RegistryError::Io(error))
+                    if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            if read_registry(&tx.dir, &copy)?.1 != tx.bytes {
+                return Err(RegistryError::StaleRevision);
+            }
+            tx.dir.sync_all()?;
+        }
+        Self::publish(&tx, after)?;
+        if self.load().as_ref().ok() != Some(after) {
+            return Err(RegistryError::PublicationUncertain(std::io::Error::other(
+                "registry verification failed",
+            )));
+        }
+        Ok(())
     }
     fn locked_read(&self) -> Result<Transaction, RegistryError> {
         use std::os::fd::AsRawFd;
@@ -457,7 +574,7 @@ impl RegistryStore {
             return Err(RegistryError::Invalid);
         }
         let (original, bytes) = read_registry(&dir, &name)?;
-        let registry = Registry::parse(&bytes)?;
+        let registry = Self::verified(&dir, &name, &bytes)?;
         Ok(Transaction {
             dir,
             _lock: lock,
@@ -468,12 +585,21 @@ impl RegistryStore {
         })
     }
     fn publish(tx: &Transaction, registry: &Registry) -> Result<(), RegistryError> {
-        use std::io::{Read, Write};
-        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
         let bytes = serde_json::to_vec(registry).map_err(|_| RegistryError::Invalid)?;
         if bytes.len() > 1024 * 1024 {
             return Err(RegistryError::Capacity);
         }
+        Self::publish_bytes(tx, &bytes, None)
+    }
+    // Both publications are anchored in the locked directory. The archive
+    // must never replace a file, even if it appeared during preparation.
+    fn publish_bytes(
+        tx: &Transaction,
+        bytes: &[u8],
+        archive: Option<&std::ffi::CStr>,
+    ) -> Result<(), RegistryError> {
+        use std::io::{Read, Write};
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
         let mut random = [0u8; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
         let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -488,7 +614,7 @@ impl RegistryStore {
         )?;
         let temp_meta = temp.metadata()?;
         let prepared = (|| -> Result<(), RegistryError> {
-            temp.write_all(&bytes)?;
+            temp.write_all(bytes)?;
             temp.sync_all()?;
             let (current, current_bytes) = read_registry(&tx.dir, &tx.name)?;
             if current.dev() != tx.original.dev()
@@ -497,15 +623,31 @@ impl RegistryStore {
             {
                 return Err(RegistryError::StaleRevision);
             }
-            if unsafe {
-                libc::renameat(
-                    tx.dir.as_raw_fd(),
-                    temp_name.as_ptr(),
-                    tx.dir.as_raw_fd(),
-                    tx.name.as_ptr(),
-                )
-            } != 0
-            {
+            let fd = tx.dir.as_raw_fd();
+            let from = temp_name.as_ptr();
+            // The strings and directory remain live throughout each syscall.
+            let result = if let Some(copy) = archive {
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    libc::renameatx_np(fd, from, fd, copy.as_ptr(), libc::RENAME_EXCL)
+                }
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_renameat2,
+                        fd,
+                        from,
+                        fd,
+                        copy.as_ptr(),
+                        libc::RENAME_NOREPLACE,
+                    ) as i32
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                return Err(RegistryError::Io(std::io::ErrorKind::Unsupported.into()));
+            } else {
+                unsafe { libc::renameat(fd, from, fd, tx.name.as_ptr()) }
+            };
+            if result != 0 {
                 return Err(RegistryError::Io(std::io::Error::last_os_error()));
             }
             Ok(())

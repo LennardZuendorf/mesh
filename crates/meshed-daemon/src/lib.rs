@@ -1,3 +1,7 @@
+// Share the disposable integration fixtures with unit tests.
+#[cfg(test)]
+extern crate self as meshed_daemon;
+
 pub mod ipc;
 pub mod registry;
 
@@ -14,3 +18,23 @@ pub mod actor;
 pub mod migration;
 
 pub mod recovery;
+
+pub mod backup;
+pub mod ownership;
+
+pub mod provider;
+
+pub mod activation;
+
+pub mod provision;
+
+pub mod enrollment;
+
+pub mod delivery;
+
+pub mod watch;
+
+pub mod history;
+pub mod recovery_export;
+
+pub mod restore;

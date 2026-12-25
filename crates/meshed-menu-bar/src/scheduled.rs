@@ -382,6 +382,7 @@ fn project(
         default_open: matches!(state, "Blocked" | "Partial" | "Unavailable")
             || report.errors.iter().any(Option::is_some),
         enabled_count: 2,
+        backup: None,
         oldest_verified_at_ms: deliveries[0].zip(deliveries[1]).map(|(a, b)| a.min(b)),
         destinations,
     }

@@ -1,0 +1,448 @@
+//! folder-backup/15. A record is a location and proof, never a credential.
+//! Standalone recovery never opens a registry or starts an IPC listener.
+use crate::{
+    backup::read_record,
+    delivery::{fingerprint, read_attempt},
+    ownership::Ownership,
+    provider::Provider,
+    registry::{Registry, safe_id, text},
+};
+use meshed_core::{backup::read::Version, ownership::overlaps};
+use meshed_protocol::{Revision, RootId, TargetId, backup::*};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+type Result<T> = std::result::Result<T, BackupError>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRecord {
+    format: u8,
+    label: String,
+    pub profile: Profile,
+    pub binding: Binding,
+    pub version: Option<Version>,
+}
+
+pub fn record(
+    reg: &Registry,
+    state: &Path,
+    source: &RootId,
+    target: &TargetId,
+) -> Result<RecoveryRecord> {
+    let s = reg.sources.get(&source.0).ok_or(BackupError::Invalid)?;
+    let mut binding = reg
+        .bindings
+        .get(&target.0)
+        .filter(|b| b.source_id == *source)
+        .ok_or(BackupError::Invalid)?
+        .clone();
+    let profile = reg
+        .profiles
+        .get(&binding.profile_id.0)
+        .ok_or(BackupError::Invalid)?
+        .clone();
+    let expected = fingerprint(&profile, &binding);
+    // Fingerprints describe the registry binding as it was at delivery.
+    // The exported binding also carries any identity learned since enrollment.
+    binding.remote_id = crate::provision::checked_provision_id(state, &profile, &binding)?;
+    let attempt = read_attempt(state, target)?;
+    if attempt
+        .as_ref()
+        .is_some_and(|a| !a.same_destination(&binding))
+    {
+        return Err(BackupError::Unverified);
+    }
+    let version = attempt
+        .filter(|a| a.fingerprint == expected)
+        .and_then(|a| a.last)
+        .filter(|r| r.fingerprint == expected)
+        .map(|r| {
+            binding.remote_id = r.remote_id.or(binding.remote_id);
+            Version {
+                commit: r.commit,
+                tree: r.tree,
+                time: r.verified_at,
+            }
+        });
+    let result = RecoveryRecord {
+        format: 1,
+        label: s.label.clone(),
+        profile,
+        binding,
+        version,
+    };
+    result.validate()?;
+    Ok(result)
+}
+
+impl RecoveryRecord {
+    fn validate(&self) -> Result<()> {
+        let p = &self.profile;
+        let b = &self.binding;
+        let oid = |s: &str| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit());
+        if self.format != 1
+            || !text(&self.label, 256)
+            || !text(&p.label, 256)
+            || !safe_id(&p.profile_id.0)
+            || !safe_id(&b.source_id.0)
+            || !safe_id(&b.binding_id.0)
+            || b.device_ref != crate::backup::REMOTE_DEVICE_REF
+            || b.revision.0 == 0
+            || p.revision.0 == 0
+            || p.byte_limit == 0
+            || b.profile_id != p.profile_id
+            || b.profile_revision != p.revision
+            || b.owner != p.owner
+            || b.remote_id == Some(0)
+            || self
+                .version
+                .as_ref()
+                .is_some_and(|v| !oid(&v.commit) || !oid(&v.tree))
+            || match p.account {
+                Account::Generic { .. } => !b.access.reviewed || b.remote_id.is_some(),
+                Account::Github { .. } => {
+                    !b.access.private || (self.version.is_some() && b.remote_id.is_none())
+                }
+            }
+        {
+            return Err(BackupError::Invalid);
+        }
+        crate::provider::validate_location(p, &b.location)?;
+        meshed_core::targets::validate_target_fields(
+            &b.binding_id.0,
+            &b.location.url,
+            &b.device_ref,
+        )
+        .map_err(|_| BackupError::Invalid)
+    }
+}
+
+pub fn checked_output(owner: &Ownership, reg: &Registry, path: &Path) -> Result<()> {
+    require_new(path)?;
+    owner
+        .check_paths(path, None)
+        .map_err(|_| BackupError::UnsafePath)?;
+    if reg.sources.values().any(|s| {
+        overlaps(path, Path::new(&s.path))
+            || s.common_dir
+                .as_ref()
+                .is_some_and(|p| overlaps(path, Path::new(p)))
+    }) || reg.repositories.values().any(|s| {
+        overlaps(path, Path::new(&s.source))
+            || overlaps(path, Path::new(&s.common_dir))
+            || s.targets
+                .iter()
+                .any(|t| t.url.starts_with('/') && overlaps(path, Path::new(&t.url)))
+    }) || reg
+        .bindings
+        .values()
+        .any(|b| b.location.url.starts_with('/') && overlaps(path, Path::new(&b.location.url)))
+    {
+        return Err(BackupError::UnsafePath);
+    }
+    Ok(())
+}
+fn require_new(path: &Path) -> Result<()> {
+    if !path.is_absolute()
+        || path
+            .parent()
+            .is_none_or(|p| p.canonicalize().ok().as_deref() != Some(p))
+        || !matches!(fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+    {
+        return Err(BackupError::UnsafePath);
+    }
+    Ok(())
+}
+pub fn export(record: &RecoveryRecord, path: &Path) -> Result<()> {
+    record.validate()?;
+    require_new(path)?;
+    let bytes = serde_json::to_vec_pretty(record).map_err(|_| BackupError::Invalid)?;
+    meshed_core::backup::restore::write_new_private_file(path, &bytes).map_err(|_| BackupError::Io)
+}
+
+pub async fn recover(
+    path: &Path,
+    location: Option<&str>,
+    output: Option<&Path>,
+    allow_unknown: bool,
+) -> Result<Value> {
+    let record: RecoveryRecord = read_record(path)?.ok_or(BackupError::Invalid)?;
+    recover_selected(record, location, output, allow_unknown).await
+}
+
+async fn recover_selected(
+    mut r: RecoveryRecord,
+    location: Option<&str>,
+    output: Option<&Path>,
+    allow_unknown: bool,
+) -> Result<Value> {
+    r.validate()?;
+    let provenance = if r.version.is_some() {
+        "recorded"
+    } else {
+        "unknown"
+    };
+    let Some(output) = output else {
+        return Ok(
+            json!({"label":r.label,"location":r.binding.location,"owner":r.binding.owner,"repository_id":r.binding.remote_id,"branch":r.binding.device_ref,"version":r.version,"provenance":provenance}),
+        );
+    };
+    require_new(output)?;
+    if location != Some(&r.binding.location.url)
+        || (r.version.is_none() && !allow_unknown)
+        || (r.profile.transport == Transport::Local
+            && overlaps(output, Path::new(&r.binding.location.url)))
+    {
+        return Err(BackupError::Unverified);
+    }
+    let (base, provider) = private_session()?;
+    let dir = base.path().canonicalize().map_err(|_| BackupError::Io)?;
+    if matches!(r.profile.account, Account::Github { .. }) && r.binding.remote_id.is_none() {
+        // Explicit unknown-provenance extraction only. Pin the observed identity
+        // for the fetch, without adopting the repository for future writes.
+        r.binding.remote_id = provider
+            .inspect_binding(&r.profile, &r.binding)
+            .await?
+            .repository_id;
+    }
+    let proof = r
+        .version
+        .as_ref()
+        .map(|v| (v.commit.as_str(), v.tree.as_str()));
+    let opened = crate::history::fetch(&provider, &r.profile, &r.binding, &dir, proof).await?;
+    let result = meshed_core::backup::restore::extract_new(&opened.tree, output)
+        .await
+        .map_err(|_| BackupError::UnsafePath)?;
+    Ok(
+        json!({"directory":output,"location":r.binding.location,"files":result.files,"version":opened.tree.version(),"provenance":provenance}),
+    )
+}
+
+fn private_session() -> Result<(tempfile::TempDir, Provider)> {
+    let base = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .map_err(|_| BackupError::Io)?;
+    let provider = Provider::new(&base.path().canonicalize().map_err(|_| BackupError::Io)?);
+    Ok((base, provider))
+}
+
+/// No registry or saved proof. Only the exact selected device branch can
+/// be read and callers must acknowledge unknown provenance before discovery.
+async fn without_record(
+    branch: String,
+    url: &str,
+    account: Option<String>,
+    agent: Option<String>,
+    context: Option<String>,
+) -> Result<RecoveryRecord> {
+    if branch != crate::backup::REMOTE_DEVICE_REF {
+        return Err(BackupError::Invalid);
+    }
+    // A standalone read creates no binding and has no registry identity.
+    let id = "recovery-target";
+    meshed_core::targets::validate_target_fields(id, url, &branch)
+        .map_err(|_| BackupError::Invalid)?;
+    let (host, owner, transport, account) = if url.starts_with('/') {
+        if agent.is_some() || context.is_some() || account.is_some() {
+            return Err(BackupError::Invalid);
+        }
+        let name = crate::provider::local_user()?;
+        (
+            "localhost".into(),
+            name.clone(),
+            Transport::Local,
+            Account::Generic { name },
+        )
+    } else {
+        let remote = meshed_core::backup::transport::parse_remote_location(url)
+            .ok_or(BackupError::Invalid)?;
+        let transport = match (remote.ssh_login, agent) {
+            (Some(_), Some(agent)) => Transport::Ssh { agent },
+            (None, None) if account.is_some() => Transport::Https,
+            (None, None) => Transport::GithubCli,
+            _ => return Err(BackupError::Invalid),
+        };
+        // The generic account is only a label for this unverified read.
+        // Only GitHub can verify the owner encoded in its repository URL.
+        let owner = match &account {
+            Some(name) => name.clone(),
+            None => remote
+                .path
+                .split_once('/')
+                .ok_or(BackupError::Invalid)?
+                .0
+                .to_owned(),
+        };
+        let account = match account {
+            Some(name) if context.is_none() => Account::Generic { name },
+            Some(_) => return Err(BackupError::Invalid),
+            None => Account::Github {
+                user_id: 0,
+                owner_id: 0,
+                login: String::new(),
+                context,
+            },
+        };
+        (remote.host.to_owned(), owner, transport, account)
+    };
+    let p = Profile {
+        profile_id: ProfileId("recovery".into()),
+        revision: Revision(1),
+        label: "Recovery".into(),
+        host,
+        owner,
+        account,
+        transport,
+        byte_limit: GITHUB_FILE_LIMIT,
+    };
+    let location = Location { url: url.into() };
+    if p.transport != Transport::Local {
+        crate::provider::repository_name(&p, &location)?;
+    }
+    let (_base, provider) = private_session()?;
+    let profile = provider.discover(&p).await?;
+    let binding = Binding {
+        binding_id: TargetId(id.into()),
+        source_id: RootId("recovery-source".into()),
+        profile_id: profile.profile_id.clone(),
+        profile_revision: profile.revision,
+        revision: Revision(1),
+        role: Role::Primary,
+        location,
+        owner: profile.owner.clone(),
+        remote_id: None,
+        device_ref: branch,
+        access: AccessPolicy {
+            reviewed: true,
+            private: true,
+            readers: vec![],
+            incomplete: true,
+        },
+    };
+    Ok(RecoveryRecord {
+        format: 1,
+        label: "Recovery".into(),
+        profile,
+        binding,
+        version: None,
+    })
+}
+
+pub async fn standalone(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Value> {
+    let record = args.next().ok_or(BackupError::Invalid)?;
+    fn next_text(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<String> {
+        args.next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or(BackupError::Invalid)
+    }
+    let branch = if record == "--branch" {
+        Some(next_text(&mut args)?)
+    } else {
+        None
+    };
+    let (mut path, mut location, mut account, mut agent, mut context) =
+        (None, None, None, None, None);
+    let mut confirmed = false;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--extract") if path.is_none() => {
+                path = Some(std::path::PathBuf::from(
+                    args.next().ok_or(BackupError::Invalid)?,
+                ))
+            }
+            Some("--location") if location.is_none() => location = Some(next_text(&mut args)?),
+            Some("--allow-unknown") if !confirmed => confirmed = true,
+            Some("--account") if account.is_none() && branch.is_some() => {
+                account = Some(next_text(&mut args)?)
+            }
+            Some("--ssh-agent") if agent.is_none() => agent = Some(next_text(&mut args)?),
+            Some("--context") if context.is_none() => context = Some(next_text(&mut args)?),
+            _ => return Err(BackupError::Invalid),
+        }
+    }
+    let r = if let Some(branch) = branch {
+        if !confirmed || path.is_none() {
+            return Err(BackupError::Unverified);
+        }
+        require_new(path.as_deref().ok_or(BackupError::Invalid)?)?;
+        without_record(
+            branch,
+            location.as_deref().ok_or(BackupError::Invalid)?,
+            account,
+            agent,
+            context,
+        )
+        .await?
+    } else {
+        let mut r: RecoveryRecord = read_record(Path::new(&record))?.ok_or(BackupError::Invalid)?;
+        r.validate()?;
+        if let Some(new) = context {
+            let Account::Github { context, .. } = &mut r.profile.account else {
+                return Err(BackupError::Invalid);
+            };
+            *context = Some(new);
+        }
+        if let Some(new) = agent {
+            let Transport::Ssh { agent } = &mut r.profile.transport else {
+                return Err(BackupError::Invalid);
+            };
+            *agent = new;
+        }
+        r
+    };
+    recover_selected(r, location.as_deref(), path.as_deref(), confirmed).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn generic_recovery_without_record_never_treats_the_path_as_owner() {
+        for (url, agent, host) in [
+            (
+                "ssh://backup@archive.example/notes.git",
+                Some("/fixture/agent"),
+                "archive.example",
+            ),
+            (
+                "backup@archive.example:/srv/repos/notes.git",
+                Some("/fixture/agent"),
+                "archive.example",
+            ),
+            (
+                "backup@archive.example:srv/repos/notes.git",
+                Some("/fixture/agent"),
+                "archive.example",
+            ),
+            (
+                "ssh://backup@archive.example:2222/srv/repos/notes.git",
+                Some("/fixture/agent"),
+                "archive.example:2222",
+            ),
+            (
+                "https://archive.example:8443/srv/repos/notes.git",
+                None,
+                "archive.example:8443",
+            ),
+        ] {
+            let record = without_record(
+                "refs/heads/mesh-device".into(),
+                url,
+                Some("backup".into()),
+                agent.map(str::to_owned),
+                None,
+            )
+            .await
+            .unwrap();
+            record.validate().unwrap();
+            assert_eq!(record.binding.location.url, url);
+            assert_eq!(record.profile.host, host);
+            assert_eq!(record.binding.owner, "backup");
+            assert!(record.version.is_none());
+            assert!(record.binding.remote_id.is_none());
+        }
+    }
+}

@@ -32,9 +32,9 @@ async fn executable_serves_authenticated_status_with_explicit_existing_state() {
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     let registry_path = root.path().join("registry.json");
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::new(),
+        ..Default::default()
     };
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
     std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -350,9 +350,9 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
         }],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::from([("repo".into(), repository)]),
+        ..Default::default()
     };
     let registry_path = root.join("registry.json");
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
@@ -633,9 +633,9 @@ async fn sigterm_holds_runtime_exclusion_until_blocked_sync_drains() {
         }],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::from([("repo".into(), repository)]),
+        ..Default::default()
     };
     let registry_path = root.join("registry.json");
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();

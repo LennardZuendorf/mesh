@@ -340,6 +340,7 @@ async fn sync_now_replays_receipt_and_keeps_running_after_request() {
         paused: false,
         current_operation: None,
         repositories: vec![RepositoryStatusV1 {
+            backup: None,
             repository_id: RepoId("one".into()),
             phase: RepositoryPhaseV1::Idle,
             state: AggregateStateV1::Pending,
@@ -354,7 +355,6 @@ async fn sync_now_replays_receipt_and_keeps_running_after_request() {
         .with_authorized_runner(Arc::new(Runner(calls.clone(), release.clone())), 1)
         .unwrap();
     let _sink = actor.status_sink(meshed_daemon::registry::Registry {
-        version: 2,
         revision: 7,
         repositories: [(
             "one".into(),
@@ -379,6 +379,7 @@ async fn sync_now_replays_receipt_and_keeps_running_after_request() {
         )]
         .into_iter()
         .collect(),
+        ..Default::default()
     });
     let ctx = ActorContext {
         client_id: ClientId("client".into()),
@@ -543,9 +544,9 @@ async fn sink_publishes_first_partial_and_retains_prior_verification() {
         targets: vec![target("one"), target("two")],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: [("repo".into(), repo)].into_iter().collect(),
+        ..Default::default()
     };
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(
@@ -649,9 +650,9 @@ async fn registry_reconciliation_invalidates_changed_bindings_and_rejects_stale_
         targets: vec![target],
     };
     let mut registry = Registry {
-        version: 2,
         revision: 1,
         repositories: [("repo".into(), repo)].into_iter().collect(),
+        ..Default::default()
     };
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(
@@ -781,9 +782,9 @@ async fn pause_is_durable_and_replayed_without_second_revision() {
         targets: vec![target],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: [("repo".into(), repo)].into_iter().collect(),
+        ..Default::default()
     };
     let path = dir.path().join("registry.json");
     std::fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
@@ -1021,9 +1022,9 @@ async fn target_preview_apply_uses_exact_revision_and_stale_preview_is_blocked()
         targets: vec![target.clone()],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: [("repo".into(), repo)].into_iter().collect(),
+        ..Default::default()
     };
     let path = root.join("registry");
     std::fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
@@ -1210,9 +1211,9 @@ async fn enrollment_preview_has_no_remote_writes_and_apply_is_paused() {
         &["remote", "add", "mirror", remote.to_str().unwrap()],
     );
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: Default::default(),
+        ..Default::default()
     };
     let path = root.join("registry");
     std::fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
@@ -1445,9 +1446,9 @@ async fn startup_reconciles_exact_published_registry_before_receipt() {
         }],
     };
     let before = Registry {
-        version: 2,
         revision: 1,
         repositories: [("repo".into(), repo)].into_iter().collect(),
+        ..Default::default()
     };
     let mut after = before.clone();
     after.revision = 2;
@@ -1684,9 +1685,9 @@ async fn sync_completion_receipt_survives_response_loss_without_recovery_gate() 
         }],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: [("repo".into(), repo)].into_iter().collect(),
+        ..Default::default()
     };
     let path = tmp.path().join("operations");
     let client = ClientId("client".into());
@@ -1730,5 +1731,128 @@ async fn sync_completion_receipt_survives_response_loss_without_recovery_gate() 
     assert_eq!(
         store.get(&client, &op.operation_id).unwrap().state,
         OperationState::Succeeded
+    );
+}
+
+#[test]
+fn interrupted_file_outputs_keep_pins_without_blocking_other_writes() {
+    use meshed_core::backup::read::Version;
+    use meshed_protocol::{
+        ApiErrorV1, RootId, TargetId,
+        backup::{BackupCommand, FileCommand, Selection},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join("operations.json");
+    let client = ClientId("client".into());
+    let source = RootId("source".into());
+    let version = Version {
+        commit: "a".repeat(40),
+        tree: "b".repeat(40),
+        time: 123,
+    };
+    let files = |cmd| CommandV1::Backup(BackupCommand::Files(Box::new(cmd)));
+    let extract = files(FileCommand::Extract {
+        selection: Selection {
+            source: source.clone(),
+            version: None,
+            target: None,
+            path: None,
+        },
+        directory: "/new".into(),
+    });
+    let export = files(FileCommand::Export {
+        source,
+        target: TargetId("copy".into()),
+        file: "/record".into(),
+    });
+    let mut store = OperationStore::create(&path).unwrap();
+    let key = IdempotencyKey("extract".into());
+    let other = IdempotencyKey("export".into());
+    for command in [&CommandV1::Status, &extract] {
+        assert!(matches!(
+            store.begin_output(&client, &key, command, 7, None),
+            Err(ApiErrorV1::InvalidRequest)
+        ));
+    }
+    let Begin::New(first) = store
+        .begin_output(&client, &key, &extract, 7, Some(&version))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(first.state, OperationState::Running);
+    let Begin::New(second) = store
+        .begin_output(&client, &other, &export, 7, None)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(second.state, OperationState::Running);
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    let saved = read();
+    assert_eq!(
+        saved["records"][0]["output_pin"],
+        serde_json::json!({"revision":7,"version":version})
+    );
+    drop(store);
+    for _ in 0..2 {
+        let mut store = OperationStore::open(&path).unwrap();
+        assert!(!store.recovery_required());
+        let current = read();
+        for (i, (k, c, v, original)) in [
+            (&key, &extract, Some(&version), &first),
+            (&other, &export, None, &second),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                current["records"][i]["output_pin"],
+                saved["records"][i]["output_pin"]
+            );
+            assert_eq!(
+                current["records"][i]["command"],
+                serde_json::to_value(c).unwrap()
+            );
+            let Begin::Existing(replay) = store.begin_output(&client, k, c, 9, v).unwrap() else {
+                panic!()
+            };
+            assert_eq!(replay.operation_id, original.operation_id);
+            assert_eq!(replay.state, OperationState::Blocked);
+            assert!(
+                store
+                    .finish(&replay.operation_id, OperationState::Succeeded, None)
+                    .is_err()
+            );
+        }
+        assert!(matches!(
+            store.begin_output(&client, &key, &export, 7, None),
+            Err(ApiErrorV1::IdempotencyConflict)
+        ));
+    }
+    let mut store = OperationStore::open(&path).unwrap();
+    let retry = IdempotencyKey("new-key".into());
+    let Begin::New(op) = store
+        .begin_output(&client, &retry, &export, 9, None)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let result = serde_json::json!({"files":{"record":"/record"}});
+    let done = store
+        .finish(&op.operation_id, OperationState::Succeeded, Some(result))
+        .unwrap();
+    drop(store);
+    assert_eq!(
+        OperationStore::open(&path)
+            .unwrap()
+            .replay(&client, &retry, &export)
+            .unwrap(),
+        Some(done)
     );
 }
