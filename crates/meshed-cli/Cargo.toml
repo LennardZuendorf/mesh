@@ -1,20 +1,33 @@
 [package]
 name = "meshed-cli"
+default-run = "mesh"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "meshed"
+name = "mesh"
 path = "src/main.rs"
 
+[[bin]]
+name = "meshed"
+path = "src/bin/meshed.rs"
+
 [dependencies]
+ratatui.workspace = true
+crossterm.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+meshed-client = { path = "../meshed-client" }
+meshed-protocol = { path = "../meshed-protocol" }
+serde.workspace = true
+signal-hook.workspace = true
 meshed-core = { path = "../meshed-core" }
 libc.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 serde_json.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["parsing"] }
 
 [dev-dependencies]
 tempfile.workspace = true

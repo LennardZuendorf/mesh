@@ -35,7 +35,19 @@ pub struct RepositoryView {
     pub default_open: bool,
     pub enabled_count: usize,
     pub oldest_verified_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupView>,
     pub destinations: Vec<DestinationView>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupView {
+    pub saved_at_ms: Option<i64>,
+    pub pending: bool,
+    pub held: usize,
+    pub excluded: Option<u64>,
+    pub problem: bool,
+    pub polling: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,12 +116,32 @@ fn reason(d: &DestinationStatusV1) -> Option<&'static str> {
     match d.reason.as_deref()? {
         "fetch failed" => Some("fetch failed"),
         "delivery failed" => Some("delivery failed"),
+        "sign in again" => Some("sign in again"),
+        "review destination" => Some("review destination"),
+        "inspection required" => Some("inspection required"),
         "reconciliation blocked" => Some("reconciliation blocked"),
         "execution blocked" => Some("execution blocked"),
         "Push rejected" => Some("Push rejected"),
         _ => None,
     }
 }
+fn display_name(name: Option<&str>, id: &str, default: &str) -> String {
+    name.filter(|s| s.len() <= 256 && safe(s))
+        .or_else(|| safe(id).then_some(id))
+        .unwrap_or(default)
+        .to_owned()
+}
+
+fn destination_name(d: &DestinationStatusV1) -> String {
+    use meshed_protocol::backup::Role;
+    let name = display_name(d.label.as_deref(), &d.target_id.0, "Destination");
+    match d.role {
+        Some(Role::Primary) => format!("Primary · {name}"),
+        Some(Role::Copy) => format!("Copy · {name}"),
+        None => name,
+    }
+}
+
 impl StatusProjector {
     fn repository_key(&mut self, id: &str) -> String {
         if safe(id) {
@@ -200,13 +232,10 @@ impl StatusProjector {
                         for d in r.destinations.iter().filter(|d| priority(d) == first) {
                             destinations.push(DestinationView {
                                 key: self.destination_key(&r.repository_id.0, &d.target_id.0),
-                                name: if safe(&d.target_id.0) {
-                                    d.target_id.0.clone()
-                                } else {
-                                    "Destination".into()
-                                },
+                                name: destination_name(d),
                                 outcome: match d.latest_result {
                                     DeliveryResultV1::NotAttempted => "Not attempted",
+                                    DeliveryResultV1::Delivered if r.backup.is_some() => "Verified",
                                     DeliveryResultV1::Delivered => "Synchronized",
                                     DeliveryResultV1::Failed => "Failed",
                                     DeliveryResultV1::Blocked => "Blocked",
@@ -230,11 +259,26 @@ impl StatusProjector {
                     }
                     repositories.push(RepositoryView {
                         key: self.repository_key(&r.repository_id.0),
-                        name: if safe(&r.repository_id.0) {
-                            r.repository_id.0.clone()
-                        } else {
-                            "Repository".into()
-                        },
+                        name: display_name(
+                            r.backup.as_ref().map(|b| b.label.as_str()),
+                            &r.repository_id.0,
+                            "Repository",
+                        ),
+                        backup: r.backup.as_ref().map(|b| BackupView {
+                            saved_at_ms: b
+                                .saved_at
+                                .and_then(|t| i64::try_from(t).ok())
+                                .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok())
+                                .map(|t| t.unix_timestamp() * 1000),
+                            pending: b.pending,
+                            held: b.held,
+                            excluded: b.excluded,
+                            problem: b.problem.is_some(),
+                            polling: b.problem
+                                == Some(
+                                    meshed_protocol::backup::BackupError::MonitoringUnavailable,
+                                ),
+                        }),
                         phase: match r.phase {
                             RepositoryPhaseV1::Idle => "Idle",
                             RepositoryPhaseV1::Queued => "Queued",
@@ -244,7 +288,11 @@ impl StatusProjector {
                             RepositoryPhaseV1::Pushing => "Pushing",
                             RepositoryPhaseV1::Verifying => "Verifying",
                         },
-                        state: label(&r.state),
+                        state: if r.backup.is_some() && r.state == AggregateStateV1::Synchronized {
+                            "Verified"
+                        } else {
+                            label(&r.state)
+                        },
                         stale: !connected
                             || (r.state == AggregateStateV1::Unavailable
                                 && r.destinations.iter().any(observed)),
@@ -260,7 +308,15 @@ impl StatusProjector {
             scheduled: false,
             connected,
             aggregate: if connected {
-                label(&snapshot.expect("current feed").aggregate)
+                let current = snapshot.expect("current feed");
+                if current.aggregate == AggregateStateV1::Synchronized
+                    && !current.repositories.is_empty()
+                    && current.repositories.iter().all(|r| r.backup.is_some())
+                {
+                    "Verified"
+                } else {
+                    label(&current.aggregate)
+                }
             } else {
                 "Unavailable"
             },

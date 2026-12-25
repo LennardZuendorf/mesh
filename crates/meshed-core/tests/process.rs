@@ -10,6 +10,56 @@ fn context() -> OperationContext {
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
+
+#[test]
+fn source_excludes_follows_the_open_directory_and_rechecks_includes() {
+    use std::{fs, path::PathBuf, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("notes");
+    let moved = dir.path().join("moved");
+    let init = || {
+        assert!(
+            Command::new("/usr/bin/git")
+                .env_clear()
+                .env("HOME", dir.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(["init", "-q"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    init();
+    let opened = fs::File::open(&root).unwrap();
+    fs::rename(&root, &moved).unwrap();
+    init();
+    fs::write(moved.join(".git/config"), "[include]\n path = local.inc\n").unwrap();
+    let include = moved.join(".git/local.inc");
+    for (setting, expected) in [
+        ("", false),
+        ("ignoreCase = yes", true),
+        ("ignoreCase = off", false),
+    ] {
+        fs::write(&include, format!("[core]\n {setting}\n")).unwrap();
+        assert_eq!(
+            ProcessGitRunner::source_ignore_case(&opened).unwrap(),
+            expected
+        );
+    }
+    fs::write(&include, "[core]\n ignoreCase = invalid\n").unwrap();
+    assert!(ProcessGitRunner::source_ignore_case(&opened).is_err());
+    for path in [".git/info/extra", "/dev/null"] {
+        fs::write(&include, format!("[core]\n excludesFile = {path}\n")).unwrap();
+        assert_eq!(
+            ProcessGitRunner::source_excludes(&opened).unwrap(),
+            Some(PathBuf::from(path))
+        );
+    }
+    fs::write(include, "[malformed").unwrap();
+    assert!(ProcessGitRunner::source_excludes(&opened).is_err());
+}
+
 #[tokio::test]
 async fn raw_git_tree_roundtrips_invalid_utf8() {
     let dir = tempfile::tempdir().unwrap();
@@ -167,7 +217,7 @@ async fn timeout_kills_descendant_process_group() {
     let c = context();
     let cmd = args(&[
         "-c",
-        "alias.wait=!sleep 30 & echo $! > descendant.pid; wait",
+        "alias.wait=!sleep 30 & echo $! > child.tmp && mv child.tmp descendant.pid; wait",
         "wait",
     ]);
     assert!(
@@ -211,7 +261,7 @@ async fn cancellation_kills_running_descendant() {
     let c = context();
     let cmd = args(&[
         "-c",
-        "alias.wait=!sleep 30 & echo $! > descendant.pid; wait",
+        "alias.wait=!sleep 30 & echo $! > child.tmp && mv child.tmp descendant.pid; wait",
         "wait",
     ]);
     let run = r.run(dir.path(), &cmd, Duration::from_secs(10), None, &[], &c);
@@ -321,7 +371,7 @@ async fn abandoning_run_kills_descendant_group() {
         let c = context();
         let command = args(&[
             "-c",
-            "alias.wait=!sleep 30 & echo $! > descendant.pid; wait",
+            "alias.wait=!sleep 30 & echo $! > child.tmp && mv child.tmp descendant.pid; wait",
             "wait",
         ]);
         r.run(&path, &command, Duration::from_secs(30), None, &[], &c)
@@ -350,4 +400,127 @@ async fn abandoning_run_kills_descendant_group() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("descendant {pid} survived an abandoned run");
+}
+
+#[test]
+fn isolated_children_reject_inherited_policy_and_outbound_transport() {
+    // Re-enter this one test with hostile ambient policy, without mutating
+    // other tests' environment or relying on the developer's configuration.
+    if std::env::var_os("MESH_ISOLATION_FIXTURE").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(".gitconfig"), "[user]\nname = Ambient\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "isolated_children_reject_inherited_policy_and_outbound_transport",
+            ])
+            .env("MESH_ISOLATION_FIXTURE", "1")
+            .env("HOME", home.path())
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "user.name")
+            .env("GIT_CONFIG_VALUE_0", "Inherited")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_AUTHOR_NAME", "Inherited")
+            .env("GIT_DIR", home.path().join("wrong"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let r = ProcessGitRunner::isolated();
+            let c = context();
+            let run = async |a: &[&str]| {
+                r.run(dir.path(), &args(a), Duration::from_secs(5), None, &[], &c)
+                    .await
+                    .unwrap()
+            };
+            assert!(run(&["init", "--bare", "-q"]).await.status.success());
+            assert!(
+                run(&["var", "GIT_AUTHOR_IDENT"])
+                    .await
+                    .stdout
+                    .starts_with(b"Mesh <")
+            );
+            assert_eq!(
+                run(&["config", "--get", "core.hooksPath"]).await.stdout,
+                b"/dev/null\n"
+            );
+            assert_eq!(
+                run(&["config", "--get", "core.autocrlf"]).await.stdout,
+                b"false\n"
+            );
+            assert!(!run(&["ls-remote", "."]).await.status.success());
+            assert!(
+                r.run(
+                    dir.path(),
+                    &args(&["ls-remote", "."]),
+                    Duration::from_secs(5),
+                    None,
+                    &[("GIT_ALLOW_PROTOCOL".into(), "file".into())],
+                    &c
+                )
+                .await
+                .unwrap()
+                .status
+                .success()
+            );
+        });
+}
+
+#[tokio::test]
+async fn private_transport_rejects_local_repository_url_rewrites() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = ProcessGitRunner::isolated();
+    let ctx = context();
+    let timeout = Duration::from_secs(5);
+    assert!(
+        runner
+            .run(
+                dir.path(),
+                &args(&["init", "--bare", "-q"]),
+                timeout,
+                None,
+                &[],
+                &ctx
+            )
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        runner
+            .run(
+                dir.path(),
+                &args(&["config", "url...insteadOf", "approved"]),
+                timeout,
+                None,
+                &[],
+                &ctx
+            )
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    let result = runner
+        .run(
+            dir.path(),
+            &args(&["ls-remote", "--", "approved"]),
+            timeout,
+            None,
+            &[("GIT_ALLOW_PROTOCOL".into(), "file".into())],
+            &ctx,
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "a local rewrite could replace the approved endpoint"
+    );
 }

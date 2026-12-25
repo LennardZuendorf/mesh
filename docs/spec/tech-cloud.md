@@ -1,20 +1,20 @@
 ---
 type: tech-topic
 parent: tech.md
-scope: backup destinations and remote access
+scope: Data Mesh destinations and File Bridge
 covers: destinations, branch ownership, gateway, routing, authorization, offline changes
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
-# Mesh — Backup destinations and remote access
+# Mesh — Data Mesh destinations and File Bridge
 
-The [technical root](tech.md) defines the engine and daemon. This topic defines how enrolled folders reach their backups and how remote clients reach the files. [Conflict resolution](tech-conflicts.md) has its own contract.
+The [technical root](tech.md) defines the engine and daemon. Each Data Mesh source has its own history and destinations. File Bridge is the planned gateway that routes authorized File MCP requests to the live computer or the primary copy. Remote access stays off until explicitly enabled. [Conflict resolution](tech-conflicts.md) has its own contract.
 
 ## Contract
 
 ```mermaid
 flowchart LR
-  C[Cloud and local MCP clients] -->|HTTPS with OAuth| G[Gateway]
+  C[Cloud and local MCP clients] -->|HTTPS with OAuth| G[File Bridge]
   D[Mac daemon] -->|Outbound connection| G
   D -->|Device branch| P[Primary backup, GitHub by default]
   D -->|Device branch| N[Other Git backups]
@@ -23,7 +23,11 @@ flowchart LR
 
 ### Destinations and branch ownership
 
-A destination is an ordinary Git repository, one per folder and location. Mesh needs no custom storage server.
+A reusable destination names a host, owner or namespace and account or credential reference. Each file backup binds one independent Git repository per source and location. Assign exactly one primary per source. Keep stable source and target identities across renames. Never share a backing repository between sources or redirect existing backups after an account edit without a new preview.
+
+After confirmation, Mesh uses [`gh api`](https://cli.github.com/manual/gh_api) with the explicitly authorized [Mesh API identity](#isolated-github-identity) to [create a repository](https://docs.github.com/en/rest/repos/repos) for each new GitHub binding. Request private, empty storage. Verify the selected account and owner, repository identity and private visibility before upload. A collision or uncertain create result never permits adopting storage by name. The first setup wizard targets GitHub.com only.
+
+Keep secrets in a Mesh-specific secure store. Never copy a personal token, change the active account or fall back to another identity. Validate Git transport separately from API access. Missing, mismatched or revoked access blocks only affected operations. Preserve local history and pending deliveries, report the reason and allow independent retries.
 
 | Branch | Only writer | Present at |
 |---|---|---|
@@ -32,13 +36,25 @@ A destination is an ordinary Git repository, one per folder and location. Mesh n
 
 Each writer fast-forwards its own branch and never writes the other's. Mesh never force-pushes. This leaves two histories to reconcile, whatever the number of backups. The daemon is the only side that merges them.
 
-A destination receipt records the folder, commit, tree and verification time, and is established by reading the branch back. An acknowledged push alone is not verification.
+A destination receipt records the source, target binding, commit, tree and verification time, and is established by reading the branch back. An acknowledged push alone is not verification.
 
 Enforce branch ownership in Mesh. Repository credentials generally cover every branch, and hosted branch rules depend on the account plan. Use a hosted rule as an additional safeguard where available. An unexpected commit on either branch blocks delivery there and is reported.
 
+### Isolated GitHub identity
+
+Pin each profile to github.com, owner ID, authorization method, credential references, durable account or installation IDs and an identity generation. Bind each repository ID and exact branch separately. Use the same policy for private creation, visibility and access checks, push, read-back, history and recovery. Confirm repository access before sending files. API success alone cannot establish Git access.
+
+- A user-owned GitHub App uses repository-scoped installation tokens for HTTPS. Keep its private key in protected local storage. Never distribute a shared signing key.
+- A GitHub CLI identity uses an independent authorization for Mesh and HTTPS. Never read or change the personal CLI session. A separate configuration directory alone cannot establish isolation.
+- A dedicated SSH key uses a Mesh-controlled signer, pinned GitHub host verification and no ambient agent. Pair it with a separately identified Mesh API authorization. A key alone cannot create a repository or establish privacy.
+
+Use trusted executables and explicit child environments. Never inherit a personal Git helper, URL rewrite, CLI token, SSH configuration or agent for backup transport. Keep all secrets out of registry, receipts, arguments, URLs, logs and exports. A locked store or revoked grant blocks affected transfers while local saves continue. Revalidate location and identity before retry. Require new consent for a changed principal, key or method and preserve the preceding evidence.
+
+The device branch is `refs/heads/mesh-device` in each independent backup repository. Label new local file snapshots as Mesh work. Record the authenticated delivery identity per binding, separately from commit authorship and signature verification. Preserve developer history and the [version 1 signing contract](tech.md#configuration-and-identity--r1).
+
 ### Existing repositories
 
-An [enrolled repository](tech.md#enrolled-repositories) uses its configured remotes as destinations. Its configured branch takes the place of the device branch, with one difference: other people and merged pull requests may also advance it, on any remote. The daemon reconciles those commits; they do not block delivery. The gateway still writes only its own branch, on the primary, and only when automatic resolution is on.
+A repository explicitly enrolled for [two-way sync](tech.md#enrolled-repositories) uses its configured remotes as destinations. File backup of a repository uses the independent storage above. Its configured branch takes the place of the device branch, with one difference: other people and merged pull requests may also advance it, on any remote. The daemon reconciles those commits; they do not block delivery. The gateway still writes only its own branch, on the primary, and only when automatic resolution is on.
 
 Backup reads use the configured branch on the primary. When remotes differ, the result reports the revision served and does not claim to include commits that exist only on another remote. The choice of primary is explicit, because the gateway needs a credential for it and serves its content to remote clients.
 

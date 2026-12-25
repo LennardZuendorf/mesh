@@ -1,0 +1,313 @@
+//! Shared exclusion with the v1 schedulers. All reads used for writes run under
+//! runner.lock. The marker is durable first, so an interrupted update blocks
+//! both schedulers until the owner retries the exact same publication.
+use crate::{
+    LockGuard, Repository,
+    config::{lexical_normalize_path, read_bounded, read_regular_bounded},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+const REQUIRED: &str = "backup-claims.required";
+const PAYLOAD: &str = "backup-claims.json";
+const LIMIT: usize = 4 * 1024 * 1024;
+pub type OwnershipError = io::Error;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claims {
+    pub registry: PathBuf,
+    pub revision: u64,
+    pub private_paths: Vec<PathBuf>,
+    pub claims: Vec<Claim>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub source_id: String,
+    pub root: PathBuf,
+    #[serde(with = "decimal")]
+    pub dev: u64,
+    #[serde(with = "decimal")]
+    pub ino: u64,
+    pub common_dir: Option<PathBuf>,
+}
+
+// Filesystem identities can exceed the exact integer range of Node's JSON parser.
+mod decimal {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    version: u8,
+    registry: PathBuf,
+    revision: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ClaimDecision {
+    Allow,
+    Overlap,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid backup ownership state")
+}
+
+fn clean(path: &Path) -> bool {
+    path.is_absolute()
+        && path.parent().is_some()
+        && path.to_str().is_some_and(|s| !s.contains('\0'))
+        && lexical_normalize_path(path).as_os_str() == path.as_os_str()
+}
+
+pub fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+impl Claims {
+    fn validate(&self) -> io::Result<()> {
+        let mut ids = HashSet::new();
+        let mut identities = HashSet::new();
+        let mut paths = HashSet::new();
+        if !clean(&self.registry)
+            || self.revision > (1 << 53) - 1
+            || self.private_paths.iter().any(|p| !clean(p))
+        {
+            return Err(invalid());
+        }
+        for item in &self.claims {
+            if item.source_id.is_empty()
+                || item.source_id.chars().any(char::is_control)
+                || !ids.insert(&item.source_id)
+                || !identities.insert((item.dev, item.ino))
+                || !clean(&item.root)
+                || !paths.insert(&item.root)
+                || item
+                    .common_dir
+                    .as_ref()
+                    .is_some_and(|p| !clean(p) || !paths.insert(p))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn marker(&self, data: &[u8]) -> Marker {
+        Marker {
+            version: 1,
+            registry: self.registry.clone(),
+            revision: self.revision,
+            sha256: Sha256::digest(data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        }
+    }
+
+    /// Check both worktree and common directory before the first Git operation.
+    pub fn decision(&self, state: &Path, repo: &Repository) -> io::Result<ClaimDecision> {
+        let root = repo.path.canonicalize()?;
+        let state = state.canonicalize()?;
+        let protected = |p: &Path| {
+            overlaps(p, &state)
+                || overlaps(p, &self.registry)
+                || self.private_paths.iter().any(|path| overlaps(p, path))
+                || self.claims.iter().any(|item| {
+                    overlaps(p, &item.root)
+                        || item.common_dir.as_ref().is_some_and(|dir| overlaps(p, dir))
+                })
+        };
+        if protected(&root)
+            || protected(&repo.path)
+            || fs::symlink_metadata(&repo.path)?.is_symlink()
+        {
+            return Ok(ClaimDecision::Overlap);
+        }
+        // A renamed claimed folder may now be a parent of the configured root.
+        for ancestor in root.ancestors() {
+            let m = fs::metadata(ancestor)?;
+            if self
+                .claims
+                .iter()
+                .any(|item| (item.dev, item.ino) == (m.dev(), m.ino()))
+            {
+                return Ok(ClaimDecision::Overlap);
+            }
+        }
+        let common = common_dir(&root)?.ok_or_else(invalid)?;
+        Ok(if protected(&common) {
+            ClaimDecision::Overlap
+        } else {
+            ClaimDecision::Allow
+        })
+    }
+}
+
+fn private(metadata: &fs::Metadata) -> bool {
+    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+}
+
+fn read_private(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let f = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let m = f.metadata()?;
+    if !m.is_file() || m.nlink() != 1 || !private(&m) {
+        return Err(invalid());
+    }
+    read_bounded(f, LIMIT).map(Some)
+}
+
+fn marker(state: &Path) -> io::Result<Option<Marker>> {
+    let Some(data) = read_private(&state.join(REQUIRED))? else {
+        return match fs::symlink_metadata(state.join(PAYLOAD)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            _ => Err(invalid()),
+        };
+    };
+    let pin: Marker = serde_json::from_slice(&data)?;
+    if !private(&fs::symlink_metadata(state)?) || serde_json::to_vec(&pin)? != data {
+        return Err(invalid());
+    }
+    Ok(Some(pin))
+}
+
+/// Neither file present is the only backwards-compatible unconfigured state.
+pub fn load_claims(state: &Path) -> io::Result<Option<Claims>> {
+    let Some(pin) = marker(state)? else {
+        return Ok(None);
+    };
+    let data = read_private(&state.join(PAYLOAD))?.ok_or_else(invalid)?;
+    let claims: Claims = serde_json::from_slice(&data)?;
+    claims.validate()?;
+    if claims.marker(&data) != pin || serde_json::to_vec(&claims)? != data {
+        return Err(invalid());
+    }
+    Ok(Some(claims))
+}
+
+fn publish(state: &Path, runner: &LockGuard, name: &str, data: &[u8]) -> io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(state)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    if !runner.owns_path(&state.join("runner.lock")) {
+        return Err(invalid());
+    }
+    tmp.persist(state.join(name))?;
+    File::open(state)?.sync_all()
+}
+
+/// The daemon verifies registry authority and any detachments before calling.
+pub fn publish_claims(state: &Path, runner: &LockGuard, claims: &Claims) -> io::Result<()> {
+    if state.canonicalize()? != state
+        || !private(&fs::symlink_metadata(state)?)
+        || !runner.owns_path(&state.join("runner.lock"))
+    {
+        return Err(invalid());
+    }
+    claims.validate()?;
+    let data = serde_json::to_vec(claims)?;
+    if data.len() > LIMIT {
+        return Err(invalid());
+    }
+    let next = claims.marker(&data);
+    if let Some(before) = marker(state)? {
+        if before == next {
+            if read_private(&state.join(PAYLOAD))?.as_deref() == Some(&data) {
+                return Ok(());
+            }
+        } else {
+            if before.registry != next.registry
+                || next.revision <= before.revision
+                || load_claims(state)?.is_none()
+            {
+                return Err(invalid());
+            }
+            publish(state, runner, REQUIRED, &serde_json::to_vec(&next)?)?;
+        }
+    } else {
+        publish(state, runner, REQUIRED, &serde_json::to_vec(&next)?)?;
+    }
+    publish(state, runner, PAYLOAD, &data)?;
+    if load_claims(state)?.as_ref() != Some(claims) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub fn check_claims(state: &Path, repo: &Repository) -> Result<ClaimDecision, OwnershipError> {
+    match load_claims(state)? {
+        None => Ok(ClaimDecision::Allow),
+        Some(claims) => claims.decision(state, repo),
+    }
+}
+
+fn git_path(base: &Path, filename: &str, prefix: &str) -> io::Result<PathBuf> {
+    let bytes = read_regular_bounded(&base.join(filename), 8192)?;
+    let s = std::str::from_utf8(&bytes)
+        .map_err(|_| invalid())?
+        .trim_end_matches(['\n', '\r'])
+        .strip_prefix(prefix)
+        .ok_or_else(invalid)?;
+    if s.is_empty() || s.contains(['\n', '\r', '\0']) {
+        return Err(invalid());
+    }
+    let path = base.join(s);
+    let canonical = path.canonicalize()?;
+    if canonical != lexical_normalize_path(&path) || !canonical.is_dir() {
+        return Err(invalid());
+    }
+    Ok(canonical)
+}
+
+/// Read Git's local directory indirections without running Git against a
+/// potentially claimed root. Only absence of .git denotes an ordinary folder.
+pub fn common_dir(root: &Path) -> io::Result<Option<PathBuf>> {
+    let root = root.canonicalize()?;
+    let dotgit = root.join(".git");
+    let git = match fs::symlink_metadata(&dotgit) {
+        Ok(m) if m.is_dir() => dotgit,
+        Ok(m) if m.is_file() => git_path(&root, ".git", "gitdir: ")?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(invalid()),
+    };
+    let common = match fs::symlink_metadata(git.join("commondir")) {
+        Ok(m) if m.is_file() => git_path(&git, "commondir", "")?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => git.clone(),
+        _ => return Err(invalid()),
+    };
+    if !fs::symlink_metadata(git.join("HEAD"))?.is_file()
+        || !fs::symlink_metadata(common.join("objects"))?.is_dir()
+        || !fs::symlink_metadata(common.join("refs"))?.is_dir()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(common))
+}

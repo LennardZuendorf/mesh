@@ -1,4 +1,5 @@
 //! Durable status watermark and bounded replay. The caller serializes access with actor turns.
+pub use meshed_protocol::aggregate_states as aggregate;
 use meshed_protocol::{
     AggregateStateV1 as State, DeliveryResultV1, DestinationStatusV1, MAX_FRAME_SIZE, OperationId,
     RepoId, RepositoryPhaseV1, RepositoryStatusV1, StatusEventV1, StatusSnapshotV1,
@@ -327,23 +328,7 @@ pub fn classify_repository(
         State::Unavailable
     }
 }
-pub fn aggregate(states: impl IntoIterator<Item = State>) -> State {
-    fn rank(s: &State) -> u8 {
-        match s {
-            State::Unavailable => 0,
-            State::Blocked => 1,
-            State::Running => 2,
-            State::Paused => 3,
-            State::Partial => 4,
-            State::Pending => 5,
-            State::Synchronized => 6,
-        }
-    }
-    states
-        .into_iter()
-        .min_by_key(rank)
-        .unwrap_or(State::Unavailable)
-}
+
 /// Copy historical verification only for the identical complete target binding.
 pub fn retain_verification(
     previous: &DestinationStatusV1,
@@ -399,22 +384,25 @@ pub fn reconcile_observations(
     startup_stale: bool,
 ) {
     for repo in &mut next.repositories {
-        let Some(config) = registry.repositories.get(&repo.repository_id.0) else {
+        let paused = if let Some(config) = registry.repositories.get(&repo.repository_id.0) {
+            for destination in &mut repo.destinations {
+                if let Some(target) = config
+                    .targets
+                    .iter()
+                    .find(|t| t.id == destination.target_id.0)
+                {
+                    destination.binding = target_binding(config, target);
+                }
+            }
+            config.paused
+        } else if let Some(source) = registry.sources.get(&repo.repository_id.0) {
+            source.paused
+        } else {
             continue;
         };
-        let old = previous
-            .repositories
-            .iter()
-            .find(|r| r.repository_id == repo.repository_id);
-        for destination in &mut repo.destinations {
-            if let Some(target) = config
-                .targets
-                .iter()
-                .find(|t| t.id == destination.target_id.0)
-            {
-                destination.binding = target_binding(config, target);
-            }
-        }
+        let old = previous.repositories.iter().find(|r| {
+            r.repository_id == repo.repository_id && r.backup.is_some() == repo.backup.is_some()
+        });
         let same_binding = old.is_some_and(|r| {
             r.destinations.len() == repo.destinations.len()
                 && r.destinations
@@ -422,12 +410,14 @@ pub fn reconcile_observations(
                     .zip(&repo.destinations)
                     .all(|(a, b)| a.target_id == b.target_id && a.binding == b.binding)
         });
+        let mut matched = false;
         for destination in &mut repo.destinations {
             if let Some(prior) = old.and_then(|r| {
                 r.destinations.iter().find(|d| {
                     d.target_id == destination.target_id && d.binding == destination.binding
                 })
             }) {
+                matched = true;
                 let binding = destination.binding.clone();
                 retain_verification(prior, destination, &binding);
                 if same_binding || startup_stale {
@@ -436,21 +426,34 @@ pub fn reconcile_observations(
                 }
             }
         }
+        if matched
+            && let Some(local) = &mut repo.backup
+            && let Some(prior) = old.and_then(|r| r.backup.as_ref())
+        {
+            let label = local.label.clone();
+            local.clone_from(prior);
+            local.label = label;
+            if startup_stale || !same_binding {
+                local.pending = !paused;
+                repo.state = State::Unavailable;
+            }
+        }
         if !startup_stale && same_binding {
             let prior = old.expect("checked above");
-            repo.phase = prior.phase.clone();
-            repo.state = if config.paused
-                && repo.phase == RepositoryPhaseV1::Idle
-                && prior.state != State::Blocked
-            {
-                State::Paused
-            } else if !config.paused && prior.state == State::Paused {
-                // A paused snapshot cannot distinguish current evidence from restart history.
-                State::Unavailable
-            } else {
-                prior.state.clone()
-            };
-        } else if config.paused {
+            if repo.backup.is_none() || !paused {
+                repo.phase = prior.phase.clone();
+            }
+            repo.state =
+                if paused && repo.phase == RepositoryPhaseV1::Idle && prior.state != State::Blocked
+                {
+                    State::Paused
+                } else if !paused && prior.state == State::Paused {
+                    // A paused snapshot cannot distinguish current evidence from restart history.
+                    State::Unavailable
+                } else {
+                    prior.state.clone()
+                };
+        } else if paused {
             repo.state = State::Paused;
         }
     }
@@ -516,6 +519,171 @@ pub fn project_completion(
     };
 }
 
+/// Only exact read-back evidence for the current binding, commit and tree can
+/// establish success. Older receipts stay visible when a later attempt fails.
+pub fn project_backup(
+    reg: &crate::registry::Registry,
+    source: &meshed_protocol::backup::Source,
+    save: Option<&meshed_core::backup::history::Save>,
+    attempts: &[crate::delivery::Attempt],
+) -> meshed_protocol::RepositoryStatusV1 {
+    project_backup_counts(
+        reg,
+        source,
+        save,
+        attempts,
+        &[],
+        save.map_or(0, |s| s.held.len()),
+        |_| true,
+    )
+}
+
+pub(crate) fn project_backup_counts(
+    reg: &crate::registry::Registry,
+    source: &meshed_protocol::backup::Source,
+    save: Option<&meshed_core::backup::history::Save>,
+    attempts: &[crate::delivery::Attempt],
+    unreadable: &[meshed_protocol::TargetId],
+    held: usize,
+    is_running: impl Fn(&meshed_protocol::TargetId) -> bool,
+) -> meshed_protocol::RepositoryStatusV1 {
+    use crate::delivery::{Phase, fingerprint};
+    use meshed_protocol::{
+        DeliveryResultV1 as Result, RepoId, RepositoryPhaseV1, TargetBindingV1, backup::*,
+    };
+    let mut verified = 0;
+    let mut phase = RepositoryPhaseV1::Idle;
+    let mut blocked = false;
+    let mut destinations = Vec::new();
+    for b in reg
+        .bindings
+        .values()
+        .filter(|b| b.source_id == source.source_id)
+    {
+        let profile = &reg.profiles[&b.profile_id.0];
+        let fingerprint = fingerprint(profile, b);
+        // The delivery receipt pins the remote. Retaining status across a
+        // registry change also requires the same source and capture policy.
+        use sha2::{Digest, Sha256};
+        let identity = reg
+            .sources
+            .get(&source.source_id.0)
+            .map(|r| (r.dev, r.ino, &r.common_dir));
+        let status_inputs = (
+            &fingerprint,
+            &source.path,
+            &source.mode,
+            &source.exclusions,
+            identity,
+        );
+        let status_pin =
+            Sha256::digest(serde_json::to_vec(&status_inputs).expect("binding serializes"));
+        let attempt = attempts.iter().find(|a| a.target == b.binding_id);
+        let mismatch = attempt.is_some_and(|a| !a.same_destination(b));
+        let attempt = attempt.filter(|a| !mismatch && a.fingerprint == fingerprint);
+        // A crash can leave an in-flight record. Only a live worker counts
+        // as activity. A push takes precedence over checking another copy.
+        if !source.paused
+            && is_running(&b.binding_id)
+            && let Some(a) = attempt
+        {
+            match a.phase {
+                Phase::Pushing => phase = RepositoryPhaseV1::Pushing,
+                Phase::Checking if phase == RepositoryPhaseV1::Idle => {
+                    phase = RepositoryPhaseV1::Verifying
+                }
+                _ => {}
+            }
+        }
+        let last = attempt
+            .and_then(|a| a.last.as_ref())
+            .filter(|r| r.fingerprint == fingerprint);
+        // A newer save supersedes a receipt, but it does not fix a failed
+        // destination. Keep the last failure visible during its next check.
+        let (latest_result, reason) = match attempt {
+            _ if mismatch || unreadable.contains(&b.binding_id) => {
+                blocked = true;
+                (Result::Blocked, Some("review destination".into()))
+            }
+            Some(a) if a.phase == Phase::Failed || a.reason.is_some() => {
+                blocked = true;
+                let reason = match a.reason {
+                    Some(
+                        BackupError::SignInRequired
+                        | BackupError::AccessDenied
+                        | BackupError::Unauthorized,
+                    ) => "sign in again",
+                    Some(
+                        BackupError::IdentityMismatch
+                        | BackupError::Collision
+                        | BackupError::Conflict
+                        | BackupError::NotEmpty
+                        | BackupError::Unverified,
+                    ) => "review destination",
+                    _ => "delivery failed",
+                };
+                (Result::Blocked, Some(reason.to_string()))
+            }
+            Some(a)
+                if a.phase == Phase::Verified
+                    && last.zip(save).is_some_and(|(r, s)| {
+                        a.tip == s.commit && r.commit == s.commit && r.tree == s.tree
+                    }) =>
+            {
+                verified += 1;
+                (Result::Delivered, None)
+            }
+            _ => (Result::NotAttempted, None),
+        };
+        let last_verified_at = last.and_then(|r| {
+            time::OffsetDateTime::from_unix_timestamp(r.verified_at.try_into().ok()?)
+                .ok()?
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        });
+        destinations.push(DestinationStatusV1 {
+            target_id: b.binding_id.clone(),
+            role: Some(b.role),
+            label: Some(profile.label.clone()),
+            enabled: true,
+            latest_result,
+            reason,
+            last_verified_sha: last.map(|r| r.commit.clone()),
+            last_verified_at,
+            binding: TargetBindingV1 {
+                fingerprint: status_pin.iter().map(|b| format!("{b:02x}")).collect(),
+            },
+        });
+    }
+    destinations.sort_by_key(|d| d.role != Some(Role::Primary));
+    let state = if source.paused {
+        State::Paused
+    } else if verified > 0 && verified == destinations.len() && held == 0 {
+        State::Synchronized
+    } else if verified > 0 {
+        State::Partial
+    } else if blocked || held > 0 {
+        State::Blocked
+    } else {
+        State::Pending
+    };
+    meshed_protocol::RepositoryStatusV1 {
+        repository_id: RepoId(source.source_id.0.clone()),
+        phase,
+        state,
+        destinations,
+        backup: Some(BackupStatus {
+            label: source.label.clone(),
+            commit: save.map(|s| s.commit.clone()),
+            saved_at: save.map(|s| s.time),
+            pending: save.is_none(),
+            held,
+            excluded: None,
+            problem: None,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod projection_tests {
     use super::*;
@@ -551,6 +719,7 @@ mod projection_tests {
             paused: c.paused,
             current_operation: None,
             repositories: vec![RepositoryStatusV1 {
+                backup: None,
                 repository_id: RepoId("repo".into()),
                 phase: RepositoryPhaseV1::Idle,
                 state: State::Unavailable,
@@ -558,6 +727,8 @@ mod projection_tests {
                     .targets
                     .iter()
                     .map(|t| DestinationStatusV1 {
+                        role: None,
+                        label: None,
                         target_id: TargetId(t.id.clone()),
                         enabled: t.enabled,
                         latest_result: DeliveryResultV1::NotAttempted,
@@ -572,9 +743,9 @@ mod projection_tests {
     }
     fn registry(c: Repository) -> Registry {
         Registry {
-            version: 2,
             revision: 1,
             repositories: BTreeMap::from([("repo".into(), c)]),
+            ..Default::default()
         }
     }
     #[test]

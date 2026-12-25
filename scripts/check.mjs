@@ -4,6 +4,7 @@
 //   check.mjs spec|lint|test|test-macos|e2e   one CI job ($PLAN from changes.mjs, else all of it)
 //   check.mjs [--all] [--base <ref>]          what a pull request runs for your changes
 import {execFileSync} from 'node:child_process';
+import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {PARTS, ROOT, changedFiles, detect, outputs} from './changes.mjs';
 
@@ -30,6 +31,14 @@ function shared(engine) {
   run('node', ['--test', 'repo-sync.test.mjs'], {MESHED_ENGINE: engine});
 }
 
+function headless() {
+  run('cargo', ['build', '--locked', '-p', 'meshed-cli', '-p', 'meshed-daemon']);
+  const debug = resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target', 'debug');
+  const pair = [resolve(debug, 'mesh'), resolve(debug, 'meshed-daemon')];
+  run('python3', ['tests/cli-daemon.py', ...pair]);
+  run('python3', ['tests/backup-daemon.py', ...pair, resolve(debug, 'meshed')]);
+}
+
 export const jobs = {
   spec() {
     const tool = ['vibe', 'vibe-spec'].find(has);
@@ -51,6 +60,7 @@ export const jobs = {
     if (plan.scripts) run('node', ['--test', 'scripts/changes.test.mjs']);
     if (plan.rust) cargoTest();
     if (plan.parity) shared('rust');
+    if (plan.headless) headless();
     if (plan.js) shared('js');
     if (plan.panel) run('node', ['--test', 'crates/meshed-menu-bar/tests/panel.test.mjs']);
     if (plan.brew) run('sh', ['packaging/homebrew/render.test.sh']);

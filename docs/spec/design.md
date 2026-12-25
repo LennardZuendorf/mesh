@@ -88,13 +88,13 @@ components:
 
 ## Overview
 
-Mesh uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
+Mesh uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. The installed Rust CLI and the macOS status preview are separate surfaces.
 
 The user selected the cyberpunk direction and the grey three-node mark. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
 
 ### Identity
 
-Use the [grey three-node tile](../../crates/meshed-menu-bar/ui/icon.svg) for the application icon and dark panels. Use the [light tile](../../crates/meshed-menu-bar/ui/icon-light.svg) for light panels. Use the [three-node glyph](../../crates/meshed-menu-bar/icons/mesh.svg) as the monochrome macOS menu bar template. Add an exclamation mark to the template for attention states. Keep the wordmark out of small icons.
+Use the [blue tile](../assets/icon.svg) and [light variant](../assets/icon-light.svg) in the README. Use the [grey three-node tile](../../crates/meshed-menu-bar/ui/icon.svg) for the application icon and dark panels. Use the [light tile](../../crates/meshed-menu-bar/ui/icon-light.svg) for light panels. Use the [three-node glyph](../../crates/meshed-menu-bar/icons/mesh.svg) as the monochrome macOS menu bar template. Add an exclamation mark to the template for attention states. Keep the wordmark out of small icons.
 
 ## Colors
 
@@ -157,9 +157,19 @@ The theme never changes authorization, status precedence, preview/apply semantic
 
 ## Status surfaces
 
-The terminal and macOS clients read the same daemon state. Show pending local changes, each backup destination with its last verified time, remote access, conflicts to review and files that are not backed up separately. Show stale state and the reason for a failure in text. The first view fits the most important state and last verified time, with details one action away.
+Use **Mesh** for the product and **Data Mesh** for the folders, repositories, versions and access a person manages. Use **backup** for saving and recovering copies. Name the local tool interface **File MCP** and the remote gateway **File Bridge**. Show access as a separate permission from storage.
+
+The CLI starts with a named destination and account. Use **Back up files** for a folder or repository and offer **Two-way Git sync** only for repositories. Show what will be created and who can read it before **Enable backup**. Make exclusions, unknown access and actions to reconnect an account explicit. Keep Git details available on request.
+
+The terminal and macOS clients read the same daemon state. Distinguish **Saved locally** from **Verified** at a named location. Show pending local changes, each backup destination with its last verified time, remote access, conflicts to review and files that are not backed up separately. Show stale state and the reason for a failure in text. The first view fits the most important state and last verified time, with details one action away.
 
 The Rust TUI follows the user's terminal palette and keeps every state readable with colors disabled. The menu bar uses a simplified template icon, an accessible status name and compact native labels. Closing either client leaves the service running.
+
+### GitHub setup wizard
+
+Offer **GitHub App**, **GitHub CLI account** and **Dedicated SSH key**. Explain the bot option and the identity that will appear on GitHub. Show the owner, repository access, setup permissions, ongoing permissions, affected sources and exact destination before confirmation. Separate identity authorization from enabling backup. Make cancel, retry and reconnect available without losing a saved version. Never display a secret in status or diagnostics.
+
+Label **Saved locally**, **Waiting for access** and **Verified** independently. Name the affected location and the next action. Present a local Mesh commit label separately from the account or app that sent it. Preserve an accessible keyboard path and equivalent noninteractive review using non-secret references.
 
 ## Feature Design Index
 

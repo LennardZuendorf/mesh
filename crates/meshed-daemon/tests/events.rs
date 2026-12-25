@@ -208,6 +208,8 @@ fn classification_preserves_partial_and_stale_evidence() {
     };
     let target = |id: &str, result| Destination {
         target_id: TargetId(id.into()),
+        label: None,
+        role: None,
         enabled: true,
         latest_result: result,
         reason: None,
@@ -218,6 +220,7 @@ fn classification_preserves_partial_and_stale_evidence() {
         },
     };
     let mut repo = RepositoryStatusV1 {
+        backup: None,
         repository_id: RepoId("repo".into()),
         phase: RepositoryPhaseV1::Idle,
         state: AggregateStateV1::Unavailable,

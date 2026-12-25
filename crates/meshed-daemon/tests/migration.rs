@@ -55,9 +55,9 @@ async fn preview_never_creates_or_deletes_probe_refs() {
         cancellation: CancellationToken::new(),
     };
     let registry = Registry {
-        version: 2,
         revision: 0,
         repositories: Default::default(),
+        ..Default::default()
     };
     let preview = meshed_daemon::migration::preview_v1(
         &serde_json::to_vec(&input).unwrap(),

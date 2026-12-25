@@ -58,7 +58,7 @@ fn oid(b: &[u8]) -> Result<String, String> {
     }
     Ok(s.into())
 }
-fn exact_advertised_oid(output: &[u8], target_ref: &str) -> Result<String, String> {
+pub(crate) fn exact_advertised_oid(output: &[u8], target_ref: &str) -> Result<String, String> {
     let mut found = None;
     for line in output
         .split(|b| *b == b'\n')
