@@ -412,25 +412,35 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
         read_frame::<_, ServerFrameV1>(&mut client).await.unwrap(),
         ServerFrameV1::Authenticated { .. }
     ));
-    write_frame(
-        &mut client,
-        &ClientFrameV1::Request(RequestV1 {
-            version: VERSION,
-            request_id: RequestId("status".into()),
-            idempotency_key: None,
-            command: CommandV1::Status,
-        }),
-    )
+    // Phases are published through a queue, so the hook can run before they show.
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            write_frame(
+                &mut client,
+                &ClientFrameV1::Request(RequestV1 {
+                    version: VERSION,
+                    request_id: RequestId("status".into()),
+                    idempotency_key: None,
+                    command: CommandV1::Status,
+                }),
+            )
+            .await
+            .unwrap();
+            let snapshot = match read_frame::<_, ServerFrameV1>(&mut client).await.unwrap() {
+                ServerFrameV1::Response(r) => match r.result.unwrap() {
+                    CommandResultV1::Status(s) => s,
+                    _ => panic!("expected status"),
+                },
+                _ => panic!("expected response"),
+            };
+            if snapshot.repositories[0].state == AggregateStateV1::Running {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
     .await
-    .unwrap();
-    let snapshot = match read_frame::<_, ServerFrameV1>(&mut client).await.unwrap() {
-        ServerFrameV1::Response(r) => match r.result.unwrap() {
-            CommandResultV1::Status(s) => s,
-            _ => panic!("expected status"),
-        },
-        _ => panic!("expected response"),
-    };
-    assert_eq!(snapshot.repositories[0].state, AggregateStateV1::Running);
+    .expect("running state was not published");
     write_frame(
         &mut client,
         &ClientFrameV1::SubscribeConfirmed {
@@ -439,16 +449,28 @@ async fn writer_timer_runs_after_client_exit_and_runs_again() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        tokio::time::timeout(
+    // The writer keeps reporting progress, so events published after the status
+    // reply arrive first, in order; the confirmation then carries the latest state.
+    let mut latest = snapshot;
+    loop {
+        let frame = tokio::time::timeout(
             Duration::from_secs(3),
-            read_frame::<_, ServerFrameV1>(&mut client)
+            read_frame::<_, ServerFrameV1>(&mut client),
         )
         .await
         .unwrap()
-        .unwrap(),
-        ServerFrameV1::Subscribed(snapshot)
-    );
+        .unwrap();
+        match frame {
+            ServerFrameV1::Event(event) => {
+                assert_eq!(event.sequence, latest.sequence + 1);
+                latest = event.status;
+            }
+            frame => {
+                assert_eq!(frame, ServerFrameV1::Subscribed(latest));
+                break;
+            }
+        }
+    }
     drop(client);
     std::fs::write(&release, "release").unwrap();
     let path = runtime.join("operations.json");
