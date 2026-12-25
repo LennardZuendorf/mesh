@@ -33,7 +33,8 @@ h1 { margin: 0 0 4px; font-size: 15px; line-height: 18px; font-weight: 650; lett
 .header-status { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 12px; }
 #attention { color: var(--attention); }
 .connection { align-self: flex-start; margin-top: 3px; color: var(--connection); font-size: 12px; white-space: nowrap; }
-.connection:not(:empty)::before { content: ''; display: inline-block; width: 6px; height: 6px; background: var(--connection); border-radius: 50%; margin: 0 5px 1px 0; }
+.connection.scheduled { color: var(--muted); }
+.connection:not(.scheduled):not(:empty)::before { content: ''; display: inline-block; width: 6px; height: 6px; background: var(--connection); border-radius: 50%; margin: 0 5px 1px 0; }
 .repositories { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px 12px; }
 .empty { color: var(--muted); padding: 18px 8px 20px; }
 details { background: var(--card); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 7px; overflow: hidden; }

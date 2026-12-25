@@ -1,5 +1,87 @@
 # Mesh menu bar preview
 
+## Scheduled backups on this Mac
+
+The local beta reads version 1 sync results from the existing scheduled writer.
+It does not start a daemon, change the LaunchAgent or run Git. Closing the menu
+bar leaves the schedule running. Build on a Mac with the pinned Rust toolchain,
+Python 3 and Xcode command line tools.
+
+```sh
+python3 -B packaging/macos/test_build.py
+python3 packaging/macos/build.py --scheduled
+```
+
+The script signs the app and its private `meshed` CLI ad hoc, checks both
+executables without a window, creates a native DMG with an Applications link
+and verifies the image. It prints paths to the DMG, its SHA-256 file and a
+local Homebrew cask. The beta package is `0.2.2-beta.5`. Its numeric bundle
+version is `0.2.2`, and the embedded tools report the workspace source version.
+The installed plist records both `MeshPackageVersion` and `MeshSourceVersion`.
+
+For the default Cargo target directory on Apple Silicon, check the image and
+install the app through a fresh local Homebrew tap. Substitute `x86_64` for
+`aarch64` on Intel. Stop if the tap already exists.
+
+```sh
+(cd target && shasum -a 256 -c Mesh-0.2.2-beta.5-aarch64-apple-darwin.dmg.sha256)
+brew tap-new --no-git mesh-local/beta &&
+  cp -n target/Casks/mesh-app.rb "$(brew --repository mesh-local/beta)/Casks/" &&
+  brew trust --cask mesh-local/beta/mesh-app &&
+  brew install --cask mesh-local/beta/mesh-app
+codesign --verify --deep --strict /Applications/Mesh.app
+/Applications/Mesh.app/Contents/MacOS/meshed-menu-bar --check-assets
+```
+
+The cask depends on the existing `LennardZuendorf/tap/mesh` formula for the
+public CLI. Only the formula owns the command on PATH. Alternatively, open
+the verified DMG and drag Mesh to Applications. Use just one install method.
+There is no Developer ID signature or Apple notarization. Leave Gatekeeper
+enabled. If macOS blocks first launch, verify the source and checksum before
+using **System Settings → Privacy & Security → Open Anyway**.
+
+The local cask points to a file on this Mac. To replace a local beta, quit
+the app, rebuild, update the cask copy in the local tap and run
+`brew reinstall --cask mesh-local/beta/mesh-app`.
+To remove the cask, quit the app and run `brew uninstall --cask mesh-app`.
+The app has no uninstall hook for backup data or the schedule.
+
+Public distribution is separate. A future stable release can prepare a cask
+with `python3 packaging/homebrew/render_cask.py DIST OUT VERSION` once both
+native DMGs and their `SHA256SUMS` are available. The shared tap requires
+distinct tokens for its formula and cask. Register `mesh-app` in the tap and
+integrate the stable renderer before advertising installation from the tap.
+
+## Reading scheduled reports
+
+The scheduled build reads the version 1 configuration at `~/.config/repo-sync/repos.json`
+and up to 64 KiB from the end of the LaunchAgent output file
+`~/Library/Logs/repo-sync/scheduler.log` every ten seconds and on wake. It requires the
+standard Rust LaunchAgent at `~/Library/LaunchAgents/com.lennarddib.repo-sync.plist`.
+The reader checks the file against the rendered job for the default locations
+and shows unavailable for any custom job. It never loads or changes the job.
+Manual runs and dry runs in the per-repository logs are ignored.
+The first cycle after a configuration edit may have loaded the old settings.
+Mesh requires two fetch starts for each repository in the visible log after
+the last configuration or LaunchAgent change. A new or rotated log can
+therefore show unavailable until the second cycle. The IDs `scheduler` and `scheduler-error` conflict with
+the job's log names and are unsupported by the bridge.
+Only two successful pushes of the same commit in one cycle count as synchronized.
+A push result describes the last report. It cannot confirm later edits or remote changes.
+A new fetch starts a new cycle, and a dry run cannot refresh a delivery.
+
+A missing log, an unfinished line, a newer scheduler error, or a report older than
+20 minutes (one interval plus five minutes) makes the result unavailable. A cycle that has started but still awaits a push result shows Pending.
+A fetch failure blocks the cycle. One accepted push and one failed push
+produce partial delivery. The panel omits raw errors, URLs, paths and Git hashes.
+It works without a daemon. To inspect the same model without opening a window, run
+
+```sh
+/Applications/Mesh.app/Contents/MacOS/meshed-menu-bar --scheduled-status
+```
+
+## Daemon preview
+
 Run `python3 packaging/macos/build.py` from the repository root on a Mac with
 the pinned Rust toolchain, Python 3 and Xcode command line tools. The build uses
 the locked release profile and Tauri's custom protocol. It needs no Tauri CLI.

@@ -26,6 +26,7 @@ pub struct FeedSettings {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedState {
+    Scheduled(crate::menu::StatusModel),
     Unavailable { last: Option<StatusSnapshotV1> },
     Current(StatusSnapshotV1),
 }

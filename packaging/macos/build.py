@@ -1,5 +1,8 @@
 """Build and smoke-test a native, ad hoc signed Mesh preview on macOS."""
 
+import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,13 +16,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "crates/meshed-menu-bar"
 BINARY = "meshed-menu-bar"
+SCHEDULED_VERSION = "0.2.2-beta.5"
 
 
 def run(*args, cwd=ROOT, **kwargs):
     return subprocess.run(args, cwd=cwd, check=True, **kwargs)
 
 
-def assemble(app, binary, version):
+def assemble(app, binary, version, cli=None):
     config = json.loads((CRATE / "tauri.conf.json").read_text())
     info = plistlib.loads((CRATE / "Info.plist").read_bytes())
     icon = CRATE / next(i for i in config["bundle"]["icon"] if i.endswith(".icns"))
@@ -36,56 +40,152 @@ def assemble(app, binary, version):
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir()
+    if cli is not None:
+        numeric = SCHEDULED_VERSION.split("-")[0]
+        info.update(CFBundleShortVersionString=numeric, CFBundleVersion=numeric,
+                    MeshPackageVersion=SCHEDULED_VERSION, MeshSourceVersion=version)
+        private_cli = contents / "MacOS/meshed"
+        shutil.copy(cli, private_cli)
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", private_cli)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy(binary, contents / "MacOS" / BINARY)
     shutil.copy(icon, contents / "Resources" / icon.name)
     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
 
 
-def check(app, version):
+def check(app, version, scratch, scheduled=False):
     run("codesign", "--verify", "--deep", "--strict", app)
     contents = app / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
+    numeric = SCHEDULED_VERSION.split("-")[0] if scheduled else version
     if (info["LSUIElement"] is not True or info["CFBundleIdentifier"] != "com.meshed.status"
-            or info["CFBundleVersion"] != version or info["CFBundleShortVersionString"] != version
+            or info["CFBundleVersion"] != numeric or info["CFBundleShortVersionString"] != numeric
             or info["CFBundleExecutable"] != BINARY):
         raise SystemExit("Incorrect accessory metadata")
     icon = contents / "Resources" / info["CFBundleIconFile"]
     if icon.read_bytes() != (CRATE / "icons/Mesh.icns").read_bytes():
         raise SystemExit("Unexpected app icon")
-    run("iconutil", "-c", "iconset", icon, "-o", app.parent / "Mesh.iconset")
+    run("iconutil", "-c", "iconset", icon, "-o", scratch / "Mesh.iconset")
     # No AppKit startup, GUI automation, user runtime, or daemon connection.
     executable = contents / "MacOS" / BINARY
     run("lipo", executable, "-verify_arch", platform.machine())
-    result = run(executable, "--check-assets", timeout=15, cwd=app.parent,
-                 env={"HOME": str(app.parent)}, text=True, stdout=subprocess.PIPE)
+    result = run(executable, "--check-assets", timeout=15, cwd=scratch,
+                 env={"HOME": str(scratch)}, text=True, stdout=subprocess.PIPE)
     if result.stdout.strip() != f"Mesh {version}":
-        raise SystemExit("Bundle version does not match the embedded app")
+        raise SystemExit("Source version does not match the embedded app")
+    if scheduled:
+        if info["MeshPackageVersion"] != SCHEDULED_VERSION or info["MeshSourceVersion"] != version:
+            raise SystemExit("Incorrect beta package metadata")
+        check_scheduled(executable, scratch)
+        cli = contents / "MacOS/meshed"
+        run("codesign", "--verify", "--strict", cli)
+        run("lipo", cli, "-verify_arch", platform.machine())
+        result = run(cli, "--version", timeout=15, cwd=scratch, env={"HOME": str(scratch)},
+                     text=True, stdout=subprocess.PIPE)
+        if result.stdout.strip() != f"meshed {version}":
+            raise SystemExit("Embedded CLI version does not match the app")
+
+
+def check_scheduled(executable, scratch):
+    # The preview and scheduled builds share assets. Check the actual reader.
+    home = scratch.resolve() / "fixture"
+    config = home / ".config/repo-sync/repos.json"
+    logs = home / "Library/Logs/repo-sync"
+    config.parent.mkdir(parents=True)
+    logs.mkdir(parents=True)
+    ids = ("first", "second")
+    config.write_text(json.dumps({"version": 1, "repos": [
+        {"id": key, "path": str(home / key), "branch": "main", "commitMessage": "chore: sync",
+         "remotes": [{"name": name, "url": str(home / name)} for name in ("origin", "mirror")]}
+        for key in ids]}))
+    os.utime(config, (1, 1))
+    writer = home / ".local/share/repo-sync/meshed"
+    writer.parent.mkdir(parents=True)
+    shutil.copy(executable.with_name("meshed"), writer)
+    job = home / "Library/LaunchAgents/com.lennarddib.repo-sync.plist"
+    job.parent.mkdir(parents=True)
+    rendered = run(writer, "--config", config, "--state-dir", home / ".local/state/repo-sync",
+                   "--log-dir", logs, "--render-launch-agent", env={"HOME": str(home)},
+                   timeout=15, stdout=subprocess.PIPE)
+    job.write_bytes(rendered.stdout)
+    os.utime(job, (1, 1))
+    stamp = datetime.now(timezone.utc).isoformat()
+    for key in ids:
+        lines = [f"{stamp} {key}: {remote}{action} OK {'a' * 40}\n"
+                 for action in (" fetch", "") for remote in ("origin", "mirror")]
+        with (logs / "scheduler.log").open("a") as out:
+            out.writelines(lines)
+            out.writelines(lines)
+    result = run(executable, "--scheduled-status", cwd=home,
+                 env={"HOME": str(home), "MESH_MENU_BAR_PREVIEW_RUNTIME": "invalid-relative"},
+                 timeout=15, text=True, stdout=subprocess.PIPE)
+    rejected = subprocess.run([executable, "--runtime", str(home)], cwd=home, env={"HOME": str(home)},
+                              timeout=15, text=True, capture_output=True)
+    if rejected.returncode == 0 or "--scheduled-status" not in rejected.stderr:
+        raise SystemExit("Scheduled app accepted daemon preview arguments")
+    status = json.loads(result.stdout)
+    if (not status["scheduled"] or status["aggregate"] != "Synchronized"
+            or [r["name"] for r in status["repositories"]] != ["First", "Second"]):
+        raise SystemExit("Packaged app did not read both scheduled reports")
+
+
+def build_binary(package, name, *options):
+    # Use Cargo's reported artifact even with a configured build target.
+    build = run("cargo", "build", "--release", "--locked", "-p", package, "--bin", name,
+                *options, "--message-format=json-render-diagnostics", stdout=subprocess.PIPE)
+    messages = (json.loads(line) for line in build.stdout.splitlines())
+    binary, = (m["executable"] for m in messages
+               if m["reason"] == "compiler-artifact" and m["executable"])
+    return binary
+
+
+def scheduled_dmg(stage, target, binary, version):
+    triple = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}[platform.machine()]
+    volume = stage / "volume"
+    app = volume / "Mesh.app"
+    assemble(app, binary, version, cli=build_binary("meshed-cli", "meshed"))
+    check(app, version, stage, scheduled=True)
+    (volume / "Applications").symlink_to("/Applications")
+    image = stage / f"Mesh-{SCHEDULED_VERSION}-{triple}.dmg"
+    run("hdiutil", "create", "-volname", "Mesh", "-srcfolder", volume,
+        "-format", "UDZO", "-fs", "HFS+", image)
+    run("hdiutil", "verify", image)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    checksum = image.with_suffix(".dmg.sha256")
+    checksum.write_text(f"{digest}  {image.name}\n")
+    output = image.replace(target / image.name)
+    checksum.replace(target / checksum.name)
+    run(sys.executable, ROOT / "packaging/homebrew/render_cask.py",
+        target, target, SCHEDULED_VERSION, "--local", triple)
+    print(output)
+    print(target / checksum.name)
+    print(target / "Casks/mesh-app.rb")
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scheduled", action="store_true",
+                        help="Package the scheduled-log reader as a local beta DMG and cask")
+    args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("Mesh.app requires a macOS build host")
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--no-deps", stdout=subprocess.PIPE).stdout)
     version = next(p["version"] for p in metadata["packages"] if p["name"] == BINARY)
     target = Path(metadata["target_directory"])
-    # Use Cargo's reported artifact even when the checkout has a configured build target.
-    build = run("cargo", "build", "--release", "--locked", "-p", BINARY, "--bin", BINARY,
-                "--features", "tauri/custom-protocol", "--message-format=json-render-diagnostics",
-                stdout=subprocess.PIPE)
-    messages = (json.loads(line) for line in build.stdout.splitlines())
-    binary, = (m["executable"] for m in messages
-               if m["reason"] == "compiler-artifact" and m["executable"])
+    features = "tauri/custom-protocol" + (",scheduled-logs" if args.scheduled else "")
+    binary = build_binary(BINARY, BINARY, "--features", features)
     output = target / f"Mesh-{version}-{platform.machine()}.zip"
     with tempfile.TemporaryDirectory(dir=target) as folder:
         stage = Path(folder)
+        if args.scheduled:
+            return scheduled_dmg(stage, target, binary, version)
         app = stage / "Mesh.app"
         assemble(app, binary, version)
         archive = stage / output.name
         run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", app, archive)
         run("ditto", "-x", "-k", archive, stage / "check")
-        check(stage / "check/Mesh.app", version)
+        check(stage / "check/Mesh.app", version, stage)
         os.replace(archive, output)
     print(output)
 

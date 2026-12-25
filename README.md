@@ -27,7 +27,7 @@ These features are planned. They don’t ship in the current release.
 
 [Product direction](docs/spec/product.md#direction) · [Delivery order](docs/spec/plan.md#feature-sequence) · [Conflict rules](docs/spec/tech-conflicts.md)
 
-The [macOS menu bar preview](packaging/macos/README.md) can be built and tested with a matching daemon in an isolated account. It is separate from the Homebrew CLI.
+The [macOS menu bar beta](packaging/macos/README.md) shows the latest reported deliveries from the existing 15-minute schedule. Build the local DMG with `python3 packaging/macos/build.py --scheduled`. The app reads local reports and never runs sync. The separate daemon preview is for isolated testing.
 
 ## Configure and run
 

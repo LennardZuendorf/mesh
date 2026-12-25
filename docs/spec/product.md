@@ -2,7 +2,7 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 # Mesh — Product
@@ -60,7 +60,7 @@ The operator approved this direction on 2026-12-23. It replaces the application 
 - One CLI configures everything: folders, destinations, access, pause and resume, status, history, restore and conflicts.
 - The macOS menu bar and a small terminal UI show the state of each folder and destination. They are read-only. Closing them leaves backup running.
 
-The application embraces a cyberpunk identity built around the selected angular circuit **M** and squared wordmark. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
+The application embraces a cyberpunk identity built around the grey three-node mark. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
 
 ## Existing Git repositories
 

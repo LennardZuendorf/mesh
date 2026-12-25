@@ -5,7 +5,7 @@ name: Mesh
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
-updated: 2026-12-23
+updated: 2026-12-25
 colors:
   primary: "#35E7FF"
   secondary: "#F36BFF"
@@ -90,11 +90,11 @@ components:
 
 Mesh uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
 
-The user selected the cyberpunk direction and the angular circuit **M**. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
+The user selected the cyberpunk direction and the grey three-node mark. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
 
 ### Identity
 
-Use the angular **M**, circuit motif and squared lowercase `mesh` wordmark from the [selected concept](assets/meshed-logo-circuit-concept.png). The saved image is a concept sheet generated with the built-in image tool, not a production icon or vector master. Redraw the chosen mark as a vector and make an optically simplified monochrome variant for the menu bar; remove interior detail that merges at small sizes. Keep the wordmark out of tiny icons.
+Use the [grey three-node tile](../../crates/meshed-menu-bar/ui/icon.svg) for the application icon and dark panels. Use the [light tile](../../crates/meshed-menu-bar/ui/icon-light.svg) for light panels. Use the [three-node glyph](../../crates/meshed-menu-bar/icons/mesh.svg) as the monochrome macOS menu bar template. Add an exclamation mark to the template for attention states. Keep the wordmark out of small icons.
 
 ## Colors
 

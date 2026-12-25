@@ -7,7 +7,7 @@ process.env.TZ = 'America/Los_Angeles';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 
-const { isNewerRevision, formatVerification, repositorySummary, statusAnnouncement } =
+const { isNewerRevision, formatVerification, repositorySummary, statusAnnouncement, statusHeading } =
   await import('../ui/status.mjs');
 
 test('revision rejects late, duplicate and out-of-order status', () => {
@@ -110,4 +110,40 @@ test('unknown verification time does not erase current or previous delivery', as
     const d = { enabled: true, outcome, hasVerification: true, verifiedAtMs: null };
     assert.equal(detailText(d, 61000), 'Verification time unavailable');
   }
+});
+
+test('scheduled reports identify the source even when the log is unavailable', () => {
+  const normal = { connected: true, aggregate: 'Synchronized', attentionCount: 0, repositories: [] };
+  const scheduled = { ...normal, scheduled: true };
+  assert.equal(statusHeading(normal).source, 'Connected');
+  assert.equal(statusHeading(scheduled).source, 'Scheduled');
+  assert.equal(statusHeading(scheduled).summary, 'Last report · Synchronized');
+  assert.equal(statusAnnouncement(scheduled, normal), 'Scheduled. Last report · Synchronized');
+  const partial = { ...scheduled, aggregate: 'Partial', attentionCount: 1 };
+  assert.equal(statusAnnouncement(partial, scheduled), 'Scheduled. Last report · Partial. 1 repository needs attention');
+  const offline = { ...scheduled, connected: false, aggregate: 'Unavailable' };
+  assert.equal(statusAnnouncement(offline, partial), 'Scheduled. Unavailable');
+  assert.match(statusHeading(offline).empty, /reports unavailable/i);
+  assert.match(statusHeading({ ...offline, scheduled: false }).empty, /daemon/i);
+});
+
+test('scheduled status separates successful deliveries from later failures and stale reports', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  const now = Date.parse('2026-01-15T12:06:00Z');
+  const delivery = { enabled: true, outcome: 'Synchronized', verifiedAtMs: now - 360000 };
+  const repo = { state: 'Synchronized', phase: 'Idle', enabledCount: 2, destinations: [delivery], oldestVerifiedAtMs: delivery.verifiedAtMs };
+  assert.equal(repositorySummary(repo, now, true), '2 destinations | Reported 6m ago');
+  assert.equal(repositorySummary({ ...repo, stale: true }, now, true), 'Stale | 2 destinations | Reported 6m ago');
+  const failure = { ...delivery, outcome: 'Failed', reason: 'fetch failed' };
+  assert.equal(repositorySummary({ ...repo, state: 'Partial', destinations: [delivery, failure] }, now, true), '2 destinations | 1 issue');
+  assert.equal(detailText(failure, now, true), 'fetch failed | Last delivery 6m ago | 04:00');
+  assert.equal(detailText({ ...delivery, stale: true }, now, true), 'Stale | Last delivery 6m ago | 04:00');
+  assert.equal(detailText({ ...failure, verifiedAtMs: null }, now, true), 'fetch failed | No delivery reported');
+});
+
+test('scheduled announcements keep the report context when only one destination changes', () => {
+  const model = outcome => ({ scheduled: true, connected: true, aggregate: 'Partial', attentionCount: 1,
+    repositories: [{ key: 'agents', name: 'Agents', state: 'Partial', destinations: [{ key: 'mirror', name: 'mirror', enabled: true, outcome }] }] });
+  assert.equal(statusAnnouncement(model('Failed'), model('Blocked')), 'Last report · Agents, mirror: Failed');
+  assert.equal(statusAnnouncement(model('Blocked'), model('Blocked')), null);
 });
