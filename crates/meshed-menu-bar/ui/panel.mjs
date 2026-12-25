@@ -1,4 +1,4 @@
-import { detailText, isNewerRevision, repositorySummary, statusAnnouncement } from './status.mjs';
+import { detailText, isNewerRevision, repositorySummary, statusAnnouncement, statusHeading } from './status.mjs';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const list = document.querySelector('#repositories');
@@ -61,7 +61,7 @@ function makeDestination(parent) {
 function patchRepository(view, repo, now) {
   setText(view.name, repo.name);
   setState(view.state, repo.state, repo.stale);
-  setText(view.meta, repositorySummary(repo, now));
+  setText(view.meta, repositorySummary(repo, now, model.scheduled));
   const keys = new Set();
   let cursor = view.destinationList.firstElementChild;
   for (const destination of repo.destinations) {
@@ -73,7 +73,7 @@ function patchRepository(view, repo, now) {
     }
     setText(item.name, destination.name);
     setState(item.state, destination.outcome, destination.stale || !destination.enabled || destination.lastResult);
-    setText(item.detail, detailText(destination, now));
+    setText(item.detail, detailText(destination, now, model.scheduled));
     if (item.node !== cursor) view.destinationList.insertBefore(item.node, cursor);
     cursor = item.node.nextElementSibling;
   }
@@ -102,8 +102,10 @@ function render(reset = false, announce = true) {
   const anchor = focusAnchor || visibleAnchor;
   const oldTop = anchor ? anchor.getBoundingClientRect().top : null;
   const oldScroll = list.scrollTop;
-  setText(aggregate, model.aggregate);
-  setText(connection, model.connected ? 'Connected' : '');
+  const heading = statusHeading(model);
+  setText(aggregate, heading.summary);
+  setText(connection, heading.source);
+  connection.classList.toggle('scheduled', !!model.scheduled);
   const count = model.attentionCount;
   setText(attention, count > 0 ? `${count} ${count === 1 ? 'repository needs' : 'repositories need'} attention` : '');
   const now = Date.now();
@@ -128,7 +130,7 @@ function render(reset = false, announce = true) {
   let empty = list.querySelector('.empty');
   if (model.repositories.length === 0) {
     if (!empty) empty = element('div', 'empty', list);
-    setText(empty, model.connected ? 'No repositories' : 'Waiting for the daemon. Retrying automatically.');
+    setText(empty, heading.empty);
   } else if (empty) empty.remove();
   if (reset) {
     list.scrollTop = 0;

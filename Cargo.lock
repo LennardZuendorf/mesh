@@ -1764,6 +1764,7 @@ dependencies = [
  "block2",
  "libc",
  "meshed-client",
+ "meshed-core",
  "meshed-protocol",
  "objc2",
  "objc2-app-kit",
