@@ -1,89 +1,195 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/icon-light.svg">
+  <img src="docs/assets/icon.svg" width="72" height="72" alt="">
+</picture>
+
 # Mesh
 
-<img src="crates/meshed-menu-bar/ui/icon.svg" alt="Mesh icon" width="96" align="right" />
+**Keep a local Git folder and two remotes on the same commit.**
 
-Mesh keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
+[![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=C4C4CC)](https://github.com/LennardZuendorf/mesh/releases/latest)
+[![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
 
-## How syncing works today
+[Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Operations](docs/operators/operations.md)
 
-The Node.js CLI and the native Rust CLI implement the same version 1 sync workflow. A normal sync invocation runs one cycle. On macOS, a per-user LaunchAgent can run it every 15 minutes while you’re logged in and the Mac is awake.
+</div>
 
-1. Fetch the configured branch from both remotes and validate both tips. If either fetch fails, the cycle stops for that repository before creating a commit.
-2. Save eligible local changes using the repository’s ignore rules, commit hooks, and signing policy. If a file has overlapping staged and unstaged changes, Mesh stops so you can choose what to keep.
-3. Merge the captured `origin` tip, then the captured `mirror` tip. If a merge conflicts, Mesh leaves the files and Git merge state available for resolution and skips both pushes.
-4. Push the resulting commit to each destination independently. If `origin` accepts it and `mirror` rejects it, Mesh reports the failure and keeps the accepted work. The next cycle fetches both tips again.
+Mesh is for a folder you edit locally while other people, or agents, merge pull requests on
+either of its two remotes. Each run commits your changes, merges what is new on both remotes
+and pushes the result. After a successful run, the local branch, `origin` and `mirror` are at
+the same commit.
 
-If one repository fails, Mesh continues with the others and exits with a nonzero status. An occupied sync lock can produce a successful exit with a skipped run. Check the per-destination results to confirm delivery. [Operations and recovery](docs/operators/operations.md)
-
-## Where Mesh is going
-
-These features are planned. They don’t ship in the current release.
-
-- **Folder backup:** back up an ordinary folder to one or more Git locations, with private GitHub as the default. The folder itself needs no Git setup.
-- **Your existing repositories too:** repositories that Mesh syncs today can be enrolled in place. They keep their remotes, hooks, signing and pull requests.
-- **File access for agents:** read and change granted files in folders and repositories through the CLI and MCP. A public, signed-in gateway will use the live folder when the computer is reachable and the backup otherwise.
-- **Automatic conflict resolution:** combine edits where possible and keep both versions where not. This is on for enrolled folders and optional for repositories. Without it, a repository still stops on a conflict.
-- **Status at a glance:** a macOS menu bar and a small terminal UI, both read-only. One CLI handles all configuration.
-
-[Product direction](docs/spec/product.md#direction) · [Delivery order](docs/spec/plan.md#feature-sequence) · [Conflict rules](docs/spec/tech-conflicts.md)
-
-The [macOS menu bar beta](packaging/macos/README.md) shows the latest reported deliveries from the existing 15-minute schedule. Build the local DMG with `python3 packaging/macos/build.py --scheduled`. The app reads local reports and never runs sync. The separate daemon preview is for isolated testing.
-
-## Configure and run
-
-From the repository root, validate the included example with Node.js 24 or newer. This command checks the configuration schema without accessing the example repository or contacting its remotes.
-
-```sh
-node repo-sync.mjs --config ./repos.brain.json --check
-```
-
-For a local trial, copy the example to a private location outside the checkout. Set the repository ID, absolute path to a disposable Git working folder, attached branch, commit message, and expected URLs for its `origin` and `mirror` remotes. The second example shows how to group changes by directory within one repository entry. [Full configuration example](repos.brain.json) · [Grouped repository entry](repos.agents.example.json)
-
-Replace the paths below with your trial configuration and private state and log directories. A dry run checks local state and change eligibility. It uses temporary locks, validation storage, and logs. A dry run leaves remote reachability, authentication, and signing untested.
-
-```sh
-node repo-sync.mjs --config /absolute/path/repos.json \
-  --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
-```
-
-**Running either CLI without arguments loads the default configuration at `~/.config/repo-sync/repos.json` and can commit, merge, and push every configured repository.** Review the pending changes and destinations before a normal run. Pass `--repo ID` to select one repository. Both CLIs support the same options. The operations guide covers LaunchAgent setup, SSH-agent selection, logs, and recovery. [Operator guide](docs/operators/operations.md)
-
-<a id="development"></a>
+It uses your own Git setup, including hooks, signing and ignore rules. It never force-pushes,
+rebases or picks a winner in a conflict.
 
 ## Install
+
+The command is called `meshed`. It runs on macOS and Linux, on arm64 and x86_64, and needs
+`/usr/bin/git`.
+
+Homebrew:
 
 ```sh
 brew install LennardZuendorf/tap/mesh
 ```
 
-This installs the native `meshed` CLI on macOS and Linux. Release archives and `SHA256SUMS` are on the [releases page](https://github.com/LennardZuendorf/mesh/releases). Installing changes nothing else: run `meshed --config PATH --check` before the first sync, because `meshed` without a mode fetches, commits, merges and pushes every configured repository.
-
-## Build and verify
-
-The full checks use macOS, Node.js 24 or newer, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile. The Node CLI uses only built-in modules.
+Cargo, from `main`:
 
 ```sh
-node --check repo-sync.mjs
-node --check repo-sync.test.mjs
-env -u MESHED_ENGINE -u MESHED_BIN node --test repo-sync.test.mjs
-cargo build --workspace --locked
-MESHED_ENGINE=rust node --test repo-sync.test.mjs
-cargo test --workspace --locked
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo install --git https://github.com/LennardZuendorf/mesh --locked meshed-cli
 ```
 
-`task check` runs what a pull request runs for your changes, and `task check -- --all` runs every check. [scripts/changes.mjs](scripts/changes.mjs) holds the rules for both.
+Archives and `SHA256SUMS` are on the
+[releases page](https://github.com/LennardZuendorf/mesh/releases/latest).
 
-The shared tests use disposable working folders and local bare remotes. The Rust run uses `target/debug/meshed` by default. Set `MESHED_BIN` to the absolute executable path if you use a custom Cargo target directory. You can also use the built executable in place of `node repo-sync.mjs` in the configuration examples above. [Parity checks and platform limits](docs/operators/rust-parity.md)
+Packaged installs give you the latest release; this page describes `main`.
 
-## Repository guide
+> [!WARNING]
+> `meshed` without a mode is a live sync. It reads `~/.config/repo-sync/repos.json` and
+> commits, merges and pushes every repository listed there. Try `--check` and `--dry-run` first.
 
-| Path | Contents |
+## Quick start
+
+This trial uses a throwaway folder with two local remotes, so it cannot touch your own
+repositories. Run all of it in one shell.
+
+**1. Create a folder with two remotes.**
+
+```sh
+root=$(cd "$(mktemp -d)" && pwd -P)
+git init -q --bare -b main "$root/origin.git"
+git init -q --bare -b main "$root/mirror.git"
+git init -q -b main "$root/work"
+cd "$root/work"
+git remote add origin "$root/origin.git"
+git remote add mirror "$root/mirror.git"
+git commit -q --allow-empty -m "chore: start"
+git push -q origin main
+git push -q mirror main
+```
+
+**2. Describe it in a configuration and check the file.**
+
+```sh
+cat > "$root/repos.json" <<EOF
+{
+  "version": 1,
+  "repos": [
+    {
+      "id": "trial",
+      "path": "$root/work",
+      "branch": "main",
+      "commitMessage": "chore(sync): save changes",
+      "remotes": [
+        {"name": "origin", "url": "$root/origin.git"},
+        {"name": "mirror", "url": "$root/mirror.git"}
+      ]
+    }
+  ]
+}
+EOF
+meshed --config "$root/repos.json" --check
+```
+
+Expect `Configuration OK: trial`.
+
+**3. Edit a file and preview the sync.**
+
+```sh
+echo "hello" > note.md
+meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs" --dry-run
+```
+
+The line should report `1 changed paths`. A dry run does not contact the remotes, so it says
+nothing about access or signing.
+
+**4. Sync.** Run the same command without `--dry-run`.
+
+```sh
+meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs"
+```
+
+The last two lines show the same commit on both remotes:
+
+```text
+trial: origin OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
+trial: mirror OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
+```
+
+## How a run works
+
+1. **Fetch** the branch from both remotes. If either fetch fails, that repository stops before
+   anything is committed.
+2. **Commit** your local changes. A file with both staged and unstaged edits stops the run, so
+   you can choose what to keep.
+3. **Merge** `origin`, then `mirror`. On a conflict, Mesh leaves the files and the merge state
+   for you to resolve and pushes nothing.
+4. **Push** the same commit to each remote on its own. If one rejects it, the other keeps the
+   work and the next run tries again.
+
+A problem in one repository does not stop the others, but the exit status is then nonzero.
+
+## Configuration
+
+The default file is `~/.config/repo-sync/repos.json`. Unknown keys are rejected.
+
+| Key | Meaning |
 | --- | --- |
-| [meshed-core](crates/meshed-core) | Rust configuration, Git processes, locks, change validation, and reconciliation |
-| [meshed-cli](crates/meshed-cli) | Rust command-line entry point and LaunchAgent rendering |
-| [repo-sync.mjs](repo-sync.mjs) and [repo-sync.test.mjs](repo-sync.test.mjs) | Node engine and shared integration suite |
-| [Product spec](docs/spec/product.md) and [operations contract](docs/spec/tech-operations.md) | Product direction, sync guarantees, recovery, and release gates |
+| `version` | Always `1` |
+| `repos[].id` | Unique name in lower case, used by `--repo` and in logs |
+| `repos[].path` | Absolute path of the working folder |
+| `repos[].branch` | The branch to sync. It must be checked out |
+| `repos[].commitMessage` | A Conventional Commit subject of up to 50 characters |
+| `repos[].remotes` | Exactly two, named `origin` and `mirror`, with the URLs Git has for them |
+| `repos[].groups` | Optional. A separate commit, with its own message, for each listed directory |
+| `commandTimeoutSeconds` | Optional limit for each Git command, 1 to 300, 120 by default |
+| `sshAuthSock` | Optional absolute path of the SSH agent socket to use |
 
-The durable spec lives in `docs/spec/`. Run `vibe-spec root` to locate it and `vibe-spec validate` to check it. Feature designs and implementation plans live under `docs/superpowers/{specs,plans}/` on their implementation branches. [Spec entry point](SPEC.md)
+[repos.brain.json](repos.brain.json) is a complete file and
+[repos.agents.example.json](repos.agents.example.json) is one entry with groups.
+
+| Option | Effect |
+| --- | --- |
+| `--config PATH` | Use another configuration file |
+| `--repo ID` | Sync only this repository |
+| `--check` | Validate the configuration and exit |
+| `--dry-run` | Check local state and report what a run would do |
+| `--render-launch-agent` | Print a macOS LaunchAgent for this configuration |
+| `--state-dir PATH`, `--log-dir PATH` | Move the locks and the logs |
+
+## Run it on a schedule
+
+On macOS, a LaunchAgent can run Mesh every 15 minutes while you are logged in and the Mac is
+awake. `meshed --render-launch-agent` prints the file. Start it only after a manual run has
+succeeded; the steps are in
+[the operations guide](docs/operators/operations.md#enable-the-shared-fifteen-minute-schedule).
+
+A read-only [menu bar app](packaging/macos/README.md) shows the last result of that schedule. It
+is built from source on a Mac.
+
+## Good to know
+
+- **Exit status 0 is not proof of a sync.** A run that finds the lock taken is skipped and still
+  succeeds. Look for an `OK` line for each remote.
+- **Untracked files are committed too**, unless your ignore rules exclude them. Check
+  `git status` before the first run on a real folder.
+- **Unattended runs need unattended credentials.** If your signing or SSH agent is locked, the
+  run fails. Mesh never falls back to an unsigned commit.
+- **Do not delete a lock by hand.** See
+  [logs and recovery](docs/operators/operations.md#logs-and-recovery) first.
+- **Submodules are refused.**
+
+## Documentation
+
+- [Operations and recovery](docs/operators/operations.md): installation, schedule, logs, conflicts
+- [Menu bar app](packaging/macos/README.md): build and install
+- [Specification](SPEC.md): product, technical contract and decisions
+
+## Contributing
+
+You need Node.js 24 or later and the Rust toolchain in `rust-toolchain.toml`. Run `task check`
+before you open a pull request; it runs what CI runs for the files you changed. The sync engine
+exists in Rust and in Node.js, and one test suite runs against both; see
+[parity checks](docs/operators/rust-parity.md). Conventions are in [AGENTS.md](AGENTS.md).

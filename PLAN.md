@@ -1,6 +1,6 @@
 # Central Repo Sync Implementation Plan
 
-This is the historical implementation plan from 2026-10-22. The [root delivery state](docs/spec/plan.md) now owns the delivered source-project and reconciliation surfaces; the [development guide](README.md#development) records their current location.
+This is the historical implementation plan from 2026-10-22. The [root delivery state](docs/spec/plan.md) now owns the delivered source-project and reconciliation surfaces; the [development guide](README.md#contributing) records their current location.
 
 > Use superpowers:executing-plans inline, test-driven-development, and one independent final review.
 
