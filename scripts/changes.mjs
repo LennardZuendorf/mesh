@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+// Decides what CI and `task check` run for a set of changed files. The rules name what may be
+// skipped; anything they do not know runs everything. Node built-ins and git only.
+//
+//   changes.mjs          print the plan; in Actions also write it to $GITHUB_OUTPUT
+//   changes.mjs gate     the `ci` job: fail unless every job in $NEEDS did what the plan asked
+import {execFileSync} from 'node:child_process';
+import {appendFileSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+
+// What a change can affect:
+//   spec     the spec tree                      panel    the menu bar's JavaScript
+//   rust     the Cargo workspace                brew     the Homebrew renderer
+//   parity   the shared suite on the Rust CLI   app      the packaged Mesh.app
+//   js       the shared suite on the Node CLI   scripts  the change detection test
+export const PARTS = ['spec', 'rust', 'parity', 'js', 'panel', 'brew', 'app', 'scripts'];
+
+// First match wins. A path no rule matches selects every part.
+const RULES = [
+  [/^(docs\/(spec|superpowers)\/|\.vibe\/)/, ['spec']],
+  // Prose no check reads.
+  [/^(docs\/.+|[^/]+\.md|LICENSE|packaging\/.+\.md)$/, []],
+  [/^repo-sync\.mjs$/, ['js']],
+  [/^repo-sync\.test\.mjs$/, ['js', 'parity']],
+  [/^packaging\/homebrew\//, ['brew']],
+  [/^packaging\/macos\//, ['app']],
+  [/^crates\/meshed-menu-bar\/tests\/[^/]+\.mjs$/, ['panel']],
+  [/^crates\/meshed-menu-bar\/ui\//, ['panel', 'app']],
+  [/^crates\/meshed-[a-z-]+\/tests\//, ['rust']],
+  // The CLI links meshed-core only; Mesh.app links meshed-client and meshed-protocol only.
+  [/^crates\/meshed-(cli|core)\/src\//, ['rust', 'parity']],
+  [/^crates\/meshed-daemon\/src\//, ['rust']],
+  [/^crates\/meshed-(client|protocol|menu-bar)\/(src|icons|capabilities)\//, ['rust', 'app']],
+];
+
+// `files` is a list of paths, or null when there is nothing trustworthy to compare with.
+export function detect({files, event}) {
+  const everything = !files?.length || event === 'workflow_dispatch' || event === 'schedule';
+  const selected = new Set(everything ? PARTS : []);
+  for (const path of files ?? []) {
+    const rule = RULES.find(([pattern]) => pattern.test(path));
+    for (const part of rule ? rule[1] : PARTS) selected.add(part);
+  }
+  return Object.fromEntries(PARTS.map(part => [part, selected.has(part)]));
+}
+
+export function outputs(plan) {
+  const test = plan.rust || plan.parity || plan.js || plan.panel || plan.brew || plan.scripts;
+  return {
+    spec: plan.spec,
+    lint: test,
+    rust: plan.rust,
+    test,
+    test_macos: plan.rust || plan.parity,
+    e2e: plan.app,
+    plan: JSON.stringify(plan),
+  };
+}
+
+// A job may be skipped only when `changes` said there was nothing for it to do.
+export function gate(needs) {
+  const planned = needs.changes?.outputs ?? {};
+  const wanted = {
+    changes: true,
+    spec: planned.spec !== 'false',
+    lint: planned.lint !== 'false',
+    test: planned.test !== 'false',
+    'test-macos': planned.test_macos !== 'false',
+    e2e: planned.e2e !== 'false',
+  };
+  const problems = [];
+  for (const job of new Set([...Object.keys(wanted), ...Object.keys(needs)])) {
+    const result = needs[job]?.result;
+    if (result === 'success' || (result === 'skipped' && wanted[job] === false)) continue;
+    problems.push(`${job}: ${result ?? 'missing'}`);
+  }
+  return problems;
+}
+
+const git = (root, ...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+
+// Changed paths since the merge base, both sides of a rename included. Locally the working
+// tree counts too. Null when the comparison cannot be made.
+export function changedFiles(root, base, {worktree = false} = {}) {
+  if (!base || /^0+$/.test(base)) return null;
+  try {
+    const from = git(root, 'merge-base', '--end-of-options', base, 'HEAD').trim();
+    const files = git(root, 'diff', '--name-only', '--no-renames', '-z', from, ...(worktree ? [] : ['HEAD'])).split('\0');
+    if (worktree) files.push(...git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0'));
+    return files.filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  if (process.argv[2] === 'gate') {
+    const needs = JSON.parse(process.env.NEEDS);
+    for (const [job, {result}] of Object.entries(needs)) console.log(`${job}: ${result}`);
+    const problems = gate(needs);
+    for (const problem of problems) console.error(`ci: ${problem}`);
+    if (problems.length) process.exitCode = 1;
+  } else {
+    const event = process.env.GITHUB_EVENT_NAME;
+    const base = process.env.BASE || (event ? '' : 'origin/main');
+    const plan = detect({event, files: changedFiles(ROOT, base, {worktree: !event})});
+    const lines = Object.entries(outputs(plan)).map(([key, value]) => `${key}=${value}`).join('\n');
+    console.log(lines);
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines}\n`);
+  }
+}
