@@ -14,6 +14,8 @@ fn destination(
     reason: Option<&str>,
 ) -> DestinationStatusV1 {
     DestinationStatusV1 {
+        role: None,
+        label: None,
         target_id: TargetId(name.into()),
         enabled: true,
         last_verified_sha: (result == ResultV1::Delivered).then(|| "secret-sha".into()),
@@ -27,6 +29,7 @@ fn destination(
 }
 fn repo(name: &str, state: State, destinations: Vec<DestinationStatusV1>) -> RepositoryStatusV1 {
     RepositoryStatusV1 {
+        backup: None,
         repository_id: RepoId(name.into()),
         phase: RepositoryPhaseV1::Idle,
         state,
@@ -432,4 +435,59 @@ fn untimed_verification_keeps_evidence_private_and_distinguishes_first_failure()
     assert_eq!(rows[1]["hasVerification"], true);
     assert_eq!(rows[2]["hasVerification"], true);
     assert!(!rows.to_string().contains("secret-sha"));
+}
+
+#[test]
+fn inspection_required_survives_reason_filter() {
+    let dest = destination("a", ResultV1::Blocked, None, Some("inspection required"));
+    let status = snapshot(
+        State::Blocked,
+        vec![repo("notes", State::Blocked, vec![dest])],
+    );
+    let model = StatusProjector::default().project(&FeedState::Current(status));
+    let data = serde_json::to_value(model).unwrap();
+    assert_eq!(
+        data["repositories"][0]["destinations"][0]["reason"],
+        "inspection required"
+    );
+}
+
+#[test]
+fn backup_projection_distinguishes_local_partial_and_stale() {
+    use meshed_protocol::backup::{BackupStatus, Role};
+    let mut primary = destination("a", ResultV1::Blocked, None, Some("sign in again"));
+    primary.label = Some("Personal".into());
+    primary.role = Some(Role::Primary);
+    let mut copy = destination("b", ResultV1::Delivered, Some("2026-12-11T09:55:00Z"), None);
+    copy.label = Some("Archive".into());
+    copy.role = Some(Role::Copy);
+    let mut row = repo("notes", State::Partial, vec![copy, primary]);
+    row.backup = Some(BackupStatus {
+        label: "My Notes".into(),
+        commit: Some("a".repeat(40)),
+        saved_at: Some(100),
+        pending: true,
+        held: 3,
+        excluded: Some(8),
+        problem: Some(meshed_protocol::backup::BackupError::MonitoringUnavailable),
+    });
+    let status = snapshot(State::Partial, vec![row]);
+    let mut projector = StatusProjector::default();
+    let model = projector.project(&FeedState::Current(status.clone()));
+    let data = serde_json::to_value(model).unwrap();
+    let r = &data["repositories"][0];
+    assert_eq!(r["name"], "My Notes");
+    assert_eq!(r["backup"]["savedAtMs"], 100000);
+    assert_eq!(r["backup"]["held"], 3);
+    assert_eq!(r["backup"]["polling"], true);
+    assert_eq!(r["backup"]["pending"], true);
+    assert_eq!(r["backup"]["excluded"], 8);
+    assert_eq!(r["destinations"][0]["name"], "Primary · Personal");
+    assert_eq!(r["destinations"][0]["reason"], "sign in again");
+    assert_eq!(r["destinations"][1]["name"], "Copy · Archive");
+    assert_eq!(r["destinations"][1]["outcome"], "Verified");
+    assert!(!data.to_string().contains("secret-"));
+    let cached = projector.project(&FeedState::Unavailable { last: Some(status) });
+    assert!(cached.repositories[0].stale);
+    assert!(cached.repositories[0].destinations.iter().all(|d| d.stale));
 }

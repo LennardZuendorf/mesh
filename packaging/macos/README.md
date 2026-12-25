@@ -145,3 +145,34 @@ client case separately from the native Quit action.
 
 Record the commit, architecture, macOS version and observations in
 [issue 10](https://github.com/LennardZuendorf/mesh/issues/10) before closing it.
+
+## Preview a separate backup LaunchAgent
+
+The release archive and Homebrew formula leave scheduling unchanged.
+`render-daemon.py` prints a plist. It never installs or loads it. The job
+starts the writer when loaded and restarts it after an unsuccessful exit.
+The daemon owns the timer.
+
+Use a disposable account and a fresh label. Set `daemon` to the canonical
+absolute path of the matching `meshed-daemon` executable. Set `fixture` to a
+private canonical directory with an initialized runtime, registry and
+version 1 test configuration. Use separate owner-only directories for
+runtime, state and logs, and owner-only files for both configurations.
+
+```sh
+umask 077
+python3 packaging/macos/render-daemon.py --label mesh.backup.fixture \
+  --daemon "$daemon" --runtime "$fixture/runtime" --registry "$fixture/registry.json" \
+  --writer-state "$fixture/state" --writer-logs "$fixture/logs" \
+  --interval-seconds 300 --v1-config "$fixture/repos.json" > "$fixture/preview.plist"
+plutil -lint "$fixture/preview.plist"
+```
+
+Pass the same version 1 configuration the other writer uses. Only use
+`--no-v1` in place of `--v1-config PATH` when version 1 is absent. Keep
+credentials in the approved store or agent. The plist contains no secrets.
+
+Loading a job requires separate approval. For a rehearsal, verify both
+writers complete disjoint cycles, restart the test daemon and verify both
+histories. Roll back by stopping only the temporary job. Preserve the
+registry, runtime, writer state, backup histories and version 1 job.

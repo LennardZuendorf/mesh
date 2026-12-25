@@ -48,7 +48,13 @@ digest() { # <triple>: the verified digest of that archive
   printf '%s\n' "$recorded"
 }
 
-for triple in $TRIPLES; do digest "$triple" >/dev/null; done
+for triple in $TRIPLES; do
+  digest "$triple" >/dev/null
+  members=$(tar -tzf "$rel/$name") || die "invalid archive: $name"
+  for binary in mesh meshed meshed-daemon; do
+    printf '%s\n' "$members" | grep -Fxq "$binary" || die "missing $binary in $name"
+  done
+done
 
 base=https://github.com/$REPOSITORY/releases/download/v$version
 mkdir -p "$2/Formula"
@@ -58,7 +64,7 @@ trap 'rm -f "$tmp"' EXIT
 
 cat >"$tmp" <<EOF
 class Mesh < Formula
-  desc "Keep a local Git folder and two remotes in sync"
+  desc "Back up folders and sync Git repositories"
   homepage "https://github.com/$REPOSITORY"
 
   on_macos do
@@ -83,19 +89,24 @@ class Mesh < Formula
   end
 
   def install
+    bin.install "mesh"
     bin.install "meshed"
+    bin.install "meshed-daemon"
   end
 
   def caveats
     <<~EOS
-      Running meshed without a mode syncs every configured repository: it fetches,
-      commits, merges and pushes. Validate a configuration first:
-        meshed --config PATH --check
+      Run mesh help to explore commands. Installation leaves the daemon stopped.
+      Running meshed without arguments syncs every configured repository.
+      Legacy sync can commit, merge and push. Check the configuration first with
+        mesh --config PATH --check
     EOS
   end
 
   test do
+    assert_equal "mesh #{version}", shell_output("#{bin}/mesh --version").strip
     assert_equal "meshed #{version}", shell_output("#{bin}/meshed --version").strip
+    assert_equal "meshed-daemon #{version}", shell_output("#{bin}/meshed-daemon --version").strip
     (testpath/"repos.json").write <<~JSON
       {"version":1,"repos":[{"id":"example","path":"#{testpath}/work","branch":"main",
       "commitMessage":"chore: save","remotes":[{"name":"origin","url":"#{testpath}/a"},

@@ -48,7 +48,7 @@ export function detailText(destination, now, scheduled = false) {
   if (destination.reason) parts.push(destination.reason);
   const verified = formatVerification(destination.verifiedAtMs, now);
   if (verified) {
-    const current = destination.outcome === 'Synchronized' && !destination.stale && !destination.lastResult;
+    const current = ['Synchronized', 'Verified'].includes(destination.outcome) && !destination.stale && !destination.lastResult;
     const label = scheduled ? 'Last delivery' : current ? 'Verified' : 'Last verified';
     parts.push(`${label} ${verified.age}${verified.age === verified.exact ? '' : ` | ${verified.exact}`}`);
   } else if (destination.hasVerification) {
@@ -62,17 +62,41 @@ export function detailText(destination, now, scheduled = false) {
 export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
   const parts = [];
   if (repo.stale) parts.push('Stale');
-  if (repo.phase && !scheduled) parts.push(repo.phase);
+  if (repo.backup) {
+    const backup = repo.backup;
+    const activity = {
+      Committing: 'Saving locally', Pushing: 'Sending backup',
+      Verifying: 'Checking destination', Queued: 'Save queued',
+    }[repo.phase];
+    if (activity && !repo.stale) parts.push(activity);
+    const saved = formatVerification(backup.savedAtMs, nowMs);
+    parts.push(saved ? `Saved locally ${saved.age}` : 'No local save');
+    if (backup.polling) parts.push('Watcher unavailable, checking periodically');
+    else if (backup.problem) parts.push('Local save blocked');
+    else if (backup.pending) parts.push('Local changes pending');
+    if (backup.held) parts.push(`${backup.held} held`);
+    parts.push(backup.excluded == null ? 'Exclusions unknown' : `${backup.excluded} excluded`);
+    parts.push('Remote access off');
+  } else if (repo.phase && !scheduled) parts.push(repo.phase);
   parts.push(repo.enabledCount === 0 ? 'No enabled destinations' : `${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
   if (!repo.stale) {
     const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked')).length;
     if (issues) parts.push(`${issues} ${issues === 1 ? 'issue' : 'issues'}`);
   }
-  if (repo.state === 'Synchronized' && (!repo.stale || scheduled)) {
+  if (['Synchronized', 'Verified'].includes(repo.state) && (!repo.stale || scheduled)) {
     const verified = formatVerification(repo.oldestVerifiedAtMs, nowMs);
     if (verified) parts.push(`${scheduled ? 'Reported' : 'Verified'} ${verified.age}`);
   }
   return parts.join(' | ');
+}
+
+export function attentionText(model) {
+  const count = model.attentionCount;
+  if (!count) return '';
+  const noun = model.repositories.some(r => r.backup)
+    ? (count === 1 ? 'source needs' : 'sources need')
+    : (count === 1 ? 'repository needs' : 'repositories need');
+  return `${count} ${noun} attention`;
 }
 
 export function statusAnnouncement(next, previous) {
@@ -82,7 +106,7 @@ export function statusAnnouncement(next, previous) {
     const { source, summary } = statusHeading(next);
     const parts = [source || 'Unavailable'];
     if (summary !== parts[0]) parts.push(summary);
-    if (next.attentionCount > 0) parts.push(`${next.attentionCount} ${next.attentionCount === 1 ? 'repository needs' : 'repositories need'} attention`);
+    if (next.attentionCount > 0) parts.push(attentionText(next));
     return parts.join('. ');
   }
   const bounded = value => String(value).slice(0, 100);
@@ -94,6 +118,9 @@ export function statusAnnouncement(next, previous) {
     if (!old || repo.state !== old.state || repo.phase !== old.phase || repo.stale !== old.stale) {
       const phase = !next.scheduled && repo.phase && repo.phase !== 'Idle' ? ', ' + repo.phase : '';
       return `${report(repo)}: ${repo.state}${phase}${repo.stale ? ', stale' : ''}`;
+    }
+    if (repo.backup && ['held', 'problem', 'pending', 'savedAtMs'].some(key => repo.backup[key] !== old.backup?.[key])) {
+      return `${bounded(repo.name)}: ${repositorySummary(repo)}`;
     }
     const oldDestinations = new Map(old.destinations.map(destination => [destination.key, destination]));
     for (const destination of repo.destinations) {

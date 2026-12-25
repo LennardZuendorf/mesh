@@ -49,8 +49,8 @@ details[open] .chevron::before { content: '⌄'; }
 .repo-meta { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 15px; }
 .state { display: inline-flex; gap: 4px; align-items: baseline; flex-shrink: 0; max-width: 48%; padding: 3px 7px; border-radius: 6px; background: var(--badge); color: var(--badge-text); font-size: 12px; line-height: 15px; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .state::before { content: '•'; }
-.state[data-state="Synchronized"] { background: var(--success-bg); color: var(--success-text); }
-.state[data-state="Synchronized"]::before { content: '✓'; }
+.state:is([data-state="Synchronized"], [data-state="Verified"]) { background: var(--success-bg); color: var(--success-text); }
+.state:is([data-state="Synchronized"], [data-state="Verified"])::before { content: '✓'; }
 .state[data-state="Partial"] { background: var(--warning-bg); color: var(--warning-text); }
 .state[data-state="Failed"], .state[data-state="Blocked"] { background: var(--danger-bg); color: var(--danger-text); }
 .state[data-state="Failed"]::before, .state[data-state="Blocked"]::before { content: '!'; }

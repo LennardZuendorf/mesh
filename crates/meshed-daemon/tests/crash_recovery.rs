@@ -38,9 +38,9 @@ async fn interrupted_receipt_blocks_replay_and_new_mutations_through_daemon() {
     }
     let registry_path = root.join("registry.json");
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::new(),
+        ..Default::default()
     };
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
     std::fs::set_permissions(&registry_path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -299,9 +299,9 @@ async fn killed_partial_delivery_retains_uncertain_receipt_and_exclusions() {
         targets: vec![target("first", &first), target("second", &second)],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::from([("repo".into(), repo)]),
+        ..Default::default()
     };
     let registry_path = root.join("registry.json");
     std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();

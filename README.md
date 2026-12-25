@@ -1,89 +1,224 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/icon-light.svg">
+  <img src="docs/assets/icon.svg" width="72" height="72" alt="">
+</picture>
+
 # Mesh
 
-<img src="crates/meshed-menu-bar/ui/icon.svg" alt="Mesh icon" width="96" align="right" />
+**Keep your files where you work. Choose where their history lives.**
 
-Mesh keeps a local Git folder and two remotes in sync. You can edit files locally while someone else merges a pull request on either remote. On the next successful cycle, the local branch, `origin`, and `mirror` all contain that work at the same commit.
+[Start](#quick-start) · [Data Mesh](#data-mesh) · [Status](#status) · [Restore](#restore) · [Repository sync](#repository-sync) · [Build](#build-from-source)
 
-## How syncing works today
+</div>
 
-The Node.js CLI and the native Rust CLI implement the same version 1 sync workflow. A normal sync invocation runs one cycle. On macOS, a per-user LaunchAgent can run it every 15 minutes while you’re logged in and the Mac is awake.
+Your **Data Mesh** brings together the folders and repositories you choose,
+their history and the tools you authorize. In the development build, you can
+save your notes and a project to the same destination, compare versions and
+restore either folder independently. Mesh keeps Git metadata outside ordinary
+folders and leaves an existing repository’s Git setup alone.
 
-1. Fetch the configured branch from both remotes and validate both tips. If either fetch fails, the cycle stops for that repository before creating a commit.
-2. Save eligible local changes using the repository’s ignore rules, commit hooks, and signing policy. If a file has overlapping staged and unstaged changes, Mesh stops so you can choose what to keep.
-3. Merge the captured `origin` tip, then the captured `mirror` tip. If a merge conflicts, Mesh leaves the files and Git merge state available for resolution and skips both pushes.
-4. Push the resulting commit to each destination independently. If `origin` accepts it and `mirror` rejects it, Mesh reports the failure and keeps the accepted work. The next cycle fetches both tips again.
+Two planned features will work with those same folders.
 
-If one repository fails, Mesh continues with the others and exits with a nonzero status. An occupied sync lock can produce a successful exit with a skipped run. Check the per-destination results to confirm delivery. [Operations and recovery](docs/operators/operations.md)
+- [**File MCP**](https://github.com/LennardZuendorf/mesh/issues/8) will let you give a local tool permission to search your notes without giving it access to your project.
+- [**File Bridge**](https://github.com/LennardZuendorf/mesh/issues/12) will connect authorized remote clients to your live files. When your computer is offline, they’ll be able to read the primary copy.
 
-## Where Mesh is going
+<p align="center">
+  <img src="docs/assets/backup.svg" width="520" alt="Mesh saves working files locally even while offline, then sends each version to the primary and any copies. It verifies each destination separately.">
+</p>
 
-These features are planned. They don’t ship in the current release.
+**Private backups are readable by the provider and anyone with access.**
+Adding a copy can share old versions of files you’ve since deleted.
+Review the destination and the history it will receive before confirming.
 
-- **Folder backup:** back up an ordinary folder to one or more Git locations, with private GitHub as the default. The folder itself needs no Git setup.
-- **Your existing repositories too:** repositories that Mesh syncs today can be enrolled in place. They keep their remotes, hooks, signing and pull requests.
-- **File access for agents:** read and change granted files in folders and repositories through the CLI and MCP. A public, signed-in gateway will use the live folder when the computer is reachable and the backup otherwise.
-- **Automatic conflict resolution:** combine edits where possible and keep both versions where not. This is on for enrolled folders and optional for repositories. Without it, a repository still stops on a conflict.
-- **Status at a glance:** a macOS menu bar and a small terminal UI, both read-only. One CLI handles all configuration.
+## Quick start
 
-[Product direction](docs/spec/product.md#direction) · [Delivery order](docs/spec/plan.md#feature-sequence) · [Conflict rules](docs/spec/tech-conflicts.md)
+**[Homebrew v0.2.1](https://github.com/LennardZuendorf/mesh/releases/tag/v0.2.1) · Repository sync · macOS and Linux**
 
-The [macOS menu bar beta](packaging/macos/README.md) shows the latest reported deliveries from the existing 15-minute schedule. Build the local DMG with `python3 packaging/macos/build.py --scheduled`. The app reads local reports and never runs sync. The separate daemon preview is for isolated testing.
+For ordinary folders, start with [Data Mesh](#data-mesh). It needs
+the development build. The released CLI is called `meshed`.
 
-## Configure and run
-
-From the repository root, validate the included example with Node.js 24 or newer. This command checks the configuration schema without accessing the example repository or contacting its remotes.
-
-```sh
-node repo-sync.mjs --config ./repos.brain.json --check
-```
-
-For a local trial, copy the example to a private location outside the checkout. Set the repository ID, absolute path to a disposable Git working folder, attached branch, commit message, and expected URLs for its `origin` and `mirror` remotes. The second example shows how to group changes by directory within one repository entry. [Full configuration example](repos.brain.json) · [Grouped repository entry](repos.agents.example.json)
-
-Replace the paths below with your trial configuration and private state and log directories. A dry run checks local state and change eligibility. It uses temporary locks, validation storage, and logs. A dry run leaves remote reachability, authentication, and signing untested.
-
-```sh
-node repo-sync.mjs --config /absolute/path/repos.json \
-  --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
-```
-
-**Running either CLI without arguments loads the default configuration at `~/.config/repo-sync/repos.json` and can commit, merge, and push every configured repository.** Review the pending changes and destinations before a normal run. Pass `--repo ID` to select one repository. Both CLIs support the same options. The operations guide covers LaunchAgent setup, SSH-agent selection, logs, and recovery. [Operator guide](docs/operators/operations.md)
-
-<a id="development"></a>
-
-## Install
+**1. Install Mesh.** Installation leaves your repositories and schedule alone.
 
 ```sh
 brew install LennardZuendorf/tap/mesh
+meshed --version
 ```
 
-This installs the native `meshed` CLI on macOS and Linux. Release archives and `SHA256SUMS` are on the [releases page](https://github.com/LennardZuendorf/mesh/releases). Installing changes nothing else: run `meshed --config PATH --check` before the first sync, because `meshed` without a mode fetches, commits, merges and pushes every configured repository.
+Look for `meshed 0.2.1`. See the [release verification](docs/releases/2026-12-25-backup-prerequisites.md)
+or download the [release archives and checksums](https://github.com/LennardZuendorf/mesh/releases).
 
-## Build and verify
-
-The full checks use macOS, Node.js 24 or newer, `/usr/bin/git`, and the toolchain pinned in `rust-toolchain.toml`. Run these commands from the repository root. Cargo uses the checked-in lockfile. The Node CLI uses only built-in modules.
+**2. Check the example.** From this checkout, validate the [sample configuration](repos.brain.json).
+This checks the file without contacting either remote.
 
 ```sh
-node --check repo-sync.mjs
-node --check repo-sync.test.mjs
-env -u MESHED_ENGINE -u MESHED_BIN node --test repo-sync.test.mjs
-cargo build --workspace --locked
-MESHED_ENGINE=rust node --test repo-sync.test.mjs
-cargo test --workspace --locked
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+meshed --config ./repos.brain.json --check
 ```
 
-`task check` runs what a pull request runs for your changes, and `task check -- --all` runs every check. [scripts/changes.mjs](scripts/changes.mjs) holds the rules for both.
+**3. Try a dry run.** Copy the example to a private directory. Set the ID,
+absolute path to a disposable repository, checked-out branch, commit message
+and expected URLs for `origin` and `mirror`. Substitute your own paths below.
 
-The shared tests use disposable working folders and local bare remotes. The Rust run uses `target/debug/meshed` by default. Set `MESHED_BIN` to the absolute executable path if you use a custom Cargo target directory. You can also use the built executable in place of `node repo-sync.mjs` in the configuration examples above. [Parity checks and platform limits](docs/operators/rust-parity.md)
+```sh
+meshed --config /absolute/path/repos.json \
+  --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
+```
 
-## Repository guide
+Check the proposed changes and destinations. A dry run uses temporary locks,
+validation storage and logs. It leaves network access, signing and authentication
+untested. **Running `meshed` without arguments can commit, merge and push every
+repository in `~/.config/repo-sync/repos.json`.** See [repository sync](#repository-sync)
+before running a live cycle.
 
-| Path | Contents |
-| --- | --- |
-| [meshed-core](crates/meshed-core) | Rust configuration, Git processes, locks, change validation, and reconciliation |
-| [meshed-cli](crates/meshed-cli) | Rust command-line entry point and LaunchAgent rendering |
-| [repo-sync.mjs](repo-sync.mjs) and [repo-sync.test.mjs](repo-sync.test.mjs) | Node engine and shared integration suite |
-| [Product spec](docs/spec/product.md) and [operations contract](docs/spec/tech-operations.md) | Product direction, sync guarantees, recovery, and release gates |
+<a id="folder-backup"></a>
 
-The durable spec lives in `docs/spec/`. Run `vibe-spec root` to locate it and `vibe-spec validate` to check it. Feature designs and implementation plans live under `docs/superpowers/{specs,plans}/` on their implementation branches. [Spec entry point](SPEC.md)
+## Data Mesh
+
+Start with version history and backup. Adding a folder lets Mesh save its
+files. File MCP and File Bridge will each require separate permission.
+
+[Build from source](#build-from-source) and follow the [local daemon setup](docs/operators/folder-backup.md).
+Keep `RUNTIME` set in the shell where you run `mesh`. This example uses a GitHub
+owner called `alex`. Substitute your own owner.
+
+**1. Choose a destination.** Give it a name, choose the GitHub owner and check
+the account from your existing GitHub CLI sign-in. Credentials stay in the
+credential store or SSH agent.
+
+```sh
+mesh destination preview home --owner alex --runtime "$RUNTIME"
+```
+
+Check the owner and account. Set `ID` and `REV` to the preview ID and revision
+shown by Mesh. Each change needs its own retry key.
+
+```sh
+mesh destination apply --preview "$ID" --revision "$REV" --key add-home --runtime "$RUNTIME"
+```
+
+**2. Preview the folder.** Select `~/Documents/Notes`, a primary destination
+and any copies. Check the exact storage locations, who can read them and which
+files Mesh will exclude or hold back. Stop after the preview to cancel.
+
+```sh
+mesh backup preview "$HOME/Documents/Notes" --primary home --exclude cache --runtime "$RUNTIME"
+```
+
+Update `ID` and `REV` from **this folder preview**. Inspect the file list
+before accepting access.
+
+```sh
+mesh backup details --preview "$ID" --runtime "$RUNTIME"
+```
+
+**3. Enable backup.** After confirmation Mesh can create a private GitHub
+repository for Notes. Select the same destination for your next folder to
+give it separate storage. File backup never applies incoming changes to your
+working files.
+
+```sh
+mesh backup enable --preview "$ID" --revision "$REV" --key add-notes --access --runtime "$RUNTIME"
+mesh backup list --runtime "$RUNTIME"
+```
+
+<details>
+<summary>What does a backup preserve?</summary>
+
+Mesh saves file contents, names and executable flags. It skips Git metadata
+and excluded paths. For an existing repository, select its working tree root.
+A file held back by a size limit can still have an older saved version.
+Run `mesh backup issues "$SOURCE" --runtime "$RUNTIME"` to see affected paths.
+You can [change exclusions](docs/operators/cli.md#change-exclusions) later
+without losing history.
+Empty directories, ownership, timestamps and extended attributes are outside
+the backup. See [capture limits](docs/operators/folder-backup.md#capture-limits).
+
+</details>
+
+## Status
+
+The [macOS menu bar beta](packaging/macos/README.md) shows delivery reports
+from the existing 15-minute schedule. Build the local DMG with
+`python3 packaging/macos/build.py --scheduled`. The app reads local reports
+and never runs sync. The separate daemon preview is for isolated testing.
+
+Use the private runtime directory from setup. Check once, watch for changes
+or open the read-only dashboard.
+
+```sh
+mesh status show --runtime "$RUNTIME"
+mesh status watch --runtime "$RUNTIME"
+mesh tui --runtime "$RUNTIME"
+```
+
+**Saved locally** means a version is on this computer. **Verified** means
+Mesh read the expected version back from that destination. Compare the time
+and version for each. A copy can be current while the primary needs a new
+sign-in. Reconnect the same account to resume delivery.
+
+Closing the dashboard leaves the daemon running. See the [CLI guide](docs/operators/cli.md)
+for keyboard shortcuts, JSON output and reconnect behavior, or try the
+[macOS menu bar preview](packaging/macos/README.md).
+
+## Restore
+
+Choose a source, version and location. Compare the files first, then restore
+into a new directory so you can inspect the result. Keep an up-to-date recovery
+record away from this computer. It identifies the storage and version you can
+recover if you lose the local history. Use the source ID from `mesh backup list`
+and a full version ID from the history.
+
+```sh
+mesh backup history "$SOURCE" --runtime "$RUNTIME"
+mesh backup compare "$SOURCE" --other "$VERSION" --runtime "$RUNTIME"
+mesh backup restore "$SOURCE" --version "$VERSION" --to "$HOME/Notes-restored" --key restore-notes --runtime "$RUNTIME"
+```
+
+See [Recovery and restore](docs/operators/folder-backup.md#recovery-and-restore)
+for restoring from a copy, recovering on a new computer or undoing an edit in place.
+
+## Repository sync
+
+Use sync when you want incoming changes applied to your working tree. Review
+the [dry run](#quick-start) before removing `--dry-run`. Pass `--repo ID` to
+select one repository. You can [group changes by directory](repos.agents.example.json).
+
+<details>
+<summary>What happens during a sync?</summary>
+
+1. Mesh fetches and validates both configured branch tips. If either fetch fails, it stops before committing.
+2. It saves eligible changes using the repository’s ignore rules, hooks and signing policy. Overlapping staged and unstaged edits require your attention.
+3. It merges the captured `origin` tip, then `mirror`. A conflict leaves Git’s merge state intact for you to resolve and blocks both pushes.
+4. It pushes to each remote independently. If one fails, the other keeps its accepted work. The next cycle fetches both tips again.
+
+</details>
+
+Other repositories can still succeed when one fails. A busy lock can skip a
+cycle with a successful exit. Check individual results in the [operations and
+recovery guide](docs/operators/operations.md). The Node.js CLI uses the same
+version 1 workflow. Substitute `node repo-sync.mjs` for `meshed` in the checks above.
+
+<a id="development"></a>
+<a id="build-and-verify"></a>
+
+## Build from source
+
+Use the [pinned Rust toolchain](rust-toolchain.toml) and `/usr/bin/git`.
+From the repository root, build and check the command list.
+
+```sh
+cargo build --workspace --locked
+export PATH="$PWD/target/debug:$PATH"
+command -v mesh
+mesh --help
+```
+
+The full checks require macOS and Node.js 24 or newer. Run `task check` to
+select checks for your changes or `node scripts/check.mjs --all` for the
+complete suite. See the [selection rules](scripts/changes.mjs) and
+[parity checks](docs/operators/rust-parity.md) for platform limits.
+
+The [roadmap](https://github.com/LennardZuendorf/mesh/issues/14) tracks planned
+work. The [project spec](SPEC.md) covers [product decisions](docs/spec/product.md)
+and [delivery gates](docs/spec/plan.md#feature-sequence).

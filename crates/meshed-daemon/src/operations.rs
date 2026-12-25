@@ -1,6 +1,10 @@
 //! Durable idempotency receipts. The runtime lock and actor serialize access.
+use crate::restore::{PreparedRestore, RestoreRequest};
+use meshed_core::backup::read::Version;
 use meshed_protocol::{
-    ApiErrorV1, ClientId, CommandV1, IdempotencyKey, OperationId, OperationSnapshot, OperationState,
+    ApiErrorV1, ClientId, CommandV1, IdempotencyKey, OperationId, OperationSnapshot,
+    OperationState,
+    backup::{BackupCommand, FileCommand},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,7 +27,52 @@ struct Record {
     uncertain: bool,
     #[serde(default)]
     publication: Option<PublicationPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<Box<crate::activation::Publication>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore_pin: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_pin: Option<OutputPin>,
 }
+impl Record {
+    fn restore_request(&self) -> Option<RestoreRequest<'_>> {
+        let CommandV1::Backup(BackupCommand::Files(files)) = &self.command else {
+            return None;
+        };
+        let FileCommand::ApplyRestore(confirmation) = files.as_ref() else {
+            return None;
+        };
+        Some(RestoreRequest {
+            id: &self.operation.operation_id,
+            client: &self.client,
+            key: &self.key,
+            confirmation,
+        })
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputPin {
+    revision: u64,
+    version: Option<Version>,
+}
+
+impl OutputPin {
+    fn matches_command(&self, command: &CommandV1) -> bool {
+        let CommandV1::Backup(BackupCommand::Files(files)) = command else {
+            return false;
+        };
+        match files.as_ref() {
+            FileCommand::Export { .. } => true,
+            FileCommand::Extract { selection, .. } => self
+                .version
+                .as_ref()
+                .is_some_and(|v| selection.version.as_ref().is_none_or(|id| id == &v.commit)),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PublicationPin {
@@ -123,6 +172,20 @@ impl OperationStore {
             {
                 return Err(ApiErrorV1::Internal);
             }
+            if let Some(plan) = &record.backup
+                && (record.publication.is_some()
+                    || !matches!(
+                        record.operation.state,
+                        OperationState::Running | OperationState::Blocked
+                    )
+                    || record.command
+                        != CommandV1::Backup(meshed_protocol::backup::BackupCommand::Confirm(
+                            plan.confirmation.clone(),
+                        ))
+                    || plan.validate().is_err())
+            {
+                return Err(ApiErrorV1::Internal);
+            }
             // Only a registry mutation that crossed the publication boundary can
             // carry pins. Never resolve interrupted Git work from registry state.
             if record.publication.as_ref().is_some_and(|pin| {
@@ -131,7 +194,26 @@ impl OperationStore {
             }) {
                 return Err(ApiErrorV1::Internal);
             }
-            if record.operation.state == OperationState::Pending && !legacy && !record.uncertain {
+            if let Some(pin) = &record.output_pin {
+                if legacy
+                    || record.uncertain
+                    || record.operation.state == OperationState::Pending
+                    || record.restore_pin.is_some()
+                    || !pin.matches_command(&record.command)
+                {
+                    return Err(ApiErrorV1::Internal);
+                }
+                // Exclusive output may already exist. Never repeat the write
+                // or infer success from the path. No enrolled root was edited.
+                if record.operation.state == OperationState::Running {
+                    record.operation.state = OperationState::Blocked;
+                    record.operation.result =
+                        Some(serde_json::json!({"reason":"interrupted; inspect output"}));
+                }
+            } else if record.operation.state == OperationState::Pending
+                && !legacy
+                && !record.uncertain
+            {
                 record.operation.state = OperationState::Failed;
                 record.operation.result =
                     Some(serde_json::json!({"reason":"interrupted before execution"}));
@@ -184,6 +266,18 @@ impl OperationStore {
         key: &IdempotencyKey,
         command: &CommandV1,
     ) -> Result<Begin, ApiErrorV1> {
+        self.begin_with(client, key, command, |_| Ok(()))
+    }
+
+    /// Check the full recovery record before admitting a request. A rejected
+    /// plan must leave neither a pending receipt nor a reserved retry key.
+    fn begin_with(
+        &mut self,
+        client: &ClientId,
+        key: &IdempotencyKey,
+        command: &CommandV1,
+        prepare: impl FnOnce(&mut Record) -> Result<(), ApiErrorV1>,
+    ) -> Result<Begin, ApiErrorV1> {
         if self.poisoned {
             return Err(ApiErrorV1::Internal);
         }
@@ -226,21 +320,183 @@ impl OperationStore {
             state: OperationState::Pending,
             result: None,
         };
-        let mut candidate = self.data.clone();
-        candidate.records.push(Record {
+        let mut record = Record {
             client: client.clone(),
             key: key.clone(),
             command: command.clone(),
-            operation: operation.clone(),
+            operation,
             uncertain: false,
             publication: None,
-        });
+            backup: None,
+            restore_pin: None,
+            output_pin: None,
+        };
+        prepare(&mut record)?;
+        let operation = record.operation.clone();
+        let mut candidate = self.data.clone();
+        candidate.records.push(record);
         check_capacity(&candidate)?;
         self.data = candidate;
         self.persist()?;
         Ok(Begin::New(operation))
     }
-    /// Persist the side-effect boundary before any external write can start.
+
+    /// Persist the exact source version alongside the original request,
+    /// including when the client selected the latest version implicitly.
+    pub fn begin_output(
+        &mut self,
+        client: &ClientId,
+        key: &IdempotencyKey,
+        command: &CommandV1,
+        revision: u64,
+        version: Option<&Version>,
+    ) -> Result<Begin, ApiErrorV1> {
+        let pin = OutputPin {
+            revision,
+            version: version.cloned(),
+        };
+        if !pin.matches_command(command) {
+            return Err(ApiErrorV1::InvalidRequest);
+        }
+        self.begin_with(client, key, command, |record| {
+            record.operation.state = OperationState::Running;
+            record.output_pin = Some(pin);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn begin_backup(
+        &mut self,
+        client: &ClientId,
+        key: &IdempotencyKey,
+        command: &CommandV1,
+        plan: &crate::activation::Publication,
+    ) -> Result<Begin, ApiErrorV1> {
+        self.begin_with(client, key, command, |record| {
+            if record.command
+                != CommandV1::Backup(BackupCommand::Confirm(plan.confirmation.clone()))
+            {
+                return Err(ApiErrorV1::InvalidRequest);
+            }
+            record.operation.state = OperationState::Running;
+            record.backup = Some(Box::new(plan.clone()));
+            Ok(())
+        })
+    }
+
+    pub(crate) fn interrupted_backups(&self) -> Vec<(OperationId, crate::activation::Publication)> {
+        self.data
+            .records
+            .iter()
+            .filter(|r| r.uncertain)
+            .filter_map(|r| {
+                r.backup
+                    .as_deref()
+                    .map(|p| (r.operation.operation_id.clone(), p.clone()))
+            })
+            .collect()
+    }
+
+    /// Bind the reviewed selection and file fingerprints to this exact request
+    /// before the first capture. The journal alone cannot authorize recovery.
+    pub(crate) fn begin_restore(
+        &mut self,
+        client: &ClientId,
+        key: &IdempotencyKey,
+        command: &CommandV1,
+        tx: &PreparedRestore,
+    ) -> Result<Begin, ApiErrorV1> {
+        self.begin_with(client, key, command, |record| {
+            let request = record.restore_request().ok_or(ApiErrorV1::InvalidRequest)?;
+            record.restore_pin = Some(tx.pin(&request).map_err(|_| ApiErrorV1::InvalidRequest)?);
+            record.operation.state = OperationState::Running;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn finish_restore(
+        &mut self,
+        id: &OperationId,
+        state: OperationState,
+        result: serde_json::Value,
+        tx: &PreparedRestore,
+    ) -> Result<OperationSnapshot, ApiErrorV1> {
+        if state == OperationState::Blocked && tx.exchange_started() {
+            let record = self
+                .data
+                .records
+                .iter_mut()
+                .find(|r| {
+                    &r.operation.operation_id == id
+                        && r.operation.state == OperationState::Running
+                        && r.restore_pin.is_some()
+                })
+                .ok_or(ApiErrorV1::InvalidRequest)?;
+            record.uncertain = true;
+            self.data.recovery_required = true;
+        }
+        self.finish(id, state, Some(result))
+    }
+
+    pub(crate) async fn recover_restores(
+        &mut self,
+        service: &crate::activation::Activation,
+        runner: &meshed_core::LockGuard,
+        registry: &crate::registry::Registry,
+    ) -> Result<(), ApiErrorV1> {
+        if self.poisoned {
+            return Err(ApiErrorV1::Internal);
+        }
+        let mut changed = false;
+        for record in &mut self.data.records {
+            if record.uncertain
+                && record.operation.state == OperationState::Blocked
+                && let Some(pin) = record.restore_pin
+                && let Some(request) = record.restore_request()
+                && let Ok(result) = request.prove_saved(service, runner, registry, pin).await
+            {
+                record.operation.state = OperationState::Succeeded;
+                record.operation.result = Some(result);
+                record.uncertain = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.data.recovery_required = self
+                .data
+                .records
+                .iter()
+                .any(|r| r.uncertain && r.operation.state == OperationState::Blocked);
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn complete_backup(
+        &mut self,
+        id: &OperationId,
+        result: serde_json::Value,
+    ) -> Result<OperationSnapshot, ApiErrorV1> {
+        let r = self
+            .data
+            .records
+            .iter_mut()
+            .find(|r| &r.operation.operation_id == id)
+            .ok_or(ApiErrorV1::InvalidRequest)?;
+        if r.backup.is_none() {
+            return Err(ApiErrorV1::InvalidRequest);
+        }
+        r.backup = None;
+        r.uncertain = false;
+        r.operation.state = OperationState::Running;
+        self.data.recovery_required = self
+            .data
+            .records
+            .iter()
+            .any(|r| r.uncertain && r.operation.state == OperationState::Blocked);
+        self.finish(id, OperationState::Succeeded, Some(result))
+    }
+
     pub fn mark_running(&mut self, id: &OperationId) -> Result<OperationSnapshot, ApiErrorV1> {
         if self.poisoned {
             return Err(ApiErrorV1::Internal);

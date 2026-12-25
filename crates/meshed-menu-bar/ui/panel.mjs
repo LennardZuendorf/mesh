@@ -1,4 +1,4 @@
-import { detailText, isNewerRevision, repositorySummary, statusAnnouncement, statusHeading } from './status.mjs';
+import { attentionText, detailText, isNewerRevision, repositorySummary, statusAnnouncement, statusHeading } from './status.mjs';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const list = document.querySelector('#repositories');
@@ -106,8 +106,7 @@ function render(reset = false, announce = true) {
   setText(aggregate, heading.summary);
   setText(connection, heading.source);
   connection.classList.toggle('scheduled', !!model.scheduled);
-  const count = model.attentionCount;
-  setText(attention, count > 0 ? `${count} ${count === 1 ? 'repository needs' : 'repositories need'} attention` : '');
+  setText(attention, attentionText(model));
   const now = Date.now();
   const keys = new Set();
   let cursor = list.firstElementChild;

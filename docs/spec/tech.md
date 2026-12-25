@@ -2,7 +2,7 @@
 type: entrypoint
 scope: technical
 children: [tech-operations.md, tech-release.md, tech-cloud.md, tech-conflicts.md, tech-ci.md]
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 # Mesh — Technical contract
@@ -76,11 +76,19 @@ The daemon serializes operations by repository, persists idempotency receipts ke
 
 ## Planned application architecture
 
-One per-user daemon owns enrolled folders and repositories, their schedule and a serialized queue for each. The CLI, menu bar, terminal UI and local stdio MCP adapter reach it over an authenticated owner-only Unix socket. A separate [gateway](tech-cloud.md) serves remote clients. The daemon and gateway share the Rust core and the file operation contract.
+One per-user daemon owns enrolled folders and repositories, their schedule and a serialized queue for each. The CLI, menu bar, terminal UI and local File MCP adapter reach it over an authenticated owner-only Unix socket. [File Bridge](tech-cloud.md) is the gateway for remote clients. The daemon and gateway share the Rust core and the file operation contract.
 
 **Exactly one writer per folder.** The version 1 schedule keeps the repositories that are not enrolled. The daemon takes only what is enrolled. Enrollment refuses an overlap with a version 1 repository, another enrollment or a shared Git common directory. Both writers hold the shared exclusion before reading state. Only a reviewed [repository handoff](#enrolled-repositories) moves a repository between them.
 
+### Source enrollment
+
+Use one CLI journey for both modes. Model source identity separately from mode, reusable [destination settings](tech-cloud.md#destinations-and-branch-ownership) and the storage bound to each source. A folder or repository can use file backup. Only an explicit repository enrollment can select two-way sync. Preserve version 1 behavior. Before resuming GitHub file delivery with an older profile, require an explicit [identity upgrade](tech-cloud.md#isolated-github-identity).
+
+Preview is read-only. Bind confirmation to the client, registry revision, canonical source identity, mode, exclusions, account references, primary and copies, and exact storage to create or use. Recheck under exclusion before activation. Reject stale or overlapping enrollments, including path aliases and version 1 roots. A private history directory alone cannot identify the source. Keep one durable owner across interruptions.
+
 ### Enrolled repositories
+
+These rules apply to two-way sync.
 
 The daemon runs the captured-tip contract above for an existing repository, generalized to an ordered list of one or more remotes. Preserve its working tree, `.git`, branch, commit groups, hooks, signing and SSH-agent selection. Keep the all-remotes fetch barrier.
 
@@ -92,30 +100,36 @@ When automatic resolution is on, reconcile each incoming tip in order: the gatew
 
 ### Enrolled folder storage
 
-- Keep Git data in private service storage outside the folder, and pass its location explicitly to each Git process. Never create or adopt a `.git` entry in the folder.
-- Isolate the managed repository from ambient Git policy. Pin its hooks path, identity, line-ending and filter settings, and maintenance. Store exact bytes. Leave transport credentials to the existing Git credential and SSH-agent configuration.
+File backup uses the same capture path for ordinary folders and existing repository working trees.
+
+- Keep Git data in private service storage outside the source and pass its location explicitly to each Git process. Never create or adopt a `.git` entry in the source. Exclude Git metadata, including worktree pointers. Never stage, commit, switch branches, install hooks or configure remotes in the source. Snapshot eligible working files independently of any staged version.
+- Isolate the managed repository from ambient Git policy. Pin its hooks path, identity, line-ending and filter settings, and maintenance. Store exact bytes. Resolve GitHub credentials only from the selected Mesh identity. Keep source ignore and remote discovery separate from backup transport.
 - Honor ignore files and show the resulting exclusions in the enrollment preview. A nested Git repository blocks enrollment until it is excluded explicitly.
 - Check file size against the strictest destination limit before creating a commit, because a rejected object would block every later delivery. Hold back an oversized file. If an earlier version is already stored, keep that version in the tree and report the file as out of date.
 - Never record a held-back or unreadable file as a deletion.
 
 ### Capture and delivery
 
-These steps apply to enrolled plain folders.
+These steps apply to file backups. Local capture does not depend on provisioning or network credentials.
 
 1. Watch for changes while awake and capture once they settle. Rescan at startup, after wake and after a missed event.
 2. Commit locally without contacting any destination.
-3. Fetch the gateway branch from the primary and integrate it under the [resolution contract](tech-conflicts.md).
+3. Only when offline gateway writes are enabled, fetch the gateway branch from the primary and integrate it under the [resolution contract](tech-conflicts.md).
 4. Push the device branch to every destination independently with ordinary fast-forward pushes. Retry each destination separately.
 
 An unreachable primary skips step 3 and its own push. It does not stop the copies. A destination whose device branch holds unexpected commits is blocked and reported; Mesh never forces it. Delivery is verified only after Mesh reads the expected commit back from that destination.
 
+### Backup identity boundary
+
+The daemon owns the [GitHub identity contract](tech-cloud.md#isolated-github-identity) for every remote operation, including restore. Keep authority to create and inspect repositories separate from the push method. Bind confirmation and receipts to stable identity IDs, generation and storage identity. An expiring session is replaceable within a generation. Replacing the authority or method requires a reviewed change. Local history uses a stable Mesh author independent of the delivery account.
+
 ### Status
 
-The daemon publishes a snapshot with a sequence number and ordered updates. For each folder report the phase, each destination's result and last verified time, files that are not backed up, conflicts to review and any pending approval. When one destination accepts a commit and another rejects it, the result is partial. Clients subscribe from the snapshot sequence. On disconnect, wake, restart or a sequence gap they mark the previous observation stale and fetch a fresh snapshot.
+The daemon publishes a snapshot with a sequence number and ordered updates. For each source report the mode, phase, latest local save, pending local changes when known, primary, each destination's result and last verified time, files that are not backed up, conflicts to review and any pending approval. When one destination accepts a commit and another rejects it, the result is partial. Clients subscribe from the snapshot sequence. On disconnect, wake, restart or a sequence gap they mark the previous observation stale and fetch a fresh snapshot.
 
 ### File operations
 
-The file service uses descriptor-scoped roots, per-operation grants, revision checks and the shared folder queue. Reject traversal, symlink escapes and Git metadata access. Refuse ignored files, so the live folder and the backup expose the same set. Publish each change atomically. Deletion keeps a recoverable copy, and an interrupted operation must leave one. Every read returns a revision. A write names the revision it started from or requires that the file does not exist. A write from an outdated revision goes through the [resolution contract](tech-conflicts.md#live-edits) with that revision as its base. A repository without automatic resolution refuses it.
+File MCP exposes the same file service as the CLI for enrolled Data Mesh sources. The file service uses descriptor-scoped roots, per-operation grants, revision checks and the shared folder queue. Reject traversal, symlink escapes and Git metadata access. Refuse ignored files, so the live folder and the backup expose the same set. Publish each change atomically. Deletion keeps a recoverable copy, and an interrupted operation must leave one. Every read returns a revision. A write names the revision it started from or requires that the file does not exist. A write from an outdated revision goes through the [resolution contract](tech-conflicts.md#live-edits) with that revision as its base. A repository without automatic resolution refuses it.
 
 Return bounded pages and ranges so large files and folders stay usable. Retain the client identity, idempotency key and payload of each change so a retry after an unknown outcome cannot apply it twice.
 

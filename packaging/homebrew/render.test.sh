@@ -17,7 +17,10 @@ make_dist() { # <dir> <version>
   : >"$1/SHA256SUMS"
   for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
     name=mesh-$2-$triple.tar.gz
-    printf '%s\n' "$triple" >"$1/$name"
+    mkdir -p "$1/stage"
+    printf '%s\n' "$triple" >"$1/stage/mesh"
+    touch "$1/stage/README.md" "$1/stage/meshed" "$1/stage/meshed-daemon"
+    tar -czf "$1/$name" -C "$1/stage" mesh meshed "${3:-meshed-daemon}"
     printf '%s  %s\n' "$(sum "$1/$name")" "$name" >>"$1/SHA256SUMS"
   done
 }
@@ -35,7 +38,9 @@ for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-mus
 done
 if [ "$ok" -eq 1 ]; then pass pins-match; else fail pins-match "a sha256 is not the archive's"; fi
 if grep -q 'homepage "https://github.com/LennardZuendorf/mesh"' "$formula"; then pass homepage; else fail homepage "wrong homepage"; fi
+if grep -q 'bin.install "mesh"' "$formula" && grep -q '/mesh --version' "$formula"; then pass installs-mesh; else fail installs-mesh "missing mesh or version test"; fi
 if grep -q 'bin.install "meshed"' "$formula"; then pass installs-meshed; else fail installs-meshed "no bin.install"; fi
+if grep -q 'bin.install "meshed-daemon"' "$formula" && grep -q '/meshed-daemon --version' "$formula"; then pass installs-daemon; else fail installs-daemon "missing daemon or version test"; fi
 if grep -q -- '--check' "$formula" && grep -q -- '--version' "$formula"; then pass safe-test; else fail safe-test "test must use --version and --check"; fi
 # brew style exempts URLs from Layout/LineLength; every other line must fit.
 if awk '!/^ *url "/ && length > 118 { bad = 1 } END { exit bad }' "$formula"; then pass line-length; else fail line-length "a non-url line exceeds 118 characters"; fi
@@ -52,6 +57,9 @@ refuses() { # <name> <dist-dir> <expected message>
     fail "$1" "$(cat "$scratch/err-$1")"
   fi
 }
+
+make_dist "$scratch/old" 1.2.3 README.md
+refuses missing-daemon "$scratch/old" 'missing meshed-daemon'
 
 make_dist "$scratch/bad-hash" 1.2.3
 printf 'changed\n' >"$scratch/bad-hash/mesh-1.2.3-x86_64-apple-darwin.tar.gz"

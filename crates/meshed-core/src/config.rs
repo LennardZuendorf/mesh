@@ -32,8 +32,8 @@ pub struct Group {
     pub commit_message: String,
 }
 pub type ConfigError = String;
-pub fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
-    let mut f = OpenOptions::new()
+fn open_regular(path: &Path) -> io::Result<std::fs::File> {
+    let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
@@ -43,8 +43,27 @@ pub fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
             "Not a regular file",
         ));
     }
+    Ok(f)
+}
+/// Read through the first excess byte. File metadata can become stale mid-read.
+pub fn read_bounded(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let count = limit.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
+    let mut bytes = Vec::new();
+    reader.take(count as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Input exceeds byte limit",
+        ));
+    }
+    Ok(bytes)
+}
+pub fn read_regular_bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    read_bounded(open_regular(path)?, limit)
+}
+pub fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
     let mut b = Vec::new();
-    f.read_to_end(&mut b)?;
+    open_regular(path)?.read_to_end(&mut b)?;
     Ok(b)
 }
 fn obj<'a>(

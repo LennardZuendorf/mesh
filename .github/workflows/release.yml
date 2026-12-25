@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the native `meshed` CLI for four targets and publishes a GitHub release.
+# Builds the native `mesh` and compatible `meshed` CLIs plus their daemon for four targets and publishes a GitHub release.
 #
 #   tag push vX.Y.Z        build, verify, publish, then notify the Homebrew tap
 #   tag push vX.Y.Z-pre    the same, published as a prerelease; the tap is not notified
@@ -95,29 +95,36 @@ jobs:
         if: matrix.triple != 'x86_64-apple-darwin'
         run: cargo test --workspace --locked --target "$TRIPLE"
       - name: Build
-        run: cargo build --release --locked -p meshed-cli --target "$TRIPLE"
-      - name: Package and run the packaged binary
+        run: cargo build --release --locked -p meshed-cli -p meshed-daemon --target "$TRIPLE"
+      - name: Package and verify all three binaries
         shell: bash
         run: |
           set -euo pipefail
           name="mesh-$VERSION-$TRIPLE"
           stage="$RUNNER_TEMP/$name"
-          mkdir -p "$stage" dist
-          cp "target/$TRIPLE/release/meshed" "$stage/meshed"
+          mkdir -p "$stage/docs/assets" dist
+          cp "target/$TRIPLE/release/mesh" "target/$TRIPLE/release/meshed" "target/$TRIPLE/release/meshed-daemon" "$stage/"
           cp README.md "$stage/"
-          tar -C "$stage" -czf "dist/$name.tar.gz" meshed README.md
+          cp docs/assets/{icon.svg,icon-light.svg,backup.svg} "$stage/docs/assets/"
+          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon README.md docs/assets
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           tar -C "$check" -xzf "dist/$name.tar.gz"
-          if [ "$TRIPLE" != x86_64-apple-darwin ] || [ "$(uname -m)" = x86_64 ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
-            out=$("$check/meshed" --version)
-            [ "$out" = "meshed $VERSION" ] || { echo "::error::$name reports '$out'"; exit 1; }
-          fi
-          if [ "${TRIPLE#*linux-musl}" != "$TRIPLE" ]; then
-            case $(file "$check/meshed") in
-              *'statically linked'*|*'static-pie linked'*) ;;
-              *) echo "::error::$name is not static"; exit 1 ;;
-            esac
+          for binary in mesh meshed meshed-daemon; do
+            if [ "$TRIPLE" != x86_64-apple-darwin ] || [ "$(uname -m)" = x86_64 ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
+              out=$("$check/$binary" --version)
+              [ "$out" = "$binary $VERSION" ] || { echo "::error::$name/$binary reports '$out'"; exit 1; }
+            fi
+            if [ "${TRIPLE#*linux-musl}" != "$TRIPLE" ]; then
+              case $(file "$check/$binary") in
+                *'statically linked'*|*'static-pie linked'*) ;;
+                *) echo "::error::$name/$binary is not static"; exit 1 ;;
+              esac
+            fi
+          done
+          if [ "$TRIPLE" != x86_64-apple-darwin ] || [ "$(uname -m)" = x86_64 ]; then
+            python3 tests/cli-daemon.py "$check/mesh" "$check/meshed-daemon"
+            python3 tests/backup-daemon.py "$check/mesh" "$check/meshed-daemon" "$check/meshed"
           fi
       - uses: actions/upload-artifact@v4
         with:

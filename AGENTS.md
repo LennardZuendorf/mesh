@@ -62,3 +62,16 @@ CI runs only what the changed files can affect. The contract is [docs/spec/tech-
   `crates/<crate>/tests/`. Name a test after the behaviour it covers.
 - **Test the product.** Do not add tests that pin docs wording, source text or the shape of CI.
 - **Run `task check` before you push.** It picks the same checks as a pull request.
+
+<!-- vibe:active-rules:start -->
+<!-- Generated from the spec lessons.md by `vibe flow render active-rules --write`. Do not edit
+     by hand; edit lessons.md and re-run during compound. Top 5, pinned first. -->
+
+### Active Rules
+
+- **Recheck content after a change to main's history** — Check the current commit, PR merge state and published release independently. If comparison has no common ancestor, compare relevant file identities at both pinned commits before carrying a design forward. Recheck the publication base before integration.
+- **Scheduled menu bar reports and installation** — Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper.
+- **Separate the spec revision token from document content** — Verify the exact holder and preserve unowned locks until authorized. Retry approved reads, compare the original content, supply the fresh context revision token to the document writer and verify the resulting bytes before validation.
+- **Verify development tools independently** — Run underlying commands when RTK tracking is unavailable. Check the pinned toolchain for both lint components. Verify temporary archives against its manifest before running the matching tools directly. Run socket tests in an authorized environment with disposable fixtures.
+- **Verify daemon boundaries and recovery receipts** — Acquire runner exclusion before state reads and pass its ownership through nested work. Match the exact advertised ref and verify the fetched object. Test Unix sockets with an authorized disposable environment. Verify the holder before treating a storage error as a lock, and validate drift against the preserved publication snapshot. Pin receipt state for recovery tests and independently cover first partial delivery, stale evidence and retained verification history.
+<!-- vibe:active-rules:end -->

@@ -20,12 +20,17 @@ test('each changed path selects only the parts it can affect', () => {
     ['repo-sync.test.mjs', 'parity js'],
     ['packaging/homebrew/render', 'brew'],
     ['packaging/macos/build.py', 'app'],
+    ['packaging/macos/render-daemon.py', 'headless app'],
     ['crates/meshed-menu-bar/ui/panel.css', 'panel app'],
     ['crates/meshed-menu-bar/tests/panel.test.mjs', 'panel'],
     ['crates/meshed-daemon/tests/ipc.rs', 'rust'],
-    ['crates/meshed-daemon/src/ipc.rs', 'rust'],
-    ['crates/meshed-core/src/git.rs', 'rust parity'],
-    ['crates/meshed-protocol/src/lib.rs', 'rust app'],
+    ['crates/meshed-daemon/src/ipc.rs', 'rust headless'],
+    ['crates/meshed-cli/src/main.rs', 'rust parity headless'],
+    ['crates/meshed-client/src/lib.rs', 'rust parity headless app'],
+    ['tests/cli-daemon.py', 'headless'],
+    ['tests/backup-daemon.py', 'headless'],
+    ['crates/meshed-core/src/git.rs', 'rust parity headless'],
+    ['crates/meshed-protocol/src/lib.rs', 'rust parity headless app'],
     ['crates/meshed-core/Cargo.toml', all],
     ['crates/meshed-menu-bar/tauri.conf.json', all],
     ['Cargo.lock', all],
@@ -35,6 +40,12 @@ test('each changed path selects only the parts it can affect', () => {
     ['something/new', all],
   ]) assert.equal(selected([path]), expected, path);
   assert.equal(selected(['README.md', 'repo-sync.mjs', 'docs/spec/plan.md']), 'spec js');
+});
+
+test('headless fixtures select the test job independently', () => {
+  const plan = detect({files: ['tests/backup-daemon.py']});
+  assert.equal(outputs(plan).test, true);
+  assert.equal(outputs(plan).e2e, false);
 });
 
 test('a missing comparison, an empty one and a manual run select everything', () => {

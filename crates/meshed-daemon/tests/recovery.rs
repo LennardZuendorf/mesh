@@ -67,9 +67,9 @@ async fn restart_observes_only_clean_matching_persisted_delivery() {
         }],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::from([("repo".into(), repo)]),
+        ..Default::default()
     };
     let path = root.join("registry.json");
     std::fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();

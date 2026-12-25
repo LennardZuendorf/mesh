@@ -14,7 +14,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 //   rust     the Cargo workspace                brew     the Homebrew renderer
 //   parity   the shared suite on the Rust CLI   app      the packaged Mesh.app
 //   js       the shared suite on the Node CLI   scripts  the change detection test
-export const PARTS = ['spec', 'rust', 'parity', 'js', 'panel', 'brew', 'app', 'scripts'];
+//   headless the CLI and daemon integration suites
+export const PARTS = ['spec', 'rust', 'parity', 'headless', 'js', 'panel', 'brew', 'app', 'scripts'];
 
 // First match wins. A path no rule matches selects every part.
 const RULES = [
@@ -24,14 +25,17 @@ const RULES = [
   [/^repo-sync\.mjs$/, ['js']],
   [/^repo-sync\.test\.mjs$/, ['js', 'parity']],
   [/^packaging\/homebrew\//, ['brew']],
+  [/^packaging\/macos\/render-daemon\.py$/, ['headless', 'app']],
   [/^packaging\/macos\//, ['app']],
   [/^crates\/meshed-menu-bar\/tests\/[^/]+\.mjs$/, ['panel']],
   [/^crates\/meshed-menu-bar\/ui\//, ['panel', 'app']],
   [/^crates\/meshed-[a-z-]+\/tests\//, ['rust']],
-  // The CLI links meshed-core only; Mesh.app links meshed-client and meshed-protocol only.
-  [/^crates\/meshed-(cli|core)\/src\//, ['rust', 'parity']],
-  [/^crates\/meshed-daemon\/src\//, ['rust']],
-  [/^crates\/meshed-(client|protocol|menu-bar)\/(src|icons|capabilities)\//, ['rust', 'app']],
+  [/^tests\/(cli|backup)-daemon\.py$/, ['headless']],
+  // The CLI also links the client and protocol shared with Mesh.app.
+  [/^crates\/meshed-(cli|core)\/src\//, ['rust', 'parity', 'headless']],
+  [/^crates\/meshed-daemon\/src\//, ['rust', 'headless']],
+  [/^crates\/meshed-(client|protocol)\/src\//, ['rust', 'parity', 'headless', 'app']],
+  [/^crates\/meshed-menu-bar\/(src|icons|capabilities)\//, ['rust', 'app']],
 ];
 
 // `files` is a list of paths, or null when there is nothing trustworthy to compare with.
@@ -46,7 +50,7 @@ export function detect({files, event}) {
 }
 
 export function outputs(plan) {
-  const test = plan.rust || plan.parity || plan.js || plan.panel || plan.brew || plan.scripts;
+  const test = plan.rust || plan.parity || plan.headless || plan.js || plan.panel || plan.brew || plan.scripts;
   return {
     spec: plan.spec,
     lint: test,
