@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: backup destinations and remote access
 covers: destinations, branch ownership, gateway, routing, authorization, offline changes
-updated: 2026-12-23
+updated: 2026-12-26
 ---
 
 # Mesh — Backup destinations and remote access

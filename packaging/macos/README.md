@@ -39,8 +39,9 @@ codesign --verify --deep --strict /Applications/Mesh.app
 ```
 
 The cask depends on the existing `LennardZuendorf/tap/mesh` formula for the
-public CLI. Only the formula owns the command on PATH. Alternatively, open
-the verified DMG and drag Mesh to Applications. Use just one install method.
+public CLI. Only the formula owns the command on PATH. The formula cannot
+download while the repository is private; unless it is already installed, open
+the verified DMG and drag Mesh to Applications instead. Use just one install method.
 There is no Developer ID signature or Apple notarization. Leave Gatekeeper
 enabled. If macOS blocks first launch, verify the source and checksum before
 using **System Settings → Privacy & Security → Open Anyway**.
