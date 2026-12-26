@@ -13,12 +13,15 @@ The [technical root](tech.md) defines the engine and daemon. This topic defines 
 ## Contract
 
 ```mermaid
+%%{init: {"theme":"base","flowchart":{"curve":"basis","subGraphTitleMargin":{"top":6,"bottom":14},"nodeSpacing":40,"rankSpacing":40,"padding":14},"themeVariables":{"fontSize":"14px","primaryColor":"#18181B","primaryTextColor":"#FAFAFA","primaryBorderColor":"#71717A","lineColor":"#71717A","textColor":"#FAFAFA","edgeLabelBackground":"#27272A","clusterBkg":"transparent","clusterBorder":"#71717A","titleColor":"#71717A"}}}%%
 flowchart LR
-  C[Cloud and local MCP clients] -->|HTTPS with OAuth| G[Gateway]
-  D[Mac daemon] -->|Outbound connection| G
-  D -->|Device branch| P[Primary backup, GitHub by default]
-  D -->|Device branch| N[Other Git backups]
-  G -->|Read, later gateway branch| P
+    clients("Cloud and local MCP clients") -->|"HTTPS with OAuth"| gateway("Gateway")
+    daemon("Mac daemon") -->|"outbound connection"| gateway
+    daemon -->|"device branch"| primary("Primary backup<br/>GitHub by default")
+    daemon -->|"device branch"| backups("Other Git backups")
+    gateway -->|"read, later gateway branch"| primary
+    classDef key fill:#FAFAFA,color:#09090B,stroke:#71717A,stroke-width:2px
+    class gateway key
 ```
 
 ### Destinations and branch ownership
