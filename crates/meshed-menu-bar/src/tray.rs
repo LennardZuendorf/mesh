@@ -301,6 +301,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             "panel.mjs",
             "status.mjs",
             "icon.svg",
+            "icon-light.svg",
         ] {
             if context
                 .assets()
