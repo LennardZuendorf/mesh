@@ -1,10 +1,16 @@
 # Mesh menu bar app
 
-## Scheduled backups on this Mac
+The read-only macOS menu bar app in `Mesh.app`, built by `build.py`. Read this to build, install or test it.
+
+## Use
+
+### Scheduled backups on this Mac
 
 The scheduled build reads version 1 sync results from the existing scheduled writer.
 It does not start a daemon, change the LaunchAgent or run Git. Closing the menu
-bar leaves the schedule running. Build on a Mac with the pinned Rust toolchain,
+bar leaves the schedule running.
+
+Build on a Mac with the pinned Rust toolchain,
 Python 3 and Xcode command line tools.
 
 ```sh
@@ -49,7 +55,7 @@ The app is not part of the GitHub releases or the shared tap. The script
 `python3 packaging/homebrew/render_cask.py DIST OUT VERSION` renders a public
 cask from a directory that holds both native DMGs and their `SHA256SUMS`.
 
-## Reading scheduled reports
+### Reading scheduled reports
 
 The scheduled build reads the version 1 configuration at `~/.config/repo-sync/repos.json`
 and up to 64 KiB from the end of the LaunchAgent output file
@@ -77,7 +83,9 @@ It works without a daemon. To inspect the same model without opening a window, r
 /Applications/Mesh.app/Contents/MacOS/meshed-menu-bar --scheduled-status
 ```
 
-## Daemon preview
+## Develop
+
+### Daemon preview
 
 Run `python3 packaging/macos/build.py` from the repository root on a Mac with
 the pinned Rust toolchain, Python 3 and Xcode command line tools. The build uses
@@ -93,7 +101,7 @@ The `e2e (macos)` CI job retains its native Intel preview for seven days. Build 
 for Apple Silicon. These are test packages. Developer ID signing, notarization,
 public releases and installation are separate steps. Leave Gatekeeper enabled.
 
-## Isolated desktop acceptance
+### Isolated desktop acceptance
 
 Use a disposable Mac account with no installed Mesh service. Use the same
 revision for the app and daemon. The menu bar waits for confirmation after
@@ -142,3 +150,5 @@ client case separately from the native Quit action.
 
 Record the commit, architecture, macOS version and observations in
 [issue 10](https://github.com/LennardZuendorf/mesh/issues/10) before closing it.
+
+Back to the [Mesh README](../../README.md).
