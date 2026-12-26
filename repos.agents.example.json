@@ -1,19 +1,19 @@
 {
   "id": "agents",
-  "path": "/Users/you/Development/agents",
+  "path": "/Users/example/agents",
   "branch": "main",
   "commitMessage": "chore(shared): sync files",
   "remotes": [
-    {"name": "origin", "url": "git@git.example.com:you/agents.git"},
-    {"name": "mirror", "url": "https://github.com/you/agent-workspace.git"}
+    {"name": "origin", "url": "git@git.example.com:example/agents.git"},
+    {"name": "mirror", "url": "https://git.example.org/example/agents.git"}
   ],
   "groups": [
-    {"path": "agent-one", "commitMessage": "chore(agent-one): sync files"},
-    {"path": "agent-two", "commitMessage": "chore(agent-two): sync files"},
-    {"path": "agent-five", "commitMessage": "chore(agent-five): sync files"},
-    {"path": "agent-six", "commitMessage": "chore(agent-six): sync files"},
-    {"path": "agent-three", "commitMessage": "chore(agent-three): sync files"},
-    {"path": "agent-four", "commitMessage": "chore(agent-four): sync files"},
-    {"path": "agent-root", "commitMessage": "chore(agent-root): sync files"}
+    {"path": "agent-a", "commitMessage": "chore(agent-a): sync files"},
+    {"path": "agent-b", "commitMessage": "chore(agent-b): sync files"},
+    {"path": "agent-c", "commitMessage": "chore(agent-c): sync files"},
+    {"path": "agent-d", "commitMessage": "chore(agent-d): sync files"},
+    {"path": "agent-e", "commitMessage": "chore(agent-e): sync files"},
+    {"path": "agent-f", "commitMessage": "chore(agent-f): sync files"},
+    {"path": "main-agent", "commitMessage": "chore(main-agent): sync files"}
   ]
 }
