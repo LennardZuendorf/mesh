@@ -2,7 +2,7 @@
 type: entrypoint
 scope: implementation
 children: []
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 # Mesh — Delivery state

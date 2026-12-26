@@ -1,4 +1,5 @@
-// Run `swift crates/meshed-menu-bar/icons/render.swift` on macOS after editing the SVGs.
+// Run `swift crates/meshed-menu-bar/icons/render.swift` on macOS after editing the menu bar SVGs.
+// Mesh.icns and the other icons come ready-made from the icon set.
 import AppKit
 
 let icons = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -22,25 +23,8 @@ func render(_ name: String, pixels: Int, to output: URL) throws {
 }
 
 do {
-    let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("Mesh-\(UUID()).iconset")
-    try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: false)
-    defer { try? FileManager.default.removeItem(at: iconset) }
-    for size in [16, 32, 128, 256, 512] {
-        for scale in [1, 2] {
-            let suffix = scale == 1 ? "" : "@2x"
-            let file = iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png")
-            let source = size * scale == 512 ? "icon-512.png" : "../ui/icon.svg"
-            try render(source, pixels: size * scale, to: file)
-        }
-    }
-    let tool = Process()
-    tool.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-    tool.arguments = ["-c", "icns", iconset.path, "-o", icons.appendingPathComponent("Mesh.icns").path]
-    try tool.run()
-    tool.waitUntilExit()
-    guard tool.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     for name in ["mesh", "mesh-attention"] {
-        try render("\(name).svg", pixels: 44, to: icons.appendingPathComponent("\(name).png"))
+        try render("\(name).svg", pixels: 88, to: icons.appendingPathComponent("\(name).png"))
     }
 } catch {
     fputs("Icon generation failed: \(error)\n", stderr)

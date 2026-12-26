@@ -1,20 +1,13 @@
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/icon-light.svg">
-  <img src="docs/assets/icon.svg" width="72" height="72" alt="">
-</picture>
-
 # Mesh
+
+<img src="docs/assets/icon.svg" alt="" width="96" align="right">
 
 **Keep a local Git folder and two remotes on the same commit.**
 
-[![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=C4C4CC)](https://github.com/LennardZuendorf/mesh/releases/latest)
+[![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=5B8DEF)](https://github.com/LennardZuendorf/mesh/releases/latest)
 [![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
 
 [Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Operations](docs/operators/operations.md)
-
-</div>
 
 Mesh is for a folder you edit locally while other people, or agents, merge pull requests on
 either of its two remotes. Each run commits your changes, merges what is new on both remotes
