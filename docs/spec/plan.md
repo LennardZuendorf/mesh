@@ -13,7 +13,7 @@ The Rust CLI implements the [running product](product.md#running-service) and [t
 
 | Feature | Live surface | Status |
 |---|---|---|
-| repo-sync-development-project | [Source and guide](../../README.md#build-and-verify) | DONE |
+| repo-sync-development-project | [Source and guide](../../README.md#contributing) | DONE |
 | fetch-merge-before-push | [Captured-tip reconciliation](tech.md#captured-tip-reconciliation-and-publication--r4) | DONE |
 | sync-recovery | [Staging guards](tech.md#local-saves-and-path-safety--r3), [recovery](tech-operations.md), [release](../releases/2026-10-30-sync-recovery.md) | DONE |
 

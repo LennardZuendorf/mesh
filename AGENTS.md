@@ -39,7 +39,7 @@
 
 ## Development project rules
 
-- Develop in `/Users/lennarddib/Development/repo-sync`; the installed runtime is a separate copy.
+- Develop in a source checkout; the installed runtime is a separate copy.
 - Run `node --check repo-sync.mjs`, `node --check repo-sync.test.mjs`, and `node --test repo-sync.test.mjs` for Node changes.
 - Run the locked Cargo workspace build and tests, formatting check and Clippy with warnings denied before claiming verification.
 - Do not run the executable against its default live configuration during development checks. Use disposable test repositories.

@@ -1,8 +1,8 @@
-# Mesh menu bar preview
+# Mesh menu bar app
 
 ## Scheduled backups on this Mac
 
-The local beta reads version 1 sync results from the existing scheduled writer.
+The scheduled build reads version 1 sync results from the existing scheduled writer.
 It does not start a daemon, change the LaunchAgent or run Git. Closing the menu
 bar leaves the schedule running. Build on a Mac with the pinned Rust toolchain,
 Python 3 and Xcode command line tools.
@@ -15,16 +15,15 @@ python3 packaging/macos/build.py --scheduled
 The script signs the app and its private `meshed` CLI ad hoc, checks both
 executables without a window, creates a native DMG with an Applications link
 and verifies the image. It prints paths to the DMG, its SHA-256 file and a
-local Homebrew cask. The beta package is `0.2.2-beta.5`. Its numeric bundle
-version is `0.2.2`, and the embedded tools report the workspace source version.
-The installed plist records both `MeshPackageVersion` and `MeshSourceVersion`.
+local Homebrew cask. The package version is `SCHEDULED_VERSION` in `build.py`.
+The bundle version is its numeric part, and the embedded tools report the
+workspace source version. The installed plist records both `MeshPackageVersion` and `MeshSourceVersion`.
 
-For the default Cargo target directory on Apple Silicon, check the image and
-install the app through a fresh local Homebrew tap. Substitute `x86_64` for
-`aarch64` on Intel. Stop if the tap already exists.
+For the default Cargo target directory, check the image and install the app
+through a fresh local Homebrew tap. Stop if the tap already exists.
 
 ```sh
-(cd target && shasum -a 256 -c Mesh-0.2.2-beta.5-aarch64-apple-darwin.dmg.sha256)
+(cd target && shasum -a 256 -c Mesh-*-apple-darwin.dmg.sha256)
 brew tap-new --no-git mesh-local/beta &&
   cp -n target/Casks/mesh-app.rb "$(brew --repository mesh-local/beta)/Casks/" &&
   brew trust --cask mesh-local/beta/mesh-app &&
@@ -40,17 +39,15 @@ There is no Developer ID signature or Apple notarization. Leave Gatekeeper
 enabled. If macOS blocks first launch, verify the source and checksum before
 using **System Settings → Privacy & Security → Open Anyway**.
 
-The local cask points to a file on this Mac. To replace a local beta, quit
+The local cask points to a file on this Mac. To replace a local build, quit
 the app, rebuild, update the cask copy in the local tap and run
 `brew reinstall --cask mesh-local/beta/mesh-app`.
 To remove the cask, quit the app and run `brew uninstall --cask mesh-app`.
 The app has no uninstall hook for backup data or the schedule.
 
-Public distribution is separate. A future stable release can prepare a cask
-with `python3 packaging/homebrew/render_cask.py DIST OUT VERSION` once both
-native DMGs and their `SHA256SUMS` are available. The shared tap requires
-distinct tokens for its formula and cask. Register `mesh-app` in the tap and
-integrate the stable renderer before advertising installation from the tap.
+The app is not part of the GitHub releases or the shared tap. The script
+`python3 packaging/homebrew/render_cask.py DIST OUT VERSION` renders a public
+cask from a directory that holds both native DMGs and their `SHA256SUMS`.
 
 ## Reading scheduled reports
 

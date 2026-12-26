@@ -213,14 +213,14 @@ test('failed commit hook blocks both pushes and preserves signing policy', t => 
   assert.equal(f.git(f.repo,'config','commit.gpgsign'),'false');
 });
 test('path groups preserve other staged changes and create separate commits', t => {
-  const f=fixture(t);mkdirSync(join(f.repo,'pa-agent'));mkdirSync(join(f.repo,'pm-agent'));
-  writeFileSync(join(f.repo,'pa-agent','new\nfile.md'),'pa');writeFileSync(join(f.repo,'pm-agent','new.md'),'pm');writeFileSync(join(f.repo,'shared.md'),'shared');
-  f.git(f.repo,'add','pm-agent','shared.md');
-  f.config.repos[0].groups=[{path:'pa-agent',commitMessage:'chore(pa-agent): sync files'},{path:'pm-agent',commitMessage:'chore(pm-agent): sync files'}];f.save();
+  const f=fixture(t);mkdirSync(join(f.repo,'agent-c'));mkdirSync(join(f.repo,'agent-d'));
+  writeFileSync(join(f.repo,'agent-c','new\nfile.md'),'pa');writeFileSync(join(f.repo,'agent-d','new.md'),'pm');writeFileSync(join(f.repo,'shared.md'),'shared');
+  f.git(f.repo,'add','agent-d','shared.md');
+  f.config.repos[0].groups=[{path:'agent-c',commitMessage:'chore(agent-c): sync files'},{path:'agent-d',commitMessage:'chore(agent-d): sync files'}];f.save();
   const r=f.invoke();assert.equal(r.status,0,r.stdout+r.stderr);allEqual(f);
   const messages=f.git(f.repo,'log','-3','--format=%s').split('\n');
-  assert.deepEqual(messages,['chore(sync): save changes','chore(pm-agent): sync files','chore(pa-agent): sync files']);
-  assert.equal(f.git(f.repo,'show','--format=','--name-only','HEAD~1'),'pm-agent/new.md');
+  assert.deepEqual(messages,['chore(sync): save changes','chore(agent-d): sync files','chore(agent-c): sync files']);
+  assert.equal(f.git(f.repo,'show','--format=','--name-only','HEAD~1'),'agent-d/new.md');
   assert.equal(f.git(f.repo,'status','--porcelain'),'');
 });
 test('a parent-tracked folder can contain old nested Git metadata without losing new exports', t => {

@@ -12,7 +12,7 @@ This is the historical implementation plan from 2026-10-22. The [root delivery s
 
 - `repo-sync.mjs`: validated CLI, locking, Git cycle, grouped commits, independent pushes, plist renderer.
 - `repo-sync.test.mjs`: real Git integration fixtures and command/config/timeout tests.
-- `repos.brain.json`: actual Brain configuration, not an activation.
+- `repos.brain.json`: example Brain configuration, not an activation.
 - `repos.agents.example.json`: Agents configuration with per-agent groups, disabled until explicitly integrated.
 - `README.md`: usage, Brain enablement, Agents registration, scheduler setup, logs and failure recovery.
 - `docs/spec/lessons.md`: verified findings from this implementation.

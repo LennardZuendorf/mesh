@@ -1,19 +1,19 @@
 {
   "id": "agents",
-  "path": "/Users/lennarddib/Development/agents",
+  "path": "/Users/example/agents",
   "branch": "main",
   "commitMessage": "chore(shared): sync files",
   "remotes": [
-    {"name": "origin", "url": "dib-travel@dib-travel.ghe.com:lennard-zundorf/agents.git"},
-    {"name": "mirror", "url": "https://github.com/lennardzundorfdib/agent-workspace.git"}
+    {"name": "origin", "url": "git@git.example.com:example/agents.git"},
+    {"name": "mirror", "url": "https://git.example.org/example/agents.git"}
   ],
   "groups": [
-    {"path": "business-agent", "commitMessage": "chore(business-agent): sync files"},
-    {"path": "market-research-agent", "commitMessage": "chore(market-research-agent): sync files"},
-    {"path": "pa-agent", "commitMessage": "chore(pa-agent): sync files"},
-    {"path": "pm-agent", "commitMessage": "chore(pm-agent): sync files"},
-    {"path": "product-analytics-agent", "commitMessage": "chore(product-analytics-agent): sync files"},
-    {"path": "product-ops-agent", "commitMessage": "chore(product-ops-agent): sync files"},
-    {"path": "root-agent", "commitMessage": "chore(root-agent): sync files"}
+    {"path": "agent-a", "commitMessage": "chore(agent-a): sync files"},
+    {"path": "agent-b", "commitMessage": "chore(agent-b): sync files"},
+    {"path": "agent-c", "commitMessage": "chore(agent-c): sync files"},
+    {"path": "agent-d", "commitMessage": "chore(agent-d): sync files"},
+    {"path": "agent-e", "commitMessage": "chore(agent-e): sync files"},
+    {"path": "agent-f", "commitMessage": "chore(agent-f): sync files"},
+    {"path": "main-agent", "commitMessage": "chore(main-agent): sync files"}
   ]
 }

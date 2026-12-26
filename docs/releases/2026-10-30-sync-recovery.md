@@ -60,7 +60,7 @@ PASS: no remaining required findings in the final code or recovery procedure. In
 
 Installed executable hash matches the reviewed candidate. Original retained acquisition `90970f64-63a2-4a25-bb7b-fc861df4bad1` has its exact `released.json` marker; private staging/provenance evidence remains. Configuration and LaunchAgent hashes remain unchanged.
 
-Rollback and operation evidence: `/Users/lennarddib/.local/share/repo-sync/.backups/release-20261031T131706Z-aac1b4e0`.
+Rollback and operation evidence: `/Users/example/.local/share/repo-sync/.backups/release-20261031T131706Z-aac1b4e0`.
 
 An initial compatibility error in the read-only ignore check retained both exclusions after applying protection. The corrected continuation verified the original owned runner receipt, resumed the same retained acquisition and completed installation; no lock was stolen or blindly cleared.
 

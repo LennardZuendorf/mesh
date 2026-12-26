@@ -4,7 +4,7 @@ Status: ACTIVE. Authorized by the operator's request to fix and start the workfl
 
 ## Verified results
 
-- Brain root: `/Users/lennarddib/Documents/brain`.
+- Brain root: `/Users/example/brain`.
 - Seven pending meeting exports committed with SSH signing enabled.
 - Commit: `004111f2dcc7c612ae2e0033cd308b9bed58d226`.
 - Subject: `chore(sync): save vault changes`.
@@ -26,7 +26,7 @@ Status: ACTIVE. Authorized by the operator's request to fix and start the workfl
 
 ## Authentication fix
 
-The configured Bitwarden socket is `/Users/lennarddib/.bitwarden-ssh-agent.sock`.
+The configured Bitwarden socket is `/Users/example/.bitwarden-ssh-agent.sock`.
 The global `sshAuthSock` config pins SSH_AUTH_SOCK for signing and in the LaunchAgent environment.
 Git's SSH command also specifies IdentityAgent explicitly. Without that option, observed Git SSH children selected the empty system launchd agent despite the interactive shell selecting Bitwarden.
 Bitwarden remains the key holder. No private key was exported or copied.
@@ -45,7 +45,7 @@ Brain and Agents are registered. The existing shared job reads both entries on e
 
 Status: ACTIVE. The operator explicitly approved the first signed sync and verified configuration installation.
 
-- Root: `/Users/lennarddib/Development/agents`, branch `main`.
+- Root: `/Users/example/agents`, branch `main`.
 - Eight nested `.git` directories removed on explicit instruction. No working files deleted.
 - Zero parent gitlinks remain. Six specialist folders are ordinary parent-tracked files.
 - Eight separate group commits created with SSH signatures.
@@ -60,19 +60,19 @@ Status: ACTIVE. The operator explicitly approved the first signed sync and verif
 
 ### Agents group commits
 
-- `c1a5124cfaadfec3ae976fe1481315b17499858e` — `chore(business-agent): sync files` — SSH signed
-- `491159498ddbed77a1d40528345640db6c481527` — `chore(market-research-agent): sync files` — SSH signed
-- `0e30a392baced3ef7e2df3d4284a7b03603baebc` — `chore(pa-agent): sync files` — SSH signed
-- `2b1e2af017357e631e00cc7d588e4ae8ab2a9f88` — `chore(pm-agent): sync files` — SSH signed
-- `03b344ce3883ddeaf89b5af4978e2a6153f0e723` — `chore(product-analytics-agent): sync files` — SSH signed
-- `8966efc152ad61da07bcc5180e318888d6d43ace` — `chore(product-ops-agent): sync files` — SSH signed
-- `e2b4b0d174945569b1691b935873438be1fed454` — `chore(root-agent): sync files` — SSH signed
+- `c1a5124cfaadfec3ae976fe1481315b17499858e` — `chore(agent-a): sync files` — SSH signed
+- `491159498ddbed77a1d40528345640db6c481527` — `chore(agent-b): sync files` — SSH signed
+- `0e30a392baced3ef7e2df3d4284a7b03603baebc` — `chore(agent-c): sync files` — SSH signed
+- `2b1e2af017357e631e00cc7d588e4ae8ab2a9f88` — `chore(agent-d): sync files` — SSH signed
+- `03b344ce3883ddeaf89b5af4978e2a6153f0e723` — `chore(agent-e): sync files` — SSH signed
+- `8966efc152ad61da07bcc5180e318888d6d43ace` — `chore(agent-f): sync files` — SSH signed
+- `e2b4b0d174945569b1691b935873438be1fed454` — `chore(main-agent): sync files` — SSH signed
 - `365201962c2e7364b13e75439c1c1cf491977892` — `chore(shared): sync files` — SSH signed
 
 ### Agents logs
 
-- `/Users/lennarddib/Library/Logs/repo-sync/agents.log`
-- `/Users/lennarddib/Library/Logs/repo-sync/scheduler.log`
-- `/Users/lennarddib/Library/Logs/repo-sync/scheduler-error.log`
+- `/Users/example/Library/Logs/repo-sync/agents.log`
+- `/Users/example/Library/Logs/repo-sync/scheduler.log`
+- `/Users/example/Library/Logs/repo-sync/scheduler-error.log`
 
 Full preflight and verification artifacts: `/private/tmp/agents-monorepo-o7xDGW`.

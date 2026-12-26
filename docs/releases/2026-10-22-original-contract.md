@@ -8,7 +8,7 @@ The approved [Meshed product description](../spec/product.md) and [implementatio
 
 ## Development project context (2026-10-26)
 
-The source project is `/Users/lennarddib/Development/repo-sync`. The running installation is `~/.local/share/repo-sync/`. Requirements R1-R6 below define the behavior contract; R4 is updated by the approved 2026-10-26 fetch-and-merge plan. The original delivery scope and turn-specific approval text below are historical records, not new authorization to operate live repositories. Both Brain and Agents are now registered in the installed configuration; see README for current commands.
+The source project is `/Users/example/repo-sync`. The running installation is `~/.local/share/repo-sync/`. Requirements R1-R6 below define the behavior contract; R4 is updated by the approved 2026-10-26 fetch-and-merge plan. The original delivery scope and turn-specific approval text below are historical records, not new authorization to operate live repositories. Both Brain and Agents are now registered in the installed configuration; see README for current commands.
 
 ## Original delivery and activation record
 

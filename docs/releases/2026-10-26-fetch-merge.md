@@ -19,7 +19,7 @@ The fetch barrier is stricter than the old push-only implementation: if either r
 - Initial test-first run: 17 expected behavior failures against the original implementation, then 42/42 green.
 - Fresh independent review found one Important issue: saved rerere replay. A regression reproduced it; command-scoped disabling made it pass.
 - A second regression reproduced custom branch mergeOptions selecting the ours strategy. Preflight now refuses that setting. Both review regressions failed before their fixes, passed individually after, and the final full suite passed 44/44.
-- `node repo-sync.mjs --check --config /Users/lennarddib/.config/repo-sync/repos.json`: `Configuration OK: brain, agents`.
+- `node repo-sync.mjs --check --config /Users/example/.config/repo-sync/repos.json`: `Configuration OK: brain, agents`.
 - Before installation, no live repository fetch, merge, or push had been run. No development-project commit or remote was created.
 
 Candidate executable SHA-256: `2496c387700f6227b0933142f6b1266c8598bf9a5bae91e0c3e324ae5dbbb3db`.
@@ -44,7 +44,7 @@ Verified at 2026-10-27T12:47:26+01:00. Scheduler exit code: **0**. Interval: **9
 
 The Agents merge preserves both the earlier local branch and mirror-only commit `8669868ba05021be983fb9e6e38bf74f487c9688`; both were verified as ancestors of the merged result. No force-push, rebase, reset, or discarded work was used.
 
-Rollback files: `/Users/lennarddib/.local/share/repo-sync/.backups/release-20261027T114532Z-aa60ca93`.
+Rollback files: `/Users/example/.local/share/repo-sync/.backups/release-20261027T114532Z-aa60ca93`.
 
 [Deployment evidence](2026-10-27-deployment.json) records installed hashes, protected configuration hashes, remote HEADs, and verification times.
 

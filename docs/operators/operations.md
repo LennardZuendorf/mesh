@@ -45,8 +45,6 @@ Omit `--repo` to process every configured repository. One repository failure doe
 
 ## What each cycle does
 
-The repaired Node version was installed and verified live on 2026-10-31. Brain and Agents each reached both configured remotes; see the dated recovery release for exact commit IDs and deployment evidence. This is a recorded observation, not a continuing health guarantee.
-
 1. Acquire the runner lock before loading configuration, then the repository lock before inspecting Git state.
 2. Check the canonical root, configured attached branch, operation state, index, exact remote URLs, and commit identity.
 3. Fetch the configured branch from `origin`, then `mirror`, with tags and submodule recursion disabled. Capture both fetched commit IDs. Attempt both fetches for diagnostics. If either fails, stop this repository before any local commit, merge, or push. Other repositories still run.
@@ -79,7 +77,7 @@ launchctl print "gui/$(id -u)/com.lennarddib.repo-sync"
 
 Rendering records the absolute path of the Meshed executable. The optional global `sshAuthSock` setting also pins the SSH agent socket in both Git's SSH transport and the LaunchAgent environment. Use the verified absolute socket path for your SSH agent. This keeps background jobs on Bitwarden instead of the empty system agent. No private key is copied or exported.
 
-Re-render and reload the LaunchAgent if the executable path or socket path changes. The agent runs once on load and then every 900 seconds. It runs while logged in, including screen lock. It does not prevent sleep. Sleeping intervals are skipped. Later awake intervals resume normal attempts. Logging out stops this user agent until the next login.
+Re-render and reload the LaunchAgent if the executable path or socket path changes. Symlinks are resolved, so a job rendered from a Homebrew install points into that version's Cellar folder and needs this after every upgrade. The agent runs once on load and then every 900 seconds. It runs while logged in, including screen lock. It does not prevent sleep. Sleeping intervals are skipped. Later awake intervals resume normal attempts. Logging out stops this user agent until the next login.
 
 Bitwarden must remain available and permit SSH-agent use. Unlock or authorization prompts can block a run. The tool reports failures and retries later. It never bypasses approval or falls back to unsigned commits. See [Bitwarden's SSH agent documentation](https://bitwarden.com/help/ssh-agent/).
 
@@ -111,4 +109,4 @@ Avoid concurrent manual Git writes during a sync cycle. Git's own locks protect 
 Logs append locally. Archive older log files during host maintenance if they grow large.
 
 
-See the [README](../../README.md) for development and the [release contract](../spec/tech-operations.md) for deployment gates.
+See the [README](../../README.md) for development and the [release contract](../spec/tech-release.md) for deployment gates.

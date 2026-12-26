@@ -4,12 +4,12 @@
   "repos": [
     {
       "id": "brain",
-      "path": "/Users/lennarddib/Documents/brain",
+      "path": "/Users/example/brain",
       "branch": "main",
       "commitMessage": "chore(sync): save vault changes",
       "remotes": [
-        {"name": "origin", "url": "dib-travel@dib-travel.ghe.com:lennard-zundorf/brain.git"},
-        {"name": "mirror", "url": "https://github.com/lennardzundorfdib/brain.git"}
+        {"name": "origin", "url": "git@git.example.com:example/brain.git"},
+        {"name": "mirror", "url": "https://git.example.org/example/brain.git"}
       ]
     }
   ]

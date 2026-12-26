@@ -1,7 +1,7 @@
 {
   "started_utc": "2026-10-27T11:45:32.158515+00:00",
   "status": "verified_live",
-  "backup": "/Users/lennarddib/.local/share/repo-sync/.backups/release-20261027T114532Z-aa60ca93",
+  "backup": "/Users/example/.local/share/repo-sync/.backups/release-20261027T114532Z-aa60ca93",
   "log_offsets": {
     "brain": 82085,
     "agents": 113670
@@ -9,8 +9,8 @@
   "installed_utc": "2026-10-27T11:45:32.224766+00:00",
   "executable_sha256": "2496c387700f6227b0933142f6b1266c8598bf9a5bae91e0c3e324ae5dbbb3db",
   "protected_configuration_hashes": {
-    "/Users/lennarddib/.config/repo-sync/repos.json": "3993765391de776bf96a8230a6fe6a28f84f7f843a86fd6728df3be8f146058d",
-    "/Users/lennarddib/Library/LaunchAgents/com.lennarddib.repo-sync.plist": "f5041621e0889f034a126f75819f282019d3a6659d5043da164e252eb9ec7ebf"
+    "/Users/example/.config/repo-sync/repos.json": "3993765391de776bf96a8230a6fe6a28f84f7f843a86fd6728df3be8f146058d",
+    "/Users/example/Library/LaunchAgents/com.lennarddib.repo-sync.plist": "f5041621e0889f034a126f75819f282019d3a6659d5043da164e252eb9ec7ebf"
   },
   "verified_utc": "2026-10-27T11:47:26.762287+00:00",
   "repositories": {
