@@ -4,7 +4,8 @@
 
 **Keep a local Git folder and two remotes on the same commit.**
 
-[![ci](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=5B8DEF)](https://github.com/LennardZuendorf/mesh/releases/latest)
+[![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
 
 [Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Operations](docs/operators/operations.md)
 
@@ -21,16 +22,22 @@ rebases or picks a winner in a conflict.
 The command is called `meshed`. It runs on macOS and Linux, on arm64 and x86_64, and needs
 `/usr/bin/git`.
 
-The repository is private, so you need Git access to it. Build it with Cargo, from `main`:
+Homebrew:
+
+```sh
+brew install LennardZuendorf/tap/mesh
+```
+
+Cargo, from `main`:
 
 ```sh
 cargo install --git https://github.com/LennardZuendorf/mesh --locked meshed-cli
 ```
 
-Signed in to GitHub, you can also download archives and `SHA256SUMS` from the
-[releases page](https://github.com/LennardZuendorf/mesh/releases/latest). They hold the latest
-release; this page describes `main`. The Homebrew formula `LennardZuendorf/tap/mesh` downloads
-those archives without signing in, so it fails while the repository is private.
+Archives and `SHA256SUMS` are on the
+[releases page](https://github.com/LennardZuendorf/mesh/releases/latest).
+
+Packaged installs give you the latest release; this page describes `main`.
 
 > [!WARNING]
 > `meshed` without a mode is a live sync. It reads `~/.config/repo-sync/repos.json` and
