@@ -6,6 +6,7 @@
 
 [![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=5B8DEF)](https://github.com/LennardZuendorf/mesh/releases/latest)
 [![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
+[![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5C5C66?labelColor=2A2A30)](LICENSE)
 
 [Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Operations](docs/operators/operations.md)
 
@@ -186,3 +187,7 @@ You need Node.js 24 or later and the Rust toolchain in `rust-toolchain.toml`. Ru
 before you open a pull request; it runs what CI runs for the files you changed. The sync engine
 exists in Rust and in Node.js, and one test suite runs against both; see
 [parity checks](docs/operators/rust-parity.md). Conventions are in [AGENTS.md](AGENTS.md).
+
+## License
+
+[Apache-2.0](LICENSE)

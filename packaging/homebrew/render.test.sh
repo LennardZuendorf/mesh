@@ -36,6 +36,7 @@ done
 if [ "$ok" -eq 1 ]; then pass pins-match; else fail pins-match "a sha256 is not the archive's"; fi
 if grep -q 'homepage "https://github.com/LennardZuendorf/mesh"' "$formula"; then pass homepage; else fail homepage "wrong homepage"; fi
 if grep -q 'bin.install "meshed"' "$formula"; then pass installs-meshed; else fail installs-meshed "no bin.install"; fi
+if grep -q '^  license "Apache-2.0"$' "$formula"; then pass license; else fail license "no Apache-2.0 license line"; fi
 if grep -q -- '--check' "$formula" && grep -q -- '--version' "$formula"; then pass safe-test; else fail safe-test "test must use --version and --check"; fi
 # brew style exempts URLs from Layout/LineLength; every other line must fit.
 if awk '!/^ *url "/ && length > 118 { bad = 1 } END { exit bad }' "$formula"; then pass line-length; else fail line-length "a non-url line exceeds 118 characters"; fi
