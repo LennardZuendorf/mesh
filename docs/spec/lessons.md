@@ -199,7 +199,7 @@
 
 ### Classify pending content before releasing exclusion
 **Pattern:** Agents' retained lock was also preventing accidental publication of a private owner capability, runtime recovery files, relocated ignored archives, build caches and derived finance reports. Old ignore rules no longer covered their new locations.
-**Rule:** Before resuming autosync, test exact ignore changes against all pending paths and maintained-source counterexamples. Honor existing archive exceptions and reporting-retention policy, preserve every local file, and include the protective patch in live release approval.
+**Rule:** Before resuming autosync, test exact ignore changes against all pending paths and maintained-source counterexamples. Honor existing archive exceptions and reporting-retention policy, preserve every local file, and include the protective patch in live release approval. The repository secret scan must never read a failure as clean (2026-12-27): run it on every change, treat `git grep` `error:` output as "cannot scan" even at exit 0 or 1, and report path and line only.
 **Tags:** repo-sync, operations, secrets, ignore-rules
 **Date:** 2026-10-30
 
