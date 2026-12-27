@@ -24,13 +24,13 @@ The command is called `meshed`. It runs on macOS and Linux, on arm64 and x86_64,
 
 Homebrew:
 
-```sh
+```bash
 brew install LennardZuendorf/tap/mesh
 ```
 
 Cargo, from `main`:
 
-```sh
+```bash
 cargo install --git https://github.com/LennardZuendorf/mesh --locked meshed-cli
 ```
 
@@ -50,7 +50,7 @@ repositories. Run all of it in one shell.
 
 **1. Create a folder with two remotes.**
 
-```sh
+```bash
 root=$(cd "$(mktemp -d)" && pwd -P)
 git init -q --bare -b main "$root/origin.git"
 git init -q --bare -b main "$root/mirror.git"
@@ -65,7 +65,7 @@ git push -q mirror main
 
 **2. Describe it in a configuration and check the file.**
 
-```sh
+```bash
 cat > "$root/repos.json" <<EOF
 {
   "version": 1,
@@ -90,7 +90,7 @@ Expect `Configuration OK: trial`.
 
 **3. Edit a file and preview the sync.**
 
-```sh
+```bash
 echo "hello" > note.md
 meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs" --dry-run
 ```
@@ -100,7 +100,7 @@ nothing about access or signing.
 
 **4. Sync.** Run the same command without `--dry-run`.
 
-```sh
+```bash
 meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs"
 ```
 
