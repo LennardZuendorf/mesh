@@ -104,8 +104,8 @@ jobs:
           stage="$RUNNER_TEMP/$name"
           mkdir -p "$stage" dist
           cp "target/$TRIPLE/release/meshed" "$stage/meshed"
-          cp README.md "$stage/"
-          tar -C "$stage" -czf "dist/$name.tar.gz" meshed README.md
+          cp README.md LICENSE "$stage/"
+          tar -C "$stage" -czf "dist/$name.tar.gz" meshed README.md LICENSE
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           tar -C "$check" -xzf "dist/$name.tar.gz"
