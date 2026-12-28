@@ -60,6 +60,7 @@ cat >"$tmp" <<EOF
 class Mesh < Formula
   desc "Keep a local Git folder and two remotes in sync"
   homepage "https://github.com/$REPOSITORY"
+  license "Apache-2.0"
 
   on_macos do
     on_arm do
