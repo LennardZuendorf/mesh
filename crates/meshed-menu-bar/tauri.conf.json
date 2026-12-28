@@ -2,7 +2,7 @@
   "productName": "Mesh",
   "identifier": "com.meshed.status",
   "build": {
-    "frontendDist": "ui"
+    "frontendDist": "ui/dist"
   },
   "app": {
     "withGlobalTauri": true,
