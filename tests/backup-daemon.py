@@ -144,6 +144,54 @@ def await_cut(ready):
         time.sleep(0.002)
 
 
+def interrupt_recovery(f, remote, ref, paths):
+    """Interrupt the CLI while its helper holds a runner during extraction."""
+    runner = f.state / "runner.lock"
+    output = f.root / "standalone"
+    args = [f.cli, "backup", "recovery", "extract", "--branch", ref, "--allow-unknown",
+            "--location", remote, "--writer-state", f.state, "--to", output]
+    assert not runner.exists()
+    child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, start_new_session=True, **f.options)
+    try:
+        await_cut(lambda: child.poll() is not None or
+                  any(f.root.glob(".mesh-restore-*/" + paths[0].name)))
+        assert child.poll() is None, child.communicate(timeout=5)
+        # Freeze the helper before sending TERM to the CLI alone. Leave the
+        # session leader unreaped until its group has safely resumed.
+        def leader_state():
+            # macOS system Python lacks waitid. Observe only this child,
+            # without reaping it and allowing its process group ID to be reused.
+            return subprocess.check_output(
+                ["/bin/ps", "-p", str(child.pid), "-o", "state="],
+                timeout=3, text=True).strip()[:1]
+
+        os.killpg(child.pid, signal.SIGSTOP)
+        try:
+            until(lambda: leader_state() == "T")
+            stage, = f.root.glob(".mesh-restore-*")
+            assert (stage / paths[0].name).is_file() and not (stage / paths[-1].name).exists()
+            helper = json.loads(runner.read_bytes())["pid"]
+            assert helper != child.pid and os.getpgid(helper) == child.pid
+            os.kill(child.pid, signal.SIGTERM)
+            os.kill(child.pid, signal.SIGCONT)
+            until(lambda: leader_state() == "Z")
+        finally:
+            os.killpg(child.pid, signal.SIGCONT)
+        stdout, stderr = child.communicate(timeout=10)
+        assert child.returncode == 143, (stdout, stderr)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.communicate(timeout=5)
+    until(lambda: not runner.exists())
+    assert not output.exists()
+    assert all(path.read_text() == "before" for path in paths)
+    f.run(*args)
+    assert all((output / path.name).read_text() == "before" for path in paths)
+    print("ok standalone_recovery_interrupted", flush=True)
+
+
 def interruptions(f):
     # Many small files keep the capture and restore boundaries observable on
     # fast disks. Wait for on-disk evidence and check both sides of each cut.
@@ -174,6 +222,8 @@ def interruptions(f):
 
         first = until(verified, 30)
         assert f.tip(remote, ref) == first
+
+    interrupt_recovery(f, remote, ref, paths)
 
     # No watcher is alive for these edits. Startup must find them.
     for path in paths:
@@ -534,6 +584,17 @@ def exercise(f):
     claims = [f.registry, f.state / "backup-claims.required", f.state / "backup-claims.json"]
     enrolled = [p.read_bytes() for p in claims]
     assert source.encode() in enrolled[2]
+    # A stopped writer still owns its sources and private directories.
+    extract = [f.cli, "backup", "recovery", "extract", saved, "--location", stores[1]]
+    f.run(*extract, "--to", f.root / "undeclared", exit_code=2)
+    for blocked in (notes, f.state, f.logs, f.runtime, f.work, stores[0]):
+        output = blocked / "must-not-exist"
+        f.run(*extract, "--to", output, "--writer-state", f.state, exit_code=2)
+        assert not output.exists()
+    safe = f.root / "safe-output"
+    f.run(*extract, "--to", safe, "--writer-state", f.state)
+    assert (safe / "draft").read_text() == "saved offline"
+    assert enrolled == [p.read_bytes() for p in claims]
     (notes / "draft").write_text("while stopped")
     synced = f.sync("after stopping backup")
     assert enrolled == [p.read_bytes() for p in claims]
@@ -556,11 +617,11 @@ def exercise(f):
     f.state.rename(f.root / "offline-state")
     restored = f.root / "recovered"
     f.run(f.cli, "backup", "recovery", "inspect", saved)
-    f.run(f.cli, "backup", "recovery", "extract", saved, "--location", stores[1], "--to", restored)
+    f.run(f.cli, "backup", "recovery", "extract", saved, "--location", stores[1], "--to", restored, "--no-local-writer")
     assert (restored / "draft").read_text() == "saved offline" and not f.registry.exists()
     unknown = f.root / "recovered-unverified"
     f.run(f.cli, "backup", "recovery", "extract", "--branch", copy_ref, "--allow-unknown",
-          "--location", stores[1], "--to", unknown)
+          "--location", stores[1], "--to", unknown, "--no-local-writer")
     assert (unknown / "draft").read_text() == "while stopped"
     print("ok restore_from_copy", flush=True)
 

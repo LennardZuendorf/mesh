@@ -121,6 +121,28 @@ impl SourcePermit {
     }
 }
 
+// Resolve aliases up to the nearest existing component. A disconnected
+// drive may have no mount point. A dangling symlink is still an error.
+fn destination_path(path: &Path) -> io::Result<PathBuf> {
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(blocked());
+    }
+    for parent in path.ancestors() {
+        match fs::symlink_metadata(parent) {
+            Ok(_) => {
+                let base = parent.canonicalize()?;
+                return Ok(base.join(path.strip_prefix(parent).map_err(|_| blocked())?));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(blocked())
+}
+
 impl Ownership {
     pub fn protected(&self, path: &Path) -> bool {
         self.private.iter().any(|p| overlaps(p, path))
@@ -217,10 +239,19 @@ impl Ownership {
     }
 
     pub(crate) fn check_legacy(&self, claim: &Claim) -> io::Result<()> {
-        self.check_paths(&claim.root, claim.common_dir.as_deref())
+        self.check_paths(&claim.root, claim.common_dir.as_deref(), false)
     }
 
-    pub(crate) fn check_paths(&self, root: &Path, common: Option<&Path>) -> io::Result<()> {
+    pub(crate) fn check_output_path(&self, path: &Path) -> io::Result<()> {
+        self.check_paths(path, None, true)
+    }
+
+    fn check_paths(
+        &self,
+        root: &Path,
+        common: Option<&Path>,
+        include_destinations: bool,
+    ) -> io::Result<()> {
         let conflicts =
             |path: &Path| overlaps(root, path) || common.is_some_and(|c| overlaps(c, path));
         if self.private.iter().any(|p| conflicts(p)) {
@@ -238,6 +269,18 @@ impl Ownership {
                     || common_dir(&active)?.as_deref().is_some_and(conflicts)
                 {
                     return Err(blocked());
+                }
+                // A disconnected destination cannot be checked for extraction,
+                // but must not prevent ordinary offline capture.
+                if include_destinations {
+                    for remote in repo.remotes {
+                        let path = Path::new(&remote.url);
+                        if path.is_absolute()
+                            && (conflicts(path) || conflicts(&destination_path(path)?))
+                        {
+                            return Err(blocked());
+                        }
+                    }
                 }
             }
         }

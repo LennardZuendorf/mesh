@@ -2,7 +2,7 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-12-25
+updated: 2026-12-28
 ---
 
 # Mesh — Product
@@ -82,7 +82,7 @@ This requirement covers file backup of ordinary folders and repository working f
 - One CLI configures everything: folders, destinations, access, pause and resume, status, history, restore and conflicts.
 - The macOS menu bar and a small terminal UI show the state of each folder and destination. They are read-only. Closing them leaves backup running.
 
-The application embraces a cyberpunk identity built around the grey three-node mark. The [design contract](design.md) owns shared visual rules; styling must preserve honest status, readable errors and explicit controls.
+Mesh’s blue three-node app icon follows the same macOS icon system as Proxy. The [design contract](design.md#identity) describes the icon and the monochrome menu bar states. Keep status accurate, errors readable and controls explicit.
 
 ## Existing Git repositories
 

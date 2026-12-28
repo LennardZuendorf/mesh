@@ -140,6 +140,8 @@ jobs:
     name: test (macos)
     needs: changes
     if: needs.changes.outputs.test_macos == 'true'
+    env:
+      PLAN: ${{ needs.changes.outputs.plan }}
     # The arm64 (`macos-14`/`macos-latest`) hosted pool would not acquire this
     # job ("not acquired by Runner of type hosted"), so the gate runs on the
     # x64 image the account's other repos already use; either image gives the

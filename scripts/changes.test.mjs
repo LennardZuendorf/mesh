@@ -29,7 +29,7 @@ test('each changed path selects only the parts it can affect', () => {
     ['crates/meshed-client/src/lib.rs', 'rust parity headless app'],
     ['tests/cli-daemon.py', 'headless'],
     ['tests/backup-daemon.py', 'headless'],
-    ['crates/meshed-core/src/git.rs', 'rust parity headless'],
+    ['crates/meshed-core/src/git.rs', 'rust parity headless app'],
     ['crates/meshed-protocol/src/lib.rs', 'rust parity headless app'],
     ['crates/meshed-core/Cargo.toml', all],
     ['crates/meshed-menu-bar/tauri.conf.json', all],
@@ -45,6 +45,8 @@ test('each changed path selects only the parts it can affect', () => {
 test('headless fixtures select the test job independently', () => {
   const plan = detect({files: ['tests/backup-daemon.py']});
   assert.equal(outputs(plan).test, true);
+  assert.equal(outputs(plan).test_macos, true);
+  assert.equal(outputs(detect({files: ['packaging/macos/render-daemon.py']})).test_macos, true);
   assert.equal(outputs(plan).e2e, false);
 });
 

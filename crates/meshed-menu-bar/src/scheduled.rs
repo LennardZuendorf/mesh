@@ -368,6 +368,7 @@ fn project(
                 reason,
                 has_verification: deliveries[i].is_some(),
                 verified_at_ms: deliveries[i],
+                last_verified_version: None,
             }
         })
         .collect();

@@ -829,6 +829,192 @@ async fn staged_unicode_alias_protects_ancestors_and_descendants_only_at_path_bo
     }
 }
 
+async fn read_page(f: &Fixture, actor: &Actor, command: FileCommand) -> Result<Value, BackupError> {
+    let request = RequestV1 {
+        version: VERSION,
+        request_id: RequestId("page".into()),
+        command: CommandV1::Backup(BackupCommand::Files(Box::new(command))),
+        idempotency_key: None,
+    };
+    match actor.request(f.ctx.clone(), request).await.result.unwrap() {
+        CommandResultV1::Backup(BackupReply::Files(data)) => Ok(data),
+        CommandResultV1::Backup(BackupReply::Error(error)) => Err(error),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn status_responds_while_history_filters_on_one_worker() {
+    // A queued job on the sole blocking thread marks the end of the read.
+    // The async worker must still be able to respond to status meanwhile.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (f, service, mut selection) = active(false).await;
+            let (actor, _) = ready(&f, Arc::new(service), selection.clone()).await;
+            let root = f.path("a/Notes");
+            let private = f.path(&format!("state/history-{}", selection.source.0));
+            let original = selection.version.take().unwrap();
+            let original_tree = git(&private, &["rev-parse", "HEAD^{tree}"]);
+            // Construct a deleted subtree in disposable history. None of the
+            // names occur in today's scan, so filtering must check every batch.
+            let old = f.path("old");
+            fs::create_dir_all(old.join("folder")).unwrap();
+            for i in 0..1025 {
+                fs::write(old.join(format!("folder/{i}.tmp")), "hidden").unwrap();
+            }
+            git(
+                &private,
+                &["--work-tree", old.to_str().unwrap(), "add", "folder"],
+            );
+            let old_tree = git(&private, &["write-tree"]);
+            let commit = |tree: &str, parent: &str| {
+                git(
+                    &private,
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=test@localhost",
+                        "commit-tree",
+                        tree,
+                        "-p",
+                        parent,
+                        "-m",
+                        "fixture",
+                    ],
+                )
+            };
+            let before = commit(&old_tree, &original);
+            let tip = commit(&original_tree, &before);
+            git(&private, &["update-ref", "HEAD", &tip, &original]);
+            fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+            selection.path = Some(RelativePath::from_bytes(b"folder"));
+            // Hold the sole blocking thread until the history read owns
+            // the source. This removes any dependency on disk or Git speed.
+            let (release, gate) = std::sync::mpsc::channel();
+            let held = tokio::task::spawn_blocking(move || {
+                gate.recv_timeout(std::time::Duration::from_secs(60))
+            });
+            let query = read_page(
+                &f,
+                &actor,
+                FileCommand::History {
+                    selection,
+                    cursor: None,
+                },
+            );
+            tokio::pin!(query);
+            let probe = fs::File::open(&root).unwrap();
+            std::future::poll_fn(|cx| {
+                use std::task::Poll;
+                assert!(query.as_mut().poll(cx).is_pending());
+                match probe.try_lock() {
+                    Err(fs::TryLockError::WouldBlock) => Poll::Ready(()),
+                    Ok(()) => {
+                        // Explicitly unlock even if a concurrent test has
+                        // forked a Git child with this file still open.
+                        probe.unlock().unwrap();
+                        Poll::Pending
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            })
+            .await;
+            let after_read = tokio::task::spawn_blocking(|| ());
+            let status = actor
+                .request(
+                    f.ctx.clone(),
+                    RequestV1 {
+                        version: VERSION,
+                        request_id: RequestId("during-history".into()),
+                        command: CommandV1::Status,
+                        idempotency_key: None,
+                    },
+                )
+                .await
+                .result
+                .unwrap();
+            assert!(matches!(status, CommandResultV1::Status(_)));
+            release.send(()).unwrap();
+            held.await.unwrap().unwrap();
+            after_read.await.unwrap();
+            // The complete page must now be ready on the async worker.
+            let result = tokio::select! {
+                biased;
+                result = &mut query => result.unwrap(),
+                () = std::future::ready(()) => panic!("filtering left the blocking worker before finishing"),
+            };
+            assert!(result["result"]["entries"].as_array().unwrap().is_empty());
+        });
+}
+
+#[tokio::test]
+async fn path_history_hides_excluded_changes_even_after_delete_and_offline() {
+    let (f, service, mut selection) = active(false).await;
+    let (actor, _) = ready(&f, Arc::new(service), selection.clone()).await;
+    let owner = &f.service.owner;
+    let q = CaptureQueue::new(owner.clone());
+    let root = f.path("a/Notes");
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("folder/public"), "first").unwrap();
+    fs::write(root.join("folder/private"), "old").unwrap();
+    let mixed = q.run_one(&selection.source).await.unwrap();
+    fs::write(root.join("folder/private"), "changed").unwrap();
+    q.run_one(&selection.source).await.unwrap();
+    fs::remove_file(root.join("folder/private")).unwrap();
+    fs::write(root.join(".gitignore"), "folder/private\n").unwrap();
+    {
+        let runner = acquire_lock(&owner.state.join("runner.lock"))
+            .unwrap()
+            .unwrap();
+        let store = RegistryStore::new(owner.registry.clone());
+        let before = store.load().unwrap();
+        let mut next = before.clone();
+        next.revision += 1;
+        next.sources
+            .get_mut(&selection.source.0)
+            .unwrap()
+            .source
+            .exclusions
+            .push(RelativePath::from_bytes(b"note"));
+        owner
+            .publish(&runner, next.revision, next.source_claims())
+            .unwrap();
+        store.commit_backups(&before, &next).unwrap();
+    }
+    q.run_one(&selection.source).await.unwrap();
+    selection.version = None;
+    for offline in [false, true] {
+        if offline {
+            fs::rename(&root, f.path("offline")).unwrap();
+        }
+        for path in ["folder/private", "note", "folder"] {
+            selection.path = Some(RelativePath::from_bytes(path.as_bytes()));
+            let data = read_page(
+                &f,
+                &actor,
+                FileCommand::History {
+                    selection: selection.clone(),
+                    cursor: None,
+                },
+            )
+            .await
+            .unwrap();
+            let entries = data["result"]["entries"].as_array().unwrap();
+            if path == "folder" {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0]["commit"], mixed.commit);
+            } else {
+                assert!(entries.is_empty(), "{path}: {entries:?}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn history_and_compare_cursors_stay_on_the_verified_copy_and_registry_revision() {
     use meshed_daemon::{delivery::Delivery, provision::pin_local};
@@ -895,9 +1081,9 @@ async fn history_and_compare_cursors_stay_on_the_verified_copy_and_registry_revi
         targets.push(id.clone());
     }
     assert_eq!(targets.len(), 2);
-    let page = async |compare: bool, target: usize, cursor: Option<String>| {
+    let page = async |compare: bool, target: Option<usize>, cursor: Option<String>| {
         let mut selection = selection.clone();
-        selection.target = Some(targets[target].clone());
+        selection.target = target.map(|i| targets[i].clone());
         let command = if compare {
             FileCommand::Compare {
                 selection,
@@ -907,30 +1093,45 @@ async fn history_and_compare_cursors_stay_on_the_verified_copy_and_registry_revi
         } else {
             FileCommand::History { selection, cursor }
         };
-        let request = RequestV1 {
-            version: VERSION,
-            request_id: RequestId("page".into()),
-            command: CommandV1::Backup(BackupCommand::Files(Box::new(command))),
-            idempotency_key: None,
-        };
-        match actor.request(f.ctx.clone(), request).await.result.unwrap() {
-            CommandResultV1::Backup(BackupReply::Files(data)) => Ok(data["result"].clone()),
-            CommandResultV1::Backup(BackupReply::Error(error)) => Err(error),
-            other => panic!("{other:?}"),
-        }
+        read_page(&f, &actor, command).await
     };
     let mut cursors = vec![];
     for compare in [false, true] {
-        let a = page(compare, 0, None).await.unwrap();
-        let b = page(compare, 1, None).await.unwrap();
-        assert_eq!(a["entries"], b["entries"]);
-        let token = a["next"].as_str().unwrap().to_owned();
-        assert!(page(compare, 0, Some(token.clone())).await.is_ok());
+        let a = page(compare, Some(0), None).await.unwrap();
+        let b = page(compare, Some(1), None).await.unwrap();
+        assert_eq!(a["result"]["entries"], b["result"]["entries"]);
+        let token = a["result"]["next"].as_str().unwrap().to_owned();
         assert_eq!(
-            page(compare, 1, Some(token.clone())).await,
+            page(compare, Some(1), Some(token.clone())).await,
             Err(BackupError::Stale)
         );
-        cursors.push((compare, token));
+        let local = page(compare, None, None).await.unwrap();
+        cursors.push((
+            compare,
+            token,
+            local["result"]["next"].as_str().unwrap().to_owned(),
+        ));
+    }
+    fs::write(f.path("a/Notes/newer"), "new").unwrap();
+    let newer = CaptureQueue::new(owner.clone())
+        .run_one(&selection.source)
+        .await
+        .unwrap();
+    delivery.attempt(&targets[0], &newer).await.unwrap();
+    for (compare, remote, local) in &cursors {
+        for (target, token) in [(Some(0), remote), (None, local)] {
+            let next = page(*compare, target, Some(token.clone())).await.unwrap();
+            assert_eq!(next["version"]["commit"], save.commit);
+            assert!(next["result"]["next"].is_null());
+            assert_eq!(
+                next["result"]["entries"].as_array().unwrap().len(),
+                if *compare { 3 } else { 2 }
+            );
+            assert_eq!(
+                page(*compare, target, Some(format!("{token}0"))).await,
+                Err(BackupError::Stale)
+            );
+        }
     }
     {
         let runner = acquire_lock(&owner.state.join("runner.lock"))
@@ -943,7 +1144,26 @@ async fn history_and_compare_cursors_stay_on_the_verified_copy_and_registry_revi
             .unwrap();
         store.commit_backups(&reg, &next).unwrap();
     }
-    for (compare, token) in cursors {
-        assert_eq!(page(compare, 0, Some(token)).await, Err(BackupError::Stale));
+    for (compare, token, _) in cursors {
+        assert_eq!(
+            page(compare, Some(0), Some(token)).await,
+            Err(BackupError::Stale)
+        );
     }
+    // Move the entire bare repository into a different directory at the
+    // same path. Even identical refs and objects do not transfer the pin.
+    let path = std::path::Path::new(&reg.bindings[&targets[0].0].location.url);
+    let original = f.path("former-destination");
+    fs::rename(path, &original).unwrap();
+    fs::create_dir(path).unwrap();
+    fs::set_permissions(path, fs::metadata(&original).unwrap().permissions()).unwrap();
+    for entry in fs::read_dir(&original).unwrap() {
+        let entry = entry.unwrap();
+        fs::rename(entry.path(), path.join(entry.file_name())).unwrap();
+    }
+    assert_eq!(
+        page(false, Some(0), None).await.unwrap_err(),
+        BackupError::IdentityMismatch
+    );
+    assert!(page(false, Some(1), None).await.is_ok());
 }

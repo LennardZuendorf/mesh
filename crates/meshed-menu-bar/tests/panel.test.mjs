@@ -168,3 +168,18 @@ test('scheduled announcements keep the report context when only one destination 
   assert.equal(statusAnnouncement(model('Failed'), model('Blocked')), 'Last report · Agents, mirror: Failed');
   assert.equal(statusAnnouncement(model('Blocked'), model('Blocked')), null);
 });
+
+test('local and last verified versions remain distinct even at the same age', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  const local = 'a'.repeat(40);
+  const old = 'b'.repeat(40);
+  const target = { key: 'id', name: 'Archive', enabled: true, outcome: 'Blocked', lastVerifiedVersion: old, verifiedAtMs: 1000 };
+  const repo = { name: 'Notes', key: 'notes', stale: true, enabledCount: 1, backup: { savedAtMs: 1000, version: local }, destinations: [target] };
+  assert.ok(repositorySummary(repo, 61000).includes(`Local version ${local}`));
+  assert.ok(detailText(target, 61000).includes(`Last verified version ${old}`));
+  const before = { repositories: [repo] };
+  const change = { ...repo, destinations: [{ ...target, lastVerifiedVersion: local }] };
+  assert.ok(statusAnnouncement({ repositories: [change] }, before).includes(local));
+  const save = { ...repo, backup: { ...repo.backup, version: old } };
+  assert.ok(statusAnnouncement({ repositories: [save] }, before).includes(old));
+});

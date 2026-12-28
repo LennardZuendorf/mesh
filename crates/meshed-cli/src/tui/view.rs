@@ -773,6 +773,9 @@ impl Layout {
         {
             self.wrap(rows, &format!("  Last verified  {}", exact(t)));
         }
+        if let Some(id) = d["last_verified_version"].as_str() {
+            self.wrap(rows, &format!("  Last verified version {id}"));
+        }
         if detail && (stale || d["stale"] == true) {
             rows.push("  Stale".into());
         }
@@ -1049,10 +1052,10 @@ mod tests {
     fn backup_shows_local_and_destination_state_with_no_color_and_resize() {
         let mut view = View::new(false, false);
         view.update(json!({"connected":true,"sequence":"1","repositories":[{"id":"notes","state":"partial","phase":"idle",
-        "backup":{"label":"My Notes","saved_at":now().unix_timestamp()-120,"pending":true,"held":3,"excluded":8},
+        "backup":{"label":"My Notes","version":"a".repeat(40),"saved_at":now().unix_timestamp()-120,"pending":true,"held":3,"excluded":8},
         "destinations":[
-            {"id":"a","label":"Personal","role":"primary","enabled":true,"latest_result":"blocked","reason":"sign in again"},
-            {"id":"b","label":"Archive","role":"copy","enabled":true,"latest_result":"delivered","last_verified_at":"2026-12-24T12:42:00Z"}
+            {"id":"a","label":"Personal","role":"primary","enabled":true,"last_verified_version":"b".repeat(40),"latest_result":"blocked","reason":"sign in again"},
+            {"id":"b","label":"Archive","role":"copy","enabled":true,"last_verified_version":"a".repeat(40),"latest_result":"delivered","last_verified_at":"2026-12-24T12:42:00Z"}
         ]}]}));
         let wide = render(&mut view, 104, 28, now());
         for term in [
@@ -1072,6 +1075,8 @@ mod tests {
         ] {
             assert!(wide.contains(term), "{term} missing from {wide}");
         }
+        assert!(wide.contains(&"a".repeat(40)));
+        assert!(wide.contains(&"b".repeat(40)));
         assert!(!wide.contains("Local changes unknown"));
         view.stale();
         view.key(KeyCode::Enter);

@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: ci
 covers: checks, change rules, test placement
-updated: 2026-12-24
+updated: 2026-12-27
 ---
 
 # Mesh — CI and tests
@@ -13,10 +13,10 @@ updated: 2026-12-24
 
 | Job | Command | Holds |
 |---|---|---|
-| `changes` | `scripts/changes.mjs` | which jobs run, and which parts inside them |
+| `changes` | `scripts/secret-scan.sh`, `scripts/changes.mjs` | secret scan; which jobs run, and which parts inside them |
 | `spec` | `task spec` | the spec tree |
 | `lint` | `task lint` | format, clippy, Node and shell syntax, workflows, secret scan |
-| `test`, `test (macos)` | `task test` | Rust, the shared suite on both engines, panel, renderer |
+| `test`, `test (macos)` | `task test` | Rust, shared tests, CLI and daemon integration on Linux and macOS, panel, renderer |
 | `e2e (macos)` | `task e2e` | the packaged Mesh.app |
 
 
@@ -26,6 +26,7 @@ updated: 2026-12-24
   every check succeeded or was skipped on purpose.
 - The change rules name what may be skipped. No rule, an empty or failed comparison and a manual
   run select everything, so a forgotten path costs time, never safety.
+- The secret scan is never skipped. `task check` also scans uncommitted files.
 - Check names and `task` commands are the same in all of the owner's repositories.
 - A newer push cancels the pull request's older run. Runs on `main` are never cancelled.
 - `scripts/changes.mjs` holds the rules for CI and `task check`; `scripts/check.mjs` holds the

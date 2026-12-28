@@ -312,13 +312,32 @@ async fn ambiguous_remote_lines_and_empty_urls_are_rejected() {
     let change = f.add("a");
     let repo = f.path("a/Notes");
     git(&repo, &["init", "-b", "main"]);
-    for url in ["one:repo\ntwo:repo", "one:repo\rtwo:repo", ""] {
-        git(&repo, &["config", "remote.origin.url", url]);
+    let config = repo.join(".git/config");
+    let base = fs::read_to_string(&config).unwrap();
+    // Git versions differ in how the config writer quotes control bytes.
+    // Pin the fixture's representation and check what the reader actually sees.
+    for (encoded, expected) in [
+        ("one:repo\\ntwo:repo", "one:repo\ntwo:repo"),
+        ("one:repo\rtwo:repo", "one:repo\rtwo:repo"),
+        ("", ""),
+    ] {
+        fs::write(
+            &config,
+            format!("{base}\n[remote \"origin\"]\n  url = \"{encoded}\"\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            git(&repo, &["config", "--null", "--get", "remote.origin.url"]),
+            format!("{expected}\0"),
+            "stored URL for {encoded:?}"
+        );
         assert_eq!(
             f.service.preview(&f.ctx, change.clone()).await.err(),
-            Some(BackupError::Invalid)
+            Some(BackupError::Invalid),
+            "preview with URL {expected:?}"
         );
     }
+    fs::write(config, base).unwrap();
     git(&repo, &["config", "remote.origin.url", "alias:repo"]);
     git(&repo, &["config", "url.missing/.insteadOf", "alias:"]);
     assert_eq!(

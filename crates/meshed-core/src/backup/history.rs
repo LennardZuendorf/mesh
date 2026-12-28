@@ -147,8 +147,21 @@ impl History {
         &self,
         args: &[&str],
     ) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>> + Send + use<>> {
+        self.tree_rows_at(args, None).await
+    }
+
+    pub(super) async fn tree_rows_at(
+        &self,
+        args: &[&str],
+        path: Option<&[u8]>,
+    ) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>> + Send + use<>> {
+        use std::os::unix::ffi::OsStrExt;
         let mut spool = tempfile::tempfile_in(&self.path)?;
-        let command = args.iter().map(OsString::from).collect::<Vec<_>>();
+        let mut command = args.iter().map(OsString::from).collect::<Vec<_>>();
+        if let Some(path) = path {
+            command.push("--".into());
+            command.push(std::ffi::OsStr::from_bytes(path).to_owned());
+        }
         let output = ProcessGitRunner::isolated_tree(
             &self.path,
             &command,

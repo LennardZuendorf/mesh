@@ -1,7 +1,7 @@
 use meshed_core::backup::{
     history::{History, Save},
     read::{HistoryReader, Selection},
-    scan::{ScanPolicy, scan},
+    scan::{Inventory, ScanPolicy, scan},
 };
 use std::{
     fs::{self, File},
@@ -110,6 +110,89 @@ async fn read_verified_older_copy() {
         [&next.commit, &first.commit]
     );
     assert!(original.compare(&latest, Some(b"../etc")).await.is_err());
+}
+
+#[tokio::test]
+async fn filtered_directory_history_can_continue_after_an_empty_page() {
+    let f = Fixture::new().await;
+    fs::create_dir(f.root.join("dir")).unwrap();
+    fs::write(f.root.join("dir/deleted"), b"old").unwrap();
+    let oldest = f.save().await;
+    fs::remove_file(f.root.join("dir/deleted")).unwrap();
+    fs::write(f.root.join("dir/public"), b"a").unwrap();
+    let first = f.save().await;
+    fs::write(f.root.join("dir/private"), b"secret").unwrap();
+    // The hidden change shares a commit with a large unrelated subtree.
+    // None of those names should affect a literal directory query.
+    fs::create_dir(f.root.join("dir-extra")).unwrap();
+    for index in 0..512 {
+        fs::write(f.root.join(format!("dir-extra/{index}")), b"other").unwrap();
+    }
+    let hidden = f.save().await;
+    fs::write(f.root.join("dir/public"), b"b").unwrap();
+    let changed = f.save().await;
+    // A whole page of commits touches excluded names only. The deletion
+    // and original file remain visible in the next batch.
+    let mut pin = selection(&changed, &changed);
+    for tree in [&hidden.tree, &changed.tree].into_iter().cycle().take(49) {
+        pin.commit = git(
+            &f.private,
+            &["commit-tree", tree, "-p", &pin.commit, "-m", "fixture"],
+            b"",
+        );
+        pin.tip.clone_from(&pin.commit);
+        pin.tip_tree.clone_from(tree);
+    }
+    let inventory = scan(&File::open(&f.root).unwrap(), &ScanPolicy::default()).unwrap();
+    let mut tree = f.reader.open(&pin).await.unwrap();
+    let exclusions = [b"dir/private".to_vec(), b"dir/public".to_vec()];
+    tree.restrict(&inventory, &exclusions).unwrap();
+    let page = tree
+        .versions_scoped(None, Some(b"dir"), &inventory, &())
+        .await
+        .unwrap();
+    assert!(page.entries.is_empty());
+    let cursor = page.next.unwrap();
+    let last = tree
+        .versions_scoped(Some(&cursor), Some(b"dir"), &inventory, &())
+        .await
+        .unwrap();
+    assert_eq!(last.entries.len(), 2);
+    assert_eq!(last.entries[0].commit, first.commit);
+    assert_eq!(last.entries[1].commit, oldest.commit);
+    assert!(last.next.is_none());
+
+    // A changed rule can affect only historical names. The selected tree and
+    // current list of excluded names remain identical.
+    fs::write(f.root.join("dir/.gitignore"), b"deleted\n").unwrap();
+    let current = scan(&File::open(&f.root).unwrap(), &ScanPolicy::default()).unwrap();
+    let mut policy = Vec::new();
+    current.write_recovery_policy(&mut policy).unwrap();
+    let offline = Inventory::read_recovery_policy(&policy[..]).unwrap();
+    for inventory in [&current, &offline] {
+        let mut changed = f.reader.open(&pin).await.unwrap();
+        changed.restrict(inventory, &exclusions).unwrap();
+        assert!(
+            changed
+                .versions_scoped(Some(&cursor), Some(b"dir"), inventory, &())
+                .await
+                .is_err()
+        );
+    }
+
+    let mut changed = f.reader.open(&pin).await.unwrap();
+    changed.restrict(&current, &exclusions).unwrap();
+    let page = changed
+        .versions_scoped(None, Some(b"dir"), &current, &())
+        .await
+        .unwrap();
+    assert!(page.entries.is_empty());
+    let last = changed
+        .versions_scoped(Some(&page.next.unwrap()), Some(b"dir"), &current, &())
+        .await
+        .unwrap();
+    assert!(last.entries.is_empty());
+    assert!(last.next.is_none());
 }
 
 #[tokio::test]
@@ -390,4 +473,29 @@ async fn capture_holds_both_spellings_of_canonically_equivalent_files_and_direct
         held,
         ["dir-e\u{301}", "dir-é", "e\u{301}", "é"].map(|s| s.as_bytes())
     );
+}
+
+#[tokio::test]
+async fn directory_negation_retains_history_for_included_children() {
+    let f = Fixture::new().await;
+    fs::create_dir(f.root.join("folder")).unwrap();
+    fs::write(f.root.join("folder/public"), b"keep").unwrap();
+    let visible = f.save().await;
+    fs::write(f.root.join("folder/private"), b"hidden").unwrap();
+    let latest = f.save().await;
+    fs::write(f.root.join(".gitignore"), b"*\n!folder/\n!folder/public\n").unwrap();
+    let online = scan(&File::open(&f.root).unwrap(), &ScanPolicy::default()).unwrap();
+    let mut policy = Vec::new();
+    online.write_recovery_policy(&mut policy).unwrap();
+    let offline = Inventory::read_recovery_policy(&policy[..]).unwrap();
+    for inventory in [&online, &offline] {
+        let mut tree = f.reader.open(&selection(&latest, &latest)).await.unwrap();
+        tree.restrict(inventory, &[]).unwrap();
+        let page = tree
+            .versions_scoped(None, Some(b"folder"), inventory, &())
+            .await
+            .unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].commit, visible.commit);
+    }
 }

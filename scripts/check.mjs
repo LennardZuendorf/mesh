@@ -39,6 +39,12 @@ function headless() {
   run('python3', ['tests/backup-daemon.py', ...pair, resolve(debug, 'meshed')]);
 }
 
+// Every change gets the scan, prose included. A developer machine also scans what is not yet committed.
+function secretScan() {
+  run('bash', ['scripts/secret-scan.sh']);
+  if (!CI) run('bash', ['scripts/secret-scan.sh', '--worktree']);
+}
+
 export const jobs = {
   spec() {
     const tool = ['vibe', 'vibe-spec'].find(has);
@@ -52,12 +58,12 @@ export const jobs = {
     const posix = ['packaging/homebrew/render', 'packaging/homebrew/render.test.sh'];
     for (const file of posix) run('sh', ['-n', file]);
     if (optional('shellcheck', 'shell analysis')) run('shellcheck', ['--severity=warning', ...tracked('*.sh'), posix[0]]);
-    run('bash', ['scripts/secret-scan.sh']);
+    secretScan();
     if (optional('actionlint', 'workflow syntax')) run('actionlint', []);
   },
 
   test(plan) {
-    if (plan.scripts) run('node', ['--test', 'scripts/changes.test.mjs']);
+    if (plan.scripts) run('node', ['--test', 'scripts/changes.test.mjs', 'scripts/secret-scan.test.mjs']);
     if (plan.rust) cargoTest();
     if (plan.parity) shared('rust');
     if (plan.headless) headless();
@@ -67,10 +73,10 @@ export const jobs = {
   },
 
   // Code behind cfg(target_os = "macos"), and the LaunchAgent cases that need plutil.
-  'test-macos'() {
-    clippy();
-    cargoTest();
-    shared('rust');
+  'test-macos'(plan) {
+    if (plan.rust) { clippy(); cargoTest(); }
+    if (plan.parity) shared('rust');
+    if (plan.headless) headless();
   },
 
   e2e() {
@@ -78,6 +84,7 @@ export const jobs = {
       if (CI) throw new Error('e2e needs macOS');
       return console.log('SKIPPED e2e: Mesh.app builds on macOS only');
     }
+    run('python3', ['-B', 'packaging/macos/test_build.py']);
     run('python3', ['packaging/macos/build.py']);
   },
 };
@@ -99,7 +106,8 @@ function main(argv) {
   const wanted = outputs(plan);
   // `test` already covers on this machine what `test (macos)` runs apart from clippy, which `lint` has.
   const selected = ['spec', 'lint', 'test', 'e2e'].filter(name => wanted[name]);
-  console.log(`running: ${selected.join(' ') || 'nothing, only prose changed'}`);
+  console.log(`running: ${selected.join(' ') || 'only the secret scan, only prose changed'}`);
+  if (!wanted.lint) secretScan(); // otherwise part of `lint`
   for (const name of selected) jobs[name](plan);
 }
 

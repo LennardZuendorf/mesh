@@ -1,17 +1,26 @@
 //! folder-backup/15. A record is a location and proof, never a credential.
-//! Standalone recovery never opens a registry or starts an IPC listener.
+//! Standalone recovery only reads explicitly selected local ownership state.
 use crate::{
     backup::read_record,
     delivery::{fingerprint, read_attempt},
     ownership::Ownership,
     provider::Provider,
-    registry::{Registry, safe_id, text},
+    registry::{Registry, RegistryStore, safe_id, text},
 };
-use meshed_core::{backup::read::Version, ownership::overlaps};
+use meshed_core::{
+    LockGuard,
+    backup::read::Version,
+    ownership::{load_claims, overlaps},
+};
 use meshed_protocol::{Revision, RootId, TargetId, backup::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+use tokio::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, BackupError>;
 
 #[derive(Serialize, Deserialize)]
@@ -121,7 +130,7 @@ impl RecoveryRecord {
 pub fn checked_output(owner: &Ownership, reg: &Registry, path: &Path) -> Result<()> {
     require_new(path)?;
     owner
-        .check_paths(path, None)
+        .check_output_path(path)
         .map_err(|_| BackupError::UnsafePath)?;
     if reg.sources.values().any(|s| {
         overlaps(path, Path::new(&s.path))
@@ -161,20 +170,129 @@ pub fn export(record: &RecoveryRecord, path: &Path) -> Result<()> {
     meshed_core::backup::restore::write_new_private_file(path, &bytes).map_err(|_| BackupError::Io)
 }
 
-pub async fn recover(
-    path: &Path,
-    location: Option<&str>,
-    output: Option<&Path>,
-    allow_unknown: bool,
-) -> Result<Value> {
-    let record: RecoveryRecord = read_record(path)?.ok_or(BackupError::Invalid)?;
-    recover_selected(record, location, output, allow_unknown).await
+// A fresh computer has no registry. A machine with writers must identify
+// every custom state directory explicitly. Never infer freshness on error.
+struct Extraction<'a> {
+    path: &'a Path,
+    home: &'a Path,
+    states: &'a [PathBuf],
+    deadline: Instant,
+}
+
+impl Extraction<'_> {
+    fn lock(&self) -> Result<Vec<LockGuard>> {
+        require_new(self.path)?;
+        let mut guards = Vec::new();
+        for state in self.states {
+            if state.canonicalize().ok().as_ref() != Some(state)
+                || !fs::symlink_metadata(state).is_ok_and(|m| {
+                    m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0
+                })
+                || !fs::symlink_metadata(state.join("backup-claims.required"))
+                    .is_ok_and(|m| m.is_file())
+                || overlaps(state, self.path)
+            {
+                return Err(BackupError::UnsafePath);
+            }
+            guards.push(
+                meshed_core::acquire_lock(&state.join("runner.lock"))
+                    .map_err(|_| BackupError::UnsafePath)?
+                    .ok_or(BackupError::Unavailable)?,
+            );
+        }
+        self.check(&guards)?;
+        Ok(guards)
+    }
+
+    fn check(&self, guards: &[LockGuard]) -> Result<()> {
+        let unsafe_path = BackupError::UnsafePath;
+        require_new(self.path)?;
+        let home = self.home.canonicalize().map_err(|_| unsafe_path)?;
+        let default = home.join(".local/state/repo-sync");
+        // Even fresh-device mode cannot override known state or extract
+        // inside a state directory with an existing (possibly torn) marker.
+        let present = |p: &Path| !matches!(fs::symlink_metadata(p), Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+        let claims_present = |dir: &Path| {
+            present(&dir.join("backup-claims.required")) || present(&dir.join("backup-claims.json"))
+        };
+        let config = home.join(".config/repo-sync");
+        let legacy_config = config.join("repos.json");
+        let mut covered = !present(&legacy_config);
+        if overlaps(self.path, &default)
+            || overlaps(self.path, &config)
+            || overlaps(self.path, &home.join("Library/Logs/repo-sync"))
+            || self.path.ancestors().skip(1).any(claims_present)
+            || (claims_present(&default) && !self.states.contains(&default))
+        {
+            return Err(unsafe_path);
+        }
+
+        for (state, guard) in self.states.iter().zip(guards) {
+            if !guard.owns_path(&state.join("runner.lock")) {
+                return Err(unsafe_path);
+            }
+            let claims = load_claims(state)
+                .map_err(|_| unsafe_path)?
+                .ok_or(unsafe_path)?;
+            // Ownership::new stores these in the same fixed order on disk.
+            let [root, runtime, logs, registry, legacy @ ..] = claims.private_paths.as_slice()
+            else {
+                return Err(unsafe_path);
+            };
+            if root != state || registry != &claims.registry || legacy.len() > 1 {
+                return Err(unsafe_path);
+            }
+            covered |= legacy.first() == Some(&legacy_config);
+            let owner = Ownership::new(
+                state.clone(),
+                registry.clone(),
+                runtime.clone(),
+                logs.clone(),
+                legacy.first().cloned(),
+            )
+            .map_err(|_| unsafe_path)?;
+            let reg = RegistryStore::new(registry.clone())
+                .load()
+                .map_err(|_| unsafe_path)?;
+            if claims.claims != reg.source_claims() {
+                return Err(unsafe_path);
+            }
+            checked_output(&owner, &reg, self.path)?;
+            // A source or destination can move while a replacement takes
+            // its old path. Compare the original identities on every check.
+            let mut protected: std::collections::HashSet<_> =
+                claims.claims.iter().map(|c| (c.dev, c.ino)).collect();
+            for binding in reg
+                .bindings
+                .values()
+                .filter(|b| b.location.url.starts_with('/'))
+            {
+                protected.insert(
+                    crate::provision::checked_local_identity(state, binding)
+                        .map_err(|_| unsafe_path)?,
+                );
+            }
+            for parent in self.path.ancestors().skip(1) {
+                let m = fs::metadata(parent).map_err(|_| unsafe_path)?;
+                if protected.contains(&(m.dev(), m.ino())) {
+                    return Err(unsafe_path);
+                }
+            }
+        }
+        if Instant::now() >= self.deadline {
+            return Err(BackupError::Unavailable);
+        }
+        if !covered {
+            return Err(unsafe_path);
+        }
+        Ok(())
+    }
 }
 
 async fn recover_selected(
     mut r: RecoveryRecord,
     location: Option<&str>,
-    output: Option<&Path>,
+    extraction: Option<Extraction<'_>>,
     allow_unknown: bool,
 ) -> Result<Value> {
     r.validate()?;
@@ -183,12 +301,12 @@ async fn recover_selected(
     } else {
         "unknown"
     };
-    let Some(output) = output else {
+    let Some(extraction) = extraction else {
         return Ok(
             json!({"label":r.label,"location":r.binding.location,"owner":r.binding.owner,"repository_id":r.binding.remote_id,"branch":r.binding.device_ref,"version":r.version,"provenance":provenance}),
         );
     };
-    require_new(output)?;
+    let output = extraction.path;
     if location != Some(&r.binding.location.url)
         || (r.version.is_none() && !allow_unknown)
         || (r.profile.transport == Transport::Local
@@ -211,9 +329,16 @@ async fn recover_selected(
         .as_ref()
         .map(|v| (v.commit.as_str(), v.tree.as_str()));
     let opened = crate::history::fetch(&provider, &r.profile, &r.binding, &dir, proof).await?;
-    let result = meshed_core::backup::restore::extract_new(&opened.tree, output)
-        .await
-        .map_err(|_| BackupError::UnsafePath)?;
+    // Fetch without holding a runner lock. Reacquire every writer in
+    // canonical order before staging and retain the guards through rename.
+    let guards = extraction.lock()?;
+    let result = meshed_core::backup::restore::extract_checked(&opened.tree, output, None, || {
+        extraction
+            .check(&guards)
+            .map_err(|_| std::io::Error::other("recovery ownership changed"))
+    })
+    .await
+    .map_err(|_| BackupError::UnsafePath)?;
     Ok(
         json!({"directory":output,"location":r.binding.location,"files":result.files,"version":opened.tree.version(),"provenance":provenance}),
     )
@@ -330,7 +455,40 @@ async fn without_record(
     })
 }
 
-pub async fn standalone(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Value> {
+pub async fn standalone(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Value> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let home = std::env::home_dir().ok_or(BackupError::UnsafePath)?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| BackupError::Io)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(|_| BackupError::Io)?;
+    let mut hangup = signal(SignalKind::hangup()).map_err(|_| BackupError::Io)?;
+    tokio::select! {
+        biased;
+        _ = interrupt.recv() => Err(BackupError::Unavailable),
+        _ = terminate.recv() => Err(BackupError::Unavailable),
+        _ = hangup.recv() => Err(BackupError::Unavailable),
+        result = standalone_in(args, &home) => result,
+    }
+}
+
+pub async fn standalone_in(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    home: &Path,
+) -> Result<Value> {
+    // Drop the recovery future here so every owned runner lease unwinds.
+    // The CLI must never SIGKILL a helper that could hold these leases.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err(BackupError::Unavailable),
+        result = recover_before(args, home, deadline) => result,
+    }
+}
+
+async fn recover_before(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    home: &Path,
+    deadline: Instant,
+) -> Result<Value> {
     let record = args.next().ok_or(BackupError::Invalid)?;
     fn next_text(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<String> {
         args.next()
@@ -345,8 +503,14 @@ pub async fn standalone(mut args: impl Iterator<Item = std::ffi::OsString>) -> R
     let (mut path, mut location, mut account, mut agent, mut context) =
         (None, None, None, None, None);
     let mut confirmed = false;
+    let mut states = Vec::new();
+    let mut fresh = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
+            Some("--no-local-writer") if !fresh && states.is_empty() => fresh = true,
+            Some("--writer-state") if !fresh => {
+                states.push(PathBuf::from(args.next().ok_or(BackupError::Invalid)?))
+            }
             Some("--extract") if path.is_none() => {
                 path = Some(std::path::PathBuf::from(
                     args.next().ok_or(BackupError::Invalid)?,
@@ -362,11 +526,24 @@ pub async fn standalone(mut args: impl Iterator<Item = std::ffi::OsString>) -> R
             _ => return Err(BackupError::Invalid),
         }
     }
+    if path.is_some() != (fresh || !states.is_empty()) {
+        return Err(BackupError::Invalid);
+    }
+    states.sort();
+    states.dedup();
+    let extraction = path.as_deref().map(|path| Extraction {
+        path,
+        home,
+        states: &states,
+        deadline,
+    });
+    if let Some(output) = &extraction {
+        drop(output.lock()?);
+    }
     let r = if let Some(branch) = branch {
         if !confirmed || path.is_none() {
             return Err(BackupError::Unverified);
         }
-        require_new(path.as_deref().ok_or(BackupError::Invalid)?)?;
         without_record(
             branch,
             location.as_deref().ok_or(BackupError::Invalid)?,
@@ -392,7 +569,7 @@ pub async fn standalone(mut args: impl Iterator<Item = std::ffi::OsString>) -> R
         }
         r
     };
-    recover_selected(r, location.as_deref(), path.as_deref(), confirmed).await
+    recover_selected(r, location.as_deref(), extraction, confirmed).await
 }
 
 #[cfg(test)]

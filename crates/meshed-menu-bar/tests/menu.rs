@@ -457,6 +457,7 @@ fn backup_projection_distinguishes_local_partial_and_stale() {
     use meshed_protocol::backup::{BackupStatus, Role};
     let mut primary = destination("a", ResultV1::Blocked, None, Some("sign in again"));
     primary.label = Some("Personal".into());
+    primary.last_verified_sha = Some("b".repeat(64));
     primary.role = Some(Role::Primary);
     let mut copy = destination("b", ResultV1::Delivered, Some("2026-12-11T09:55:00Z"), None);
     copy.label = Some("Archive".into());
@@ -478,6 +479,9 @@ fn backup_projection_distinguishes_local_partial_and_stale() {
     let r = &data["repositories"][0];
     assert_eq!(r["name"], "My Notes");
     assert_eq!(r["backup"]["savedAtMs"], 100000);
+    assert_eq!(r["backup"]["version"], "a".repeat(40));
+    assert_eq!(r["destinations"][0]["lastVerifiedVersion"], "b".repeat(64));
+    assert!(r["destinations"][1]["lastVerifiedVersion"].is_null());
     assert_eq!(r["backup"]["held"], 3);
     assert_eq!(r["backup"]["polling"], true);
     assert_eq!(r["backup"]["pending"], true);

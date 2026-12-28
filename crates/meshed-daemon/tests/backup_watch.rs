@@ -317,6 +317,25 @@ async fn wake_and_restart() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn slow_capture_does_not_send_overdue_sources_to_the_back_of_the_queue() {
+    let f = Fixture::new();
+    let q = CaptureQueue::new(f.service.owner.clone());
+    let slow = RootId("a".into());
+    let waiting = RootId("b".into());
+    q.signal(waiting.clone(), ScanCause::Startup);
+    let first = q.due(&waiting).unwrap();
+
+    // A is being captured while B is waiting. The next registry pass
+    // signals A first, after the 15 minute reconciliation interval.
+    tokio::time::advance(Duration::from_secs(901)).await;
+    q.signal(slow.clone(), ScanCause::Periodic);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    q.signal(waiting.clone(), ScanCause::Periodic);
+    assert_eq!(q.due(&waiting), Some(first));
+    assert!(q.due(&waiting) < q.due(&slow));
+}
+
+#[tokio::test(start_paused = true)]
 async fn event_storm() {
     let f = Fixture::new();
     let q = CaptureQueue::new(f.service.owner.clone());

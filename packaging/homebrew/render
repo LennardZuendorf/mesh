@@ -66,6 +66,7 @@ cat >"$tmp" <<EOF
 class Mesh < Formula
   desc "Back up folders and sync Git repositories"
   homepage "https://github.com/$REPOSITORY"
+  license "Apache-2.0"
 
   on_macos do
     on_arm do

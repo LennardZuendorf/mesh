@@ -156,31 +156,26 @@
 **Rule:** Build the complete fixture first. Stage tracked updates separately from eligible additions, preserve already-staged deletions, and reject extant cached-deletion paths with `lstat` before a selected commit. Do not use force staging to suppress ignore errors. Check optional paths before searches.
 **Tags:** repo-sync, git, testing, filesystem
 **Date:** 2026-10-30
-
 ### Recover retained exclusions before changing pinned inputs
 **Pattern:** The Agents exclusion outlived both recorded processes while its temporary reviewed helper disappeared. Recovery research hit a denied temporary semaphore, an unmatched shell glob and an absent old worktree. The helper was recovered from archived source with an exact reviewed hash; review then found that installing new executable bytes first would invalidate its original source pin. A digest patch also failed on out-of-order anchors; inspection confirmed no partial edit before a narrow ordered retry.
 **Rule:** Preserve foreign exclusion and recovery records. Restore and verify the original protocol, obtain explicit release approval, and hold runner exclusion while releasing against original input pins before installing new bytes. Keep recovery probes within known paths and distinguish missing artifacts from permission failures.
 **Tags:** repo-sync, operations, locks, recovery
 **Date:** 2026-10-30
-
 ### Observe the real index when testing grouped commits
 **Pattern:** All seven new staging regressions failed before implementation. The first fix run passed six, but a staged-group preservation hook inspected Git's `commit --only` temporary index and failed because the other group was intentionally absent there.
 **Rule:** Check the actual repository index explicitly when testing preservation of unrelated staged work. Keep selected-commit temporary-index behavior separate from the real staged snapshot. Prove the recreated-deletion guard again between groups, after an earlier commit hook has run.
 **Tags:** repo-sync, git, testing, grouped-commits
 **Date:** 2026-10-30
-
 ### Check-ignore accepts literal stdin without pathspec mode
 **Pattern:** The approved live adapter applied the protective ignore file, then `git --literal-pathspecs check-ignore --stdin -z` failed because check-ignore does not support literal pathspec magic. Runner exclusion and the original Agents exclusion remained retained; installation and release had not started. Review of the unexecuted recovery adapter found an unchecked second stat could adopt a replacement runner inode. A disposable cleanup regression reproduced that deletion before correction.
 **Rule:** Use NUL-delimited stdin directly for check-ignore without the global literal-pathspecs option. Preserve partial-operation evidence and resume the exact owned runner/acquisition from recorded identities instead of re-running acquisition or deleting locks. Compare cleanup directly to the original receipt identity; never replace that authority with a new pathname stat.
 **Tags:** repo-sync, git, operations, recovery
 **Date:** 2026-10-31
-
 ### Validate semantic paths when reconciling accepted migrations
 **Pattern:** After Brain synchronized, Agents' accepted origin migration and five accepted mirror PRs produced shared-control and 29 mirror conflicts. Git also silently applied active KPI code changes to historical archive duplicates. Review found missing canonical routine prompts, role-level ignores that did not protect shared project outputs, obsolete STATE startup/writes, missing authority links and a stale embedded reporting pack. Investigation also probed absent optional workflow paths, a nonexistent mirror source path and a nonexistent index stage before correcting the lookups.
 **Rule:** Reproduce the automatic merge privately and compare its full index map before editing. Resolve base-relative changes into documented canonical producers, preserve archived snapshots and every transported source blob, and validate required file loads and ignore counterexamples. Treat historical STATE as optional read-only history where the accepted migration requires it. Run real reporting/preflight tests and deterministic pack parity checks before committing the inspected merge; never choose an entire conflict side.
 **Tags:** repo-sync, git, migration, validation, privacy
 **Date:** 2026-10-31
-
 ### Review working changes without manufacturing commits
 **Pattern:** The skill's review-package helper rejected the empty commit range because this repair remained uncommitted under the explicit no-commit rule.
 **Rule:** Review the actual working diff and new release artifacts when commits are not authorized. Do not create a commit to satisfy a review helper. Record the baseline and isolate unrelated working changes in the review brief.
@@ -189,7 +184,7 @@
 
 ### Classify pending content before releasing exclusion
 **Pattern:** Agents' retained lock was also preventing accidental publication of a private owner capability, runtime recovery files, relocated ignored archives, build caches and derived finance reports. Old ignore rules no longer covered their new locations.
-**Rule:** Before resuming autosync, test exact ignore changes against all pending paths and maintained-source counterexamples. Honor existing archive exceptions and reporting-retention policy, preserve every local file, and include the protective patch in live release approval.
+**Rule:** Before resuming autosync, test exact ignore changes against all pending paths and maintained-source counterexamples. Honor existing archive exceptions and reporting-retention policy, preserve every local file, and include the protective patch in live release approval. The repository secret scan must never read a failure as clean (2026-12-27): run it on every change, treat `git grep` `error:` output as "cannot scan" even at exit 0 or 1, and report path and line only.
 **Tags:** repo-sync, operations, secrets, ignore-rules
 **Date:** 2026-10-30
 
@@ -294,7 +289,12 @@
 **Tags:** repo-sync, planning, spec, locks, github
 **Date:** 2026-12-25
 ### Scheduled menu bar reports and installation
-**Pattern:** A successful delivery could look recent after an isolated merge line or an error before a repository log opened. Review also exposed premature failure during a second push and unreliable history after a clock or config change. The local cask required explicit Homebrew trust. The signed app passed bundle validation but its installed asset check waited for macOS approval. The iconset built with normalized bitmap slots. A CLI fixture timed out during the package build and passed when the suite ran separately.
-**Rule:** Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper.
-**Tags:** repo-sync, menu-bar, testing, release
+**Pattern:** A successful delivery could look recent after an isolated merge line or an error before a repository log opened. Review also exposed premature failure during a second push and unreliable history after a clock or config change. The local cask required explicit Homebrew trust. The signed app passed bundle validation but its installed asset check waited for macOS approval. Sandboxed `iconutil` rejected even a known-good iconset. The supplied set encoded with scoped native access. A CLI fixture timed out during the package build and passed when the suite ran separately.
+**Rule:** Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper. Try a known-good fixture before changing art for an encoder error. Decode the ICNS and check the packaged icon and embedded tray templates against the intended assets.
+**Tags:** repo-sync, menu-bar, testing, release, packaging
 **Date:** 2026-12-25
+### Test capture, history and recovery across changes
+**Pattern:** A periodic scan delayed overdue sources. A new save invalidated history pages, excluded paths still matched and recovery could publish into a watched folder. A timeout could strand writer locks, and filtered history could scan without a page limit. The macOS preview test also relied on Git to round-trip control bytes. A sandbox warning prevented local reproduction until rerunning the fixture outside it.
+**Rule:** Test slow captures with competing sources. Keep pages on the reviewed version and recheck exclusions. Check every declared writer before extraction and again before publication. Let the helper release locks on cancellation. Bound history work even for hidden entries. Wait only for transient source lock contention under runner exclusion and recheck ownership. Test moved storage, active writers and disconnected destinations. Run watcher tests without overlapping heavy suites. Test the Python interruption harness on macOS without waitid. Verify malformed URL fixtures through Git with NUL termination before checking the preview result.
+**Tags:** repo-sync, testing, recovery, git, daemon
+**Date:** 2026-12-28

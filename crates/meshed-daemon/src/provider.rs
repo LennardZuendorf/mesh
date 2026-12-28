@@ -8,7 +8,7 @@ use meshed_core::{
 use meshed_protocol::{StrictValue, backup::*};
 use serde_json::Value;
 use std::{
-    ffi::{CStr, OsString},
+    ffi::OsString,
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -138,29 +138,7 @@ pub fn validate_location(p: &Profile, location: &Location) -> Result<(), BackupE
 }
 
 pub fn local_user() -> Result<String, BackupError> {
-    let mut buffer = vec![0u8; 16384];
-    let mut record = std::mem::MaybeUninit::uninit();
-    let mut result = std::ptr::null_mut();
-    // SAFETY: getpwuid_r populates the supplied record and stores its strings
-    // inside buffer, which lives until we have copied the name out.
-    unsafe {
-        if libc::getpwuid_r(
-            libc::geteuid(),
-            record.as_mut_ptr(),
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            &mut result,
-        ) != 0
-            || result.is_null()
-            || (*result).pw_name.is_null()
-        {
-            return Err(BackupError::Unavailable);
-        }
-        CStr::from_ptr((*result).pw_name)
-            .to_str()
-            .map(str::to_owned)
-            .map_err(|_| BackupError::Unavailable)
-    }
+    meshed_core::backup::local_user().ok_or(BackupError::Unavailable)
 }
 
 // A disconnected disk can return. Retry the original location only,

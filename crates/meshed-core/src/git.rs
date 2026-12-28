@@ -235,16 +235,18 @@ impl ProcessGitRunner {
         timeout: Duration,
         context: &OperationContext,
     ) -> Result<GitOutput, GitError> {
-        if args.first().is_none_or(|arg| arg != "ls-tree") {
-            return Err(GitError("Expected tree listing".into()));
-        }
+        let listing = match args.first().and_then(|arg| arg.to_str()) {
+            Some("ls-tree") => "ls-tree",
+            Some("diff-tree") if args.iter().any(|arg| arg == "--name-only") => "diff-tree",
+            _ => return Err(GitError("Expected tree listing".into())),
+        };
         let mut cmd = Self::isolated().command(
             repo,
             args,
             &[("GIT_DIR".into(), repo.as_os_str().to_owned())],
         );
         cmd.stdin(Stdio::null());
-        run_child(cmd, timeout, None, context, "ls-tree", Some(file)).await
+        run_child(cmd, timeout, None, context, listing, Some(file)).await
     }
 
     fn command(&self, repo: &Path, args: &[OsString], env: &[(OsString, OsString)]) -> Command {

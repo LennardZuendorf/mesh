@@ -39,7 +39,7 @@
 
 ## Development project rules
 
-- Develop in `/Users/you/Development/repo-sync`; the installed runtime is a separate copy.
+- Develop in a source checkout; the installed runtime is a separate copy.
 - Run `node --check repo-sync.mjs`, `node --check repo-sync.test.mjs`, and `node --test repo-sync.test.mjs` for Node changes.
 - Run the locked Cargo workspace build and tests, formatting check and Clippy with warnings denied before claiming verification.
 - Do not run the executable against its default live configuration during development checks. Use disposable test repositories.
@@ -69,9 +69,9 @@ CI runs only what the changed files can affect. The contract is [docs/spec/tech-
 
 ### Active Rules
 
+- **Test capture, history and recovery across changes** — Test slow captures with competing sources. Keep pages on the reviewed version and recheck exclusions. Check every declared writer before extraction and again before publication. Let the helper release locks on cancellation. Bound history work even for hidden entries. Wait only for transient source lock contention under runner exclusion and recheck ownership. Test moved storage, active writers and disconnected destinations. Run watcher tests without overlapping heavy suites. Test the Python interruption harness on macOS without waitid. Verify malformed URL fixtures through Git with NUL termination before checking the preview result.
 - **Recheck content after a change to main's history** — Check the current commit, PR merge state and published release independently. If comparison has no common ancestor, compare relevant file identities at both pinned commits before carrying a design forward. Recheck the publication base before integration.
-- **Scheduled menu bar reports and installation** — Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper.
+- **Scheduled menu bar reports and installation** — Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper. Try a known-good fixture before changing art for an encoder error. Decode the ICNS and check the packaged icon and embedded tray templates against the intended assets.
 - **Separate the spec revision token from document content** — Verify the exact holder and preserve unowned locks until authorized. Retry approved reads, compare the original content, supply the fresh context revision token to the document writer and verify the resulting bytes before validation.
 - **Verify development tools independently** — Run underlying commands when RTK tracking is unavailable. Check the pinned toolchain for both lint components. Verify temporary archives against its manifest before running the matching tools directly. Run socket tests in an authorized environment with disposable fixtures.
-- **Verify daemon boundaries and recovery receipts** — Acquire runner exclusion before state reads and pass its ownership through nested work. Match the exact advertised ref and verify the fetched object. Test Unix sockets with an authorized disposable environment. Verify the holder before treating a storage error as a lock, and validate drift against the preserved publication snapshot. Pin receipt state for recovery tests and independently cover first partial delivery, stale evidence and retained verification history.
 <!-- vibe:active-rules:end -->

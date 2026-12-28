@@ -494,3 +494,22 @@ fn post_restore_scan_refuses_files_arriving_under_a_removed_rule() {
     let after = scan(&root, &ScanPolicy::default()).unwrap();
     assert!(before.check_restore_capture(&after).is_err());
 }
+
+#[tokio::test]
+async fn extraction_rechecks_output_after_staging_before_publication() {
+    let f = Fixture::new().await;
+    fs::write(f.root.join("note"), b"hello").unwrap();
+    let tree = f.read(&f.save().await).await;
+    let mut calls = 0;
+    let result = meshed_core::backup::restore::extract_checked(&tree, &f.out, None, || {
+        calls += 1;
+        if calls > 1 {
+            return Err(io::Error::other("ownership changed"));
+        }
+        Ok(())
+    })
+    .await;
+    assert!(result.is_err());
+    assert!(!f.out.exists());
+    assert_eq!(calls, 2);
+}

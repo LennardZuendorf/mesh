@@ -52,11 +52,30 @@ impl Inventory {
         for item in self.entries() {
             let item = item?;
             let rule = item.path.rsplit(|c| *c == b'/').next() == Some(b".gitignore");
-            if rule || item.reason.excluded() {
-                emit(&item.path, item.reason.excluded(), rule)?;
+            if rule || item.blocks_history() {
+                emit(&item.path, item.blocks_history(), rule)?;
             }
         }
         out.write_all(&0u16.to_le_bytes())
+    }
+
+    /// Bind history cursors to rule contents even if the only affected
+    /// paths disappeared before the selected version was saved.
+    pub(crate) fn history_policy_digest(&self) -> io::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        struct PolicyHash(Sha256);
+        impl Write for PolicyHash {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.update(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut hash = PolicyHash(Sha256::new());
+        self.write_recovery_policy(&mut hash)?;
+        Ok(hash.0.finalize().into())
     }
 
     /// For history filtering only. Reconstruct in empty private storage,
@@ -114,7 +133,10 @@ impl Inventory {
                     return Err(invalid());
                 }
             }
-            if flags[0] & 1 != 0 {
+            // Preserve ordinary .gitignore rows too, so the complete policy
+            // can be hashed offline. Repository rules are emitted separately.
+            let blocked = flags[0] & 1 != 0;
+            if blocked || (path != INFO.as_bytes() && path != CONFIGURED.as_bytes()) {
                 let entry = Entry {
                     path,
                     mode: 0,
@@ -122,11 +144,15 @@ impl Inventory {
                     stamp: None,
                     entered: false,
                     parents: vec![],
-                    reason: Reason::Excluded,
+                    reason: if blocked {
+                        Reason::Excluded
+                    } else {
+                        Reason::Include
+                    },
                 };
                 serde_json::to_writer(&mut data, &entry)?;
                 data.write_all(b"\n")?;
-                excluded += 1;
+                excluded += u64::from(blocked);
             }
         }
         if input.read(&mut [0])? != 0 {

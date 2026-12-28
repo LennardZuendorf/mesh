@@ -101,6 +101,8 @@ pub(crate) fn backup_summary(backup: &Value, now: OffsetDateTime) -> String {
             age
         };
         parts.push(format!("Saved locally {when}"));
+    } else if backup["version"].is_string() {
+        parts.push("Save time unavailable".into());
     } else {
         parts.push("No local save".into());
     }
@@ -121,6 +123,9 @@ pub(crate) fn backup_summary(backup: &Value, now: OffsetDateTime) -> String {
         |count| format!("{count} excluded"),
     ));
     parts.push("Remote access off".into());
+    if let Some(id) = backup["version"].as_str() {
+        parts.push(format!("Local version {id}"));
+    }
     parts.join(" | ")
 }
 
@@ -176,7 +181,11 @@ fn destination(
     if backup {
         data["label"] = json!(safe_label(d.label.as_deref(), id));
         data["role"] = json!(d.role);
-        data["last_verified_version"] = json!(version(d.last_verified_sha.as_deref()));
+        let verified_version = version(d.last_verified_sha.as_deref());
+        data["last_verified_version"] = json!(verified_version);
+        if let Some(id) = verified_version {
+            parts.push(format!("Last verified version {id}"));
+        }
     }
     let label = destination_label(&data);
     (data, format!("  {label}  {}", parts.join(" | ")), stale)
@@ -465,8 +474,8 @@ mod tests {
         "repositories":[{"repository_id":"notes","phase":"pushing","state":"partial",
         "backup":{"label":"My Notes","saved_at":100,"commit":"a".repeat(40),"held":3,"excluded":8,"pending":true},
         "destinations":[
-            {"target_id":"a","label":"Personal","role":"primary","enabled":true,"latest_result":"blocked","reason":"sign in again","binding":{"fingerprint":"secret"}},
-            {"target_id":"b","label":"Archive","role":"copy","enabled":true,"latest_result":"delivered","last_verified_at":"2019-10-12T10:00:00Z","binding":{"fingerprint":"secret"}}
+            {"target_id":"a","label":"Personal","role":"primary","enabled":true,"last_verified_sha":"b".repeat(40),"latest_result":"blocked","reason":"sign in again","binding":{"fingerprint":"secret"}},
+            {"target_id":"b","label":"Archive","role":"copy","enabled":true,"last_verified_sha":"a".repeat(40),"latest_result":"delivered","last_verified_at":"2019-10-12T10:00:00Z","binding":{"fingerprint":"secret"}}
         ]}]
     })).unwrap();
         let record = super::snapshot(Some(&snapshot), true, None).unwrap();
@@ -502,6 +511,21 @@ mod tests {
                 record.human
             );
         }
+        assert!(
+            record
+                .human
+                .contains(&format!("Local version {}", "a".repeat(40)))
+        );
+        assert!(
+            record
+                .human
+                .contains(&format!("Last verified version {}", "b".repeat(40)))
+        );
+        assert!(
+            record
+                .human
+                .contains(&format!("Last verified version {}", "a".repeat(40)))
+        );
         assert!(!record.data.to_string().contains("secret"));
         let cached = super::snapshot(Some(&snapshot), false, None).unwrap();
         assert_eq!(cached.data["repositories"][0]["stale"], true);

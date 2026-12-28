@@ -361,6 +361,13 @@ fn copy_checked(parent: &File, child: &[u8], stamp: Stamp, to: &mut File) -> io:
 }
 
 impl Entry {
+    // A directory probe ending in "/" can match a wildcard even though
+    // Git re-includes some children. Check those filenames against the
+    // saved rules individually. Explicit exclusions always block a subtree.
+    pub(super) fn blocks_history(&self) -> bool {
+        self.reason.excluded() && !(self.entered && self.reason == Reason::Ignored)
+    }
+
     fn parent<'a>(&'a self, root: &File) -> io::Result<(File, &'a [u8])> {
         let mut parent = root.try_clone()?;
         let mut parts = self.path.split(|&b| b == b'/');

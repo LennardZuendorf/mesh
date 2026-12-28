@@ -1,203 +1,296 @@
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/icon-light.svg">
-  <img src="docs/assets/icon.svg" width="72" height="72" alt="">
-</picture>
-
 # Mesh
 
-**Keep your files where you work. Choose where their history lives.**
+<img src="docs/assets/icon.svg" alt="" width="96" align="right">
 
-[Start](#quick-start) · [Data Mesh](#data-mesh) · [Status](#status) · [Restore](#restore) · [Repository sync](#repository-sync) · [Build](#build-from-source)
+**Keep a local Git folder and two remotes on the same commit.**
 
-</div>
+[![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=5B8DEF)](https://github.com/LennardZuendorf/mesh/releases/latest)
+[![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
+[![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5C5C66?labelColor=2A2A30)](LICENSE)
 
-Your **Data Mesh** brings together the folders and repositories you choose,
-their history and the tools you authorize. In the development build, you can
-save your notes and a project to the same destination, compare versions and
-restore either folder independently. Mesh keeps Git metadata outside ordinary
-folders and leaves an existing repository’s Git setup alone.
+[Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Data Mesh](#data-mesh) · [Operations](docs/operators/operations.md)
 
-Two planned features will work with those same folders.
+Mesh is for a folder you edit locally while other people, or agents, merge pull requests on
+either of its two remotes. Each run commits your changes, merges what is new on both remotes
+and pushes the result. After a successful run, the local branch, `origin` and `mirror` are at
+the same commit.
 
-- [**File MCP**](https://github.com/LennardZuendorf/mesh/issues/8) will let you give a local tool permission to search your notes without giving it access to your project.
-- [**File Bridge**](https://github.com/LennardZuendorf/mesh/issues/12) will connect authorized remote clients to your live files. When your computer is offline, they’ll be able to read the primary copy.
+It uses your own Git setup, including hooks, signing and ignore rules. It never force-pushes,
+rebases or picks a winner in a conflict.
 
-<p align="center">
-  <img src="docs/assets/backup.svg" width="520" alt="Mesh saves working files locally even while offline, then sends each version to the primary and any copies. It verifies each destination separately.">
-</p>
+For ordinary folders and repository working files, [Data Mesh](#data-mesh) adds
+version history and restore in the development build. Mesh keeps this history
+outside the folder.
 
-**Private backups are readable by the provider and anyone with access.**
-Adding a copy can share old versions of files you’ve since deleted.
-Review the destination and the history it will receive before confirming.
+## Install
 
-## Quick start
+The command is called `meshed`. It runs on macOS and Linux, on arm64 and x86_64, and needs
+`/usr/bin/git`.
 
-**[Homebrew v0.2.1](https://github.com/LennardZuendorf/mesh/releases/tag/v0.2.1) · Repository sync · macOS and Linux**
-
-For ordinary folders, start with [Data Mesh](#data-mesh). It needs
-the development build. The released CLI is called `meshed`.
-
-**1. Install Mesh.** Installation leaves your repositories and schedule alone.
+Install the released CLI with Homebrew.
 
 ```sh
 brew install LennardZuendorf/tap/mesh
-meshed --version
 ```
 
-Look for `meshed 0.2.1`. See the [release verification](docs/releases/2026-12-25-backup-prerequisites.md)
-or download the [release archives and checksums](https://github.com/LennardZuendorf/mesh/releases).
-
-**2. Check the example.** From this checkout, validate the [sample configuration](repos.brain.json).
-This checks the file without contacting either remote.
+To install the sync command from `main` with Cargo, run
 
 ```sh
-meshed --config ./repos.brain.json --check
+cargo install --git https://github.com/LennardZuendorf/mesh --locked --bin meshed meshed-cli
 ```
 
-**3. Try a dry run.** Copy the example to a private directory. Set the ID,
-absolute path to a disposable repository, checked-out branch, commit message
-and expected URLs for `origin` and `mirror`. Substitute your own paths below.
+Archives and `SHA256SUMS` are on the
+[releases page](https://github.com/LennardZuendorf/mesh/releases/latest).
+
+The [v0.2.1 release](https://github.com/LennardZuendorf/mesh/releases/tag/v0.2.1)
+covers repository sync. The Data Mesh examples below require a
+[matching build of the client and daemon](#build-from-source).
+
+> [!WARNING]
+> `meshed` without a mode is a live sync. It reads `~/.config/repo-sync/repos.json` and
+> commits, merges and pushes every repository listed there. Try `--check` and `--dry-run` first.
+
+## Quick start
+
+Run this block as a single command. It creates a temporary home, a test folder and
+two local remotes. The trial uses its own Git configuration and stops on the first error.
 
 ```sh
-meshed --config /absolute/path/repos.json \
-  --state-dir /absolute/path/state --log-dir /absolute/path/logs --dry-run
+env -i PATH="$PATH" /bin/sh -eu <<'MESH_TRIAL'
+root=$(mktemp -d /tmp/mesh-trial.XXXXXXXX) || exit 1
+cd "$root" || exit 1
+root=$(pwd -P) || exit 1
+export HOME="$root" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name "Mesh trial"
+git config --global user.email "trial@example.invalid"
+
+# 1. Create a folder with two local remotes.
+git init -q --bare -b main "$root/origin.git"
+git init -q --bare -b main "$root/mirror.git"
+git init -q -b main "$root/work"
+cd "$root/work" || exit 1
+git remote add origin "$root/origin.git"
+git remote add mirror "$root/mirror.git"
+git commit -q --allow-empty -m "chore: start"
+git push -q origin main
+git push -q mirror main
+
+# 2. Describe the trial and check its configuration.
+cat > "$root/repos.json" <<EOF
+{
+  "version": 1,
+  "repos": [
+    {
+      "id": "trial",
+      "path": "$root/work",
+      "branch": "main",
+      "commitMessage": "chore(sync): save changes",
+      "remotes": [
+        {"name": "origin", "url": "$root/origin.git"},
+        {"name": "mirror", "url": "$root/mirror.git"}
+      ]
+    }
+  ]
+}
+EOF
+meshed --config "$root/repos.json" --check
+
+# 3. Edit a file and preview the sync.
+echo "hello" > note.md
+meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs" --dry-run
+
+# 4. Sync to the two disposable remotes.
+meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs"
+MESH_TRIAL
 ```
 
-Check the proposed changes and destinations. A dry run uses temporary locks,
-validation storage and logs. It leaves network access, signing and authentication
-untested. **Running `meshed` without arguments can commit, merge and push every
-repository in `~/.config/repo-sync/repos.json`.** See [repository sync](#repository-sync)
-before running a live cycle.
+Look for `Configuration OK: trial`, then `1 changed paths`. A dry run skips remote
+access and signing. The final command runs the sync against the local remotes.
+
+The last two lines should show the same commit on both remotes.
+
+```text
+trial: origin OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
+trial: mirror OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
+```
+
+<a id="repository-sync"></a>
+
+## How a run works
+
+1. **Fetch** the branch from both remotes. If either fetch fails, that repository stops before
+   anything is committed.
+2. **Commit** your local changes. A file with both staged and unstaged edits stops the run, so
+   you can choose what to keep.
+3. **Merge** `origin`, then `mirror`. On a conflict, Mesh leaves the files and the merge state
+   for you to resolve and pushes nothing.
+4. **Push** the same commit to each remote on its own. If one rejects it, the other keeps the
+   work and the next run tries again.
+
+A problem in one repository does not stop the others, but the exit status is then nonzero.
+
+## Configuration
+
+The default file is `~/.config/repo-sync/repos.json`. Unknown keys are rejected.
+
+| Key | Meaning |
+| --- | --- |
+| `version` | Always `1` |
+| `repos[].id` | Unique name in lower case, used by `--repo` and in logs |
+| `repos[].path` | Absolute path of the working folder |
+| `repos[].branch` | The branch to sync. It must be checked out |
+| `repos[].commitMessage` | A Conventional Commit subject of up to 50 characters |
+| `repos[].remotes` | Exactly two, named `origin` and `mirror`, with the URLs Git has for them |
+| `repos[].groups` | Optional. A separate commit, with its own message, for each listed directory |
+| `commandTimeoutSeconds` | Optional limit for each Git command, 1 to 300, 120 by default |
+| `sshAuthSock` | Optional absolute path of the SSH agent socket to use |
+
+[repos.brain.json](repos.brain.json) is a complete file and
+[repos.agents.example.json](repos.agents.example.json) is one entry with groups.
+
+| Option | Effect |
+| --- | --- |
+| `--config PATH` | Use another configuration file |
+| `--repo ID` | Sync only this repository |
+| `--check` | Validate the configuration and exit |
+| `--dry-run` | Check local state and report what a run would do |
+| `--render-launch-agent` | Print a macOS LaunchAgent for this configuration |
+| `--state-dir PATH`, `--log-dir PATH` | Move the locks and the logs |
+
+## Run it on a schedule
+
+On macOS, a LaunchAgent can run Mesh every 15 minutes while you are logged in and the Mac is
+awake. `meshed --render-launch-agent` prints the file. Start it only after a manual run has
+succeeded. Follow
+[the operations guide](docs/operators/operations.md#enable-the-shared-fifteen-minute-schedule).
+
+A read-only [menu bar app](packaging/macos/README.md) shows the last result of that schedule. It
+is built from source on a Mac.
+
+## Good to know
+
+- **Exit status 0 is not proof of a sync.** A run that finds the lock taken is skipped and still
+  succeeds. Look for an `OK` line for each remote.
+- **Untracked files are committed too**, unless your ignore rules exclude them. Check
+  `git status` before the first run on a real folder.
+- **Unattended runs need unattended credentials.** If your signing or SSH agent is locked, the
+  run fails. Mesh never falls back to an unsigned commit.
+- **Do not delete a lock by hand.** See
+  [logs and recovery](docs/operators/operations.md#logs-and-recovery) first.
+- **Submodules are refused.**
 
 <a id="folder-backup"></a>
 
 ## Data Mesh
 
-Start with version history and backup. Adding a folder lets Mesh save its
-files. File MCP and File Bridge will each require separate permission.
+Choose a destination once, then add a folder or the root of a repository.
+For example, Notes and Projects can use the same GitHub account. Each gets
+its own private repository, history and verification records. Mesh saves
+changes locally while offline and sends them to the primary and any copies
+when it can reach them.
 
-[Build from source](#build-from-source) and follow the [local daemon setup](docs/operators/folder-backup.md).
-Keep `RUNTIME` set in the shell where you run `mesh`. This example uses a GitHub
-owner called `alex`. Substitute your own owner.
+<p align="center">
+  <img src="docs/assets/backup.svg" width="520" alt="Mesh saves working files locally even while offline, then sends each version to the primary and any copies. It verifies each destination separately.">
+</p>
 
-**1. Choose a destination.** Give it a name, choose the GitHub owner and check
-the account from your existing GitHub CLI sign-in. Credentials stay in the
-credential store or SSH agent.
+Mesh never runs `git init` in an ordinary folder or adds a `.git` directory there.
+For a repository, Mesh reads working files, including uncommitted changes,
+and leaves the index, branches and remotes alone. To merge incoming changes,
+configure [repository sync](#configuration) separately. Keep each source under
+one writer.
+
+> [!IMPORTANT]
+> **Development build only.** The first Data Mesh release requires the
+> [GitHub identity wizard](docs/spec/design.md#github-setup-wizard) and folder
+> backup to pass [verification together](docs/spec/plan.md#verification-and-release-gates).
+> The wizard will support a GitHub App, a dedicated GitHub CLI account or a
+> dedicated SSH key. The example below uses an existing GitHub CLI sign-in.
+
+[Build from source](#build-from-source) and [start a local daemon](docs/operators/folder-backup.md#start-a-local-daemon).
+Use an isolated test account and a disposable folder. Keep `RUNTIME` set in
+the client shell. Enabling backup can create private GitHub repositories
+and upload files. Use real data only after separate approval.
+
+**1. Choose a destination.** Replace `alex` with the GitHub owner. To select a
+different sign-in, pass `--context` with the absolute path of an existing
+GitHub CLI configuration directory. Mesh stores an account reference.
+Keep credentials in the secure store and the GitHub CLI configuration
+directory outside all enrolled folders.
 
 ```sh
 mesh destination preview home --owner alex --runtime "$RUNTIME"
 ```
 
-Check the owner and account. Set `ID` and `REV` to the preview ID and revision
-shown by Mesh. Each change needs its own retry key.
+Check the account, owner and file limit. Set `ID` and `REV` to the preview ID
+and revision. Give each new change a unique retry key.
 
 ```sh
 mesh destination apply --preview "$ID" --revision "$REV" --key add-home --runtime "$RUNTIME"
 ```
 
-**2. Preview the folder.** Select `~/Documents/Notes`, a primary destination
-and any copies. Check the exact storage locations, who can read them and which
-files Mesh will exclude or hold back. Stop after the preview to cancel.
+**2. Preview the source.** Create a disposable Notes folder and exclude its
+cache. Use `--copy` for each additional destination you have configured.
 
 ```sh
-mesh backup preview "$HOME/Documents/Notes" --primary home --exclude cache --runtime "$RUNTIME"
+trial=$(cd "$(mktemp -d)" && pwd -P) || exit 1
+mkdir -p "$trial/Notes/cache"
+echo "hello" > "$trial/Notes/note.md"
+mesh backup preview "$trial/Notes" --primary home --exclude cache --runtime "$RUNTIME"
 ```
 
-Update `ID` and `REV` from **this folder preview**. Inspect the file list
-before accepting access.
+Update `ID` and `REV` from the **folder preview**. Review the storage locations,
+readers, exclusions and held files. Stop here to cancel.
 
 ```sh
 mesh backup details --preview "$ID" --runtime "$RUNTIME"
 ```
 
-**3. Enable backup.** After confirmation Mesh can create a private GitHub
-repository for Notes. Select the same destination for your next folder to
-give it separate storage. File backup never applies incoming changes to your
-working files.
+**3. Enable backup.** The provider and anyone with access can read the files.
+Adding a copy shares retained history, including files you have since deleted.
 
 ```sh
 mesh backup enable --preview "$ID" --revision "$REV" --key add-notes --access --runtime "$RUNTIME"
 mesh backup list --runtime "$RUNTIME"
 ```
 
-<details>
-<summary>What does a backup preserve?</summary>
+Use the listed source ID as `SOURCE`. Review [capture limits](docs/operators/folder-backup.md#capture-limits)
+and check for held files after the first save.
 
-Mesh saves file contents, names and executable flags. It skips Git metadata
-and excluded paths. For an existing repository, select its working tree root.
-A file held back by a size limit can still have an older saved version.
-Run `mesh backup issues "$SOURCE" --runtime "$RUNTIME"` to see affected paths.
-You can [change exclusions](docs/operators/cli.md#change-exclusions) later
-without losing history.
-Empty directories, ownership, timestamps and extended attributes are outside
-the backup. See [capture limits](docs/operators/folder-backup.md#capture-limits).
+### Status
 
-</details>
-
-## Status
-
-The [macOS menu bar beta](packaging/macos/README.md) shows delivery reports
-from the existing 15-minute schedule. Build the local DMG with
-`python3 packaging/macos/build.py --scheduled`. The app reads local reports
-and never runs sync. The separate daemon preview is for isolated testing.
-
-Use the private runtime directory from setup. Check once, watch for changes
-or open the read-only dashboard.
+Check for issues, then inspect a snapshot or watch for updates. Press Ctrl-C
+to stop watching before opening the terminal dashboard.
 
 ```sh
+mesh backup issues "$SOURCE" --runtime "$RUNTIME"
 mesh status show --runtime "$RUNTIME"
 mesh status watch --runtime "$RUNTIME"
 mesh tui --runtime "$RUNTIME"
 ```
 
-**Saved locally** means a version is on this computer. **Verified** means
-Mesh read the expected version back from that destination. Compare the time
-and version for each. A copy can be current while the primary needs a new
-sign-in. Reconnect the same account to resume delivery.
+Compare the local version with the last version Mesh verified at each location.
+A copy can be current while the primary is waiting for access. If a sign-in
+expires or is revoked, reconnect the same account. Local saves and healthy
+copies can continue. Closing the dashboard leaves the daemon running.
 
-Closing the dashboard leaves the daemon running. See the [CLI guide](docs/operators/cli.md)
-for keyboard shortcuts, JSON output and reconnect behavior, or try the
-[macOS menu bar preview](packaging/macos/README.md).
+### Restore
 
-## Restore
-
-Choose a source, version and location. Compare the files first, then restore
-into a new directory so you can inspect the result. Keep an up-to-date recovery
-record away from this computer. It identifies the storage and version you can
-recover if you lose the local history. Use the source ID from `mesh backup list`
-and a full version ID from the history.
+Choose a full version ID from the history as `VERSION`. Compare it first,
+then extract into a new directory outside any enrolled folder.
 
 ```sh
 mesh backup history "$SOURCE" --runtime "$RUNTIME"
 mesh backup compare "$SOURCE" --other "$VERSION" --runtime "$RUNTIME"
-mesh backup restore "$SOURCE" --version "$VERSION" --to "$HOME/Notes-restored" --key restore-notes --runtime "$RUNTIME"
+mesh backup restore "$SOURCE" --version "$VERSION" --to "$trial/Notes-restored" --key restore-notes --runtime "$RUNTIME"
 ```
 
-See [Recovery and restore](docs/operators/folder-backup.md#recovery-and-restore)
-for restoring from a copy, recovering on a new computer or undoing an edit in place.
+Keep a [recovery record](docs/operators/folder-backup.md#prepare-for-device-loss)
+for each location on another device. See [recovery and restore](docs/operators/folder-backup.md#recovery-and-restore)
+to recover from a copy or restore in place.
 
-## Repository sync
-
-Use sync when you want incoming changes applied to your working tree. Review
-the [dry run](#quick-start) before removing `--dry-run`. Pass `--repo ID` to
-select one repository. You can [group changes by directory](repos.agents.example.json).
-
-<details>
-<summary>What happens during a sync?</summary>
-
-1. Mesh fetches and validates both configured branch tips. If either fetch fails, it stops before committing.
-2. It saves eligible changes using the repository’s ignore rules, hooks and signing policy. Overlapping staged and unstaged edits require your attention.
-3. It merges the captured `origin` tip, then `mirror`. A conflict leaves Git’s merge state intact for you to resolve and blocks both pushes.
-4. It pushes to each remote independently. If one fails, the other keeps its accepted work. The next cycle fetches both tips again.
-
-</details>
-
-Other repositories can still succeed when one fails. A busy lock can skip a
-cycle with a successful exit. Check individual results in the [operations and
-recovery guide](docs/operators/operations.md). The Node.js CLI uses the same
-version 1 workflow. Substitute `node repo-sync.mjs` for `meshed` in the checks above.
+[File MCP](https://github.com/LennardZuendorf/mesh/issues/8) and
+[File Bridge](https://github.com/LennardZuendorf/mesh/issues/12) are planned
+extensions to Data Mesh. Each will require separate permission.
 
 <a id="development"></a>
 <a id="build-and-verify"></a>
@@ -205,7 +298,8 @@ version 1 workflow. Substitute `node repo-sync.mjs` for `meshed` in the checks a
 ## Build from source
 
 Use the [pinned Rust toolchain](rust-toolchain.toml) and `/usr/bin/git`.
-From the repository root, build and check the command list.
+From the repository root, build the matching `mesh`, `meshed-daemon` and
+`meshed` binaries and check the command list.
 
 ```sh
 cargo build --workspace --locked
@@ -214,11 +308,23 @@ command -v mesh
 mesh --help
 ```
 
-The full checks require macOS and Node.js 24 or newer. Run `task check` to
-select checks for your changes or `node scripts/check.mjs --all` for the
-complete suite. See the [selection rules](scripts/changes.mjs) and
-[parity checks](docs/operators/rust-parity.md) for platform limits.
+## Documentation
 
-The [roadmap](https://github.com/LennardZuendorf/mesh/issues/14) tracks planned
-work. The [project spec](SPEC.md) covers [product decisions](docs/spec/product.md)
-and [delivery gates](docs/spec/plan.md#feature-sequence).
+- [Data Mesh setup and recovery](docs/operators/folder-backup.md)
+- [CLI and terminal dashboard](docs/operators/cli.md)
+- [Roadmap](https://github.com/LennardZuendorf/mesh/issues/14)
+- [Repository sync operations and recovery](docs/operators/operations.md)
+- [Menu bar app setup](packaging/macos/README.md)
+- [Product and technical specification](SPEC.md)
+
+## Contributing
+
+You need Node.js 24 or later and the Rust toolchain in `rust-toolchain.toml`. Run `task check`
+before you open a pull request. It selects the CI checks for your changes. The full suite
+needs macOS. Run `node scripts/check.mjs --all` to run it. The sync engine
+exists in Rust and in Node.js, and one test suite runs against both. See
+[parity checks](docs/operators/rust-parity.md). Conventions are in [AGENTS.md](AGENTS.md).
+
+## License
+
+[Apache-2.0](LICENSE)

@@ -13,7 +13,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 //   spec     the spec tree                      panel    the menu bar's JavaScript
 //   rust     the Cargo workspace                brew     the Homebrew renderer
 //   parity   the shared suite on the Rust CLI   app      the packaged Mesh.app
-//   js       the shared suite on the Node CLI   scripts  the change detection test
+//   js       the shared suite on the Node CLI   scripts  the tests for these scripts
 //   headless the CLI and daemon integration suites
 export const PARTS = ['spec', 'rust', 'parity', 'headless', 'js', 'panel', 'brew', 'app', 'scripts'];
 
@@ -31,10 +31,10 @@ const RULES = [
   [/^crates\/meshed-menu-bar\/ui\//, ['panel', 'app']],
   [/^crates\/meshed-[a-z-]+\/tests\//, ['rust']],
   [/^tests\/(cli|backup)-daemon\.py$/, ['headless']],
-  // The CLI also links the client and protocol shared with Mesh.app.
-  [/^crates\/meshed-(cli|core)\/src\//, ['rust', 'parity', 'headless']],
+  // Mesh.app links the core, client and protocol. The CLI and daemon run together in the integration tests.
+  [/^crates\/meshed-cli\/src\//, ['rust', 'parity', 'headless']],
   [/^crates\/meshed-daemon\/src\//, ['rust', 'headless']],
-  [/^crates\/meshed-(client|protocol)\/src\//, ['rust', 'parity', 'headless', 'app']],
+  [/^crates\/meshed-(core|client|protocol)\/src\//, ['rust', 'parity', 'headless', 'app']],
   [/^crates\/meshed-menu-bar\/(src|icons|capabilities)\//, ['rust', 'app']],
 ];
 
@@ -56,7 +56,7 @@ export function outputs(plan) {
     lint: test,
     rust: plan.rust,
     test,
-    test_macos: plan.rust || plan.parity,
+    test_macos: plan.rust || plan.parity || plan.headless,
     e2e: plan.app,
     plan: JSON.stringify(plan),
   };

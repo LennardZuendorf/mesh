@@ -153,7 +153,9 @@ mesh status watch --runtime "$RUNTIME"
 
 Status shows when Mesh is saving locally, checking a destination or sending
 a backup. When these overlap, the local save takes priority on screen.
-Check the result for each destination to see which copies are verified.
+Compare **Local version** with **Last verified version** for each destination.
+Matching ages alone can hide a newer local save. A failed transfer can leave
+an earlier version verified.
 
 The issues list shows paths held back or excluded at the last local scan.
 Use `--cursor` with the returned continuation for another page. If the
@@ -199,6 +201,15 @@ mesh backup restore "$SOURCE" --target "$TARGET" --version "$VERSION" \
   --path drafts --to "$HOME/recovered-drafts" --key restore-drafts --runtime "$RUNTIME"
 ```
 
+For another page of history or comparison results, repeat the same command
+with `--cursor "$CURSOR"`. Pages stay on the version selected for the first
+page, even when Mesh saves new changes. Start again without the cursor to
+see the latest version or if the selection becomes stale. Path history
+applies current exclusions to older versions, including deleted files. When
+offline, Mesh uses the ignore rules from the last successful local save.
+A page can be empty if all its changes are excluded. Follow the cursor
+until Mesh stops returning one.
+
 Give each new restore or record export a fresh retry key. If the reply is
 lost, repeat the exact command and key with the same client. Mesh returns
 the recorded result even if the output has since moved. A different request
@@ -238,8 +249,21 @@ location you expect. Use the exact URL or local path as `LOCATION`.
 ```sh
 mesh backup recovery inspect "$HOME/notes-recovery.json"
 mesh backup recovery extract "$HOME/notes-recovery.json" \
-  --location "$LOCATION" --to "$HOME/notes-recovered"
+  --location "$LOCATION" --to "$HOME/notes-recovered" --no-local-writer
 ```
+
+Use `--no-local-writer` only on a fresh machine with no enrolled sources or
+local writers. On a computer with existing sources, including paused sources
+and stopped writers, replace it with `--writer-state "$BASE/state"`. Repeat
+that option for **every** writer using the same canonical paths passed to
+the daemon. Mesh cannot discover arbitrary custom writer paths. If you cannot
+account for every writer, recover on a separate machine.
+
+Mesh reads local ownership claims and the associated registries under
+temporary runner locks. It refuses overlapping sources, private storage,
+local destinations and unsafe paths. If the claims are missing, inconsistent
+or busy, resolve the problem before retrying. Never switch to
+`--no-local-writer` to bypass a failed check.
 
 This works without starting a writer or recreating a registry. It checks the
 recorded version against fetched history. If GitHub created the repository
@@ -250,8 +274,8 @@ unverified version. Mesh still refuses a different repository at that URL.
 Without a trusted record, provenance is unknown. Only after independently
 reviewing the location and exact device branch, use
 `recovery extract --branch refs/heads/mesh-device --allow-unknown` with
-`--location` and `--to`. See `mesh backup recovery extract --help` for account
-options. An offline recovery tool cannot discover other active source roots.
+`--location`, `--to` and the same writer options. See
+`mesh backup recovery extract --help` for account options.
 Choose a separate output directory and inspect recovered files before use.
 
 ### Restore in place

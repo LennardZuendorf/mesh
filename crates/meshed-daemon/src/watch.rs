@@ -97,7 +97,9 @@ impl CaptureQueue {
         }
         let (first, due) = slot.pending.unwrap_or((now, now + QUIET));
         let next = if cause != ScanCause::Change {
-            now
+            // Periodic, wake and retry signals can expedite a scan, but must
+            // never move an already overdue source behind a slow capture.
+            due.min(now)
         } else if due <= now {
             due
         } else {
@@ -130,6 +132,20 @@ impl CaptureQueue {
             .get(id)?
             .pending
             .map(|(_, due)| due)
+    }
+
+    fn next_pending(&self, last: Option<&RootId>) -> Option<(Instant, RootId)> {
+        self.slots
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, slot)| {
+                let (_, due) = slot.pending?;
+                (!slot.running).then_some((due, id))
+            })
+            // Rotate equal deadlines instead of relying on hash iteration order.
+            .min_by_key(|(due, id)| (*due, last.is_some_and(|prev| id.0 <= prev.0), &id.0))
+            .map(|(due, id)| (due, id.clone()))
     }
 
     pub async fn run_one(&self, id: &RootId) -> Result<Save, BackupError> {
@@ -274,6 +290,7 @@ impl CaptureQueue {
         let mut revision = None;
         let mut poll = Instant::now();
         let mut periodic = poll + RECONCILE;
+        let mut last_served = None;
         let mut previous = (wall(), poll);
         let mut check_wake = |idle| {
             let now = (wall(), Instant::now());
@@ -349,16 +366,7 @@ impl CaptureQueue {
                 }
             }
 
-            let next = self
-                .slots
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|(id, slot)| {
-                    let (_, due) = slot.pending?;
-                    (!slot.running).then_some((due, id.clone()))
-                })
-                .min_by_key(|(due, _)| *due);
+            let next = self.next_pending(last_served.as_ref());
             if let Some((due, ref id)) = next
                 && due <= Instant::now()
             {
@@ -366,6 +374,7 @@ impl CaptureQueue {
                     break;
                 }
                 let _ = self.run_one(id).await;
+                last_served = Some(id.clone());
                 wake = check_wake(false);
                 continue;
             }
@@ -391,6 +400,20 @@ mod tests {
     use meshed_protocol::backup::Confirmation;
     use std::{cell::Cell, fs};
     use tokio::{task::yield_now, time::timeout};
+
+    #[tokio::test(start_paused = true)]
+    async fn identical_deadlines_rotate_past_the_last_source() {
+        let f = Fixture::new();
+        let q = CaptureQueue::new(f.service.owner.clone());
+        let ids = ["a", "b", "c"].map(|s| RootId(s.into()));
+        for id in &ids {
+            q.signal(id.clone(), ScanCause::Periodic);
+        }
+        for i in 0..ids.len() {
+            let (_, next) = q.next_pending(Some(&ids[i])).unwrap();
+            assert_eq!(next, ids[(i + 1) % ids.len()]);
+        }
+    }
 
     #[test]
     fn slow_work_alone_does_not_schedule_more_work() {
@@ -425,6 +448,43 @@ mod tests {
         let tx = activation.admit(&plan, false).await.unwrap();
         activation.publish(&plan, &tx).await.unwrap();
         preview.sources[0].source_id.clone()
+    }
+
+    #[tokio::test]
+    async fn restore_waits_for_a_transient_source_lock_after_fetch() {
+        use meshed_protocol::{Revision, backup::Selection};
+
+        let f = Fixture::new();
+        let source = enable(&f, "a").await;
+        let service = Activation::new(f.service.owner.clone(), f.service.provider.clone());
+        let save = CaptureQueue::new(f.service.owner.clone())
+            .run_one(&source)
+            .await
+            .unwrap();
+        fs::write(f.path("a/Notes/file"), "changed").unwrap();
+        let selection = Selection {
+            source,
+            target: None,
+            version: Some(save.commit),
+            path: None,
+        };
+        let preview = service.preview_restore(&f.ctx, selection).await.unwrap();
+        let confirmation = Confirmation {
+            preview_id: preview["preview_id"].as_str().unwrap().into(),
+            expected_revision: Revision(preview["revision"].as_u64().unwrap()),
+            history: false,
+            access: false,
+        };
+        let fetched = service.fetch_restore(&f.ctx, &confirmation).await.unwrap();
+        let claim = crate::ownership::identify("reader", &f.path("a/Notes")).unwrap();
+        let blocker = f.service.owner.wait_for_source(&claim).await.unwrap();
+        // Poll admission while the source is busy, then release it without a timer.
+        let (result, ()) = tokio::join!(biased; service.admit_restore(fetched), async {
+            assert!(f.path("state/runner.lock").exists());
+            drop(blocker);
+        });
+        result.unwrap();
+        assert_eq!(fs::read(f.path("a/Notes/file")).unwrap(), b"changed");
     }
 
     #[tokio::test]

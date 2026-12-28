@@ -7,7 +7,7 @@ use crate::{
 use meshed_core::backup::{
     history::History,
     read::{HistoryReader, Selection as Pin, VerifiedTree},
-    scan::scan_with_common,
+    scan::{Inventory, scan_with_common},
     transport::Transport as GitTransport,
 };
 use meshed_protocol::{RelativePath, backup::*};
@@ -29,6 +29,26 @@ pub async fn fetch(
     storage: &Path,
     receipt: Option<(&str, &str)>,
 ) -> Result<Opened> {
+    fetch_pinned(provider, profile, binding, storage, receipt, None).await
+}
+
+async fn fetch_pinned(
+    provider: &Provider,
+    profile: &Profile,
+    binding: &Binding,
+    storage: &Path,
+    receipt: Option<(&str, &str)>,
+    expected: Option<(u64, u64)>,
+) -> Result<Opened> {
+    let verify_local = || -> Result<()> {
+        if let Some(identity) = expected
+            && crate::provider::local_repository(Path::new(&binding.location.url))? != identity
+        {
+            return Err(BackupError::IdentityMismatch);
+        }
+        Ok(())
+    };
+    verify_local()?;
     let access = provider.inspect_binding(profile, binding).await?;
     if access.missing
         || matches!(profile.account, Account::Github { .. }) && binding.remote_id.is_none()
@@ -36,7 +56,7 @@ pub async fn fetch(
         return Err(BackupError::Unverified);
     }
     let target = transport_target(provider, profile, binding)?;
-    if target.identity != access.identity {
+    if target.identity != access.identity || expected.is_some() && access.identity != expected {
         return Err(BackupError::IdentityMismatch);
     }
     let dir = tempfile::tempdir_in(storage).map_err(|_| BackupError::Io)?;
@@ -71,6 +91,7 @@ pub async fn fetch(
     if receipt.is_some_and(|(_, tree_id)| tree.version().tree != tree_id) {
         return Err(BackupError::Unverified);
     }
+    verify_local()?;
     Ok(Opened {
         tree,
         reader,
@@ -105,7 +126,10 @@ async fn open_for_read(
     offline: Option<std::sync::Arc<meshed_core::LockGuard>>,
 ) -> Result<Opened> {
     let opened = select_version(service, reg, selection).await?;
-    restrict(service, reg, selection, opened, offline).await
+    read_restricted(service, reg, selection, opened, offline, |opened, _| {
+        Ok(opened)
+    })
+    .await
 }
 
 async fn select_version(
@@ -122,12 +146,16 @@ async fn select_version(
         let record =
             crate::recovery_export::record(reg, &e.owner.state, &selection.source, target)?;
         let proof = record.version.as_ref().ok_or(BackupError::Unverified)?;
-        let mut o = fetch(
+        let local = (record.profile.transport == Transport::Local)
+            .then(|| crate::provision::checked_local_identity(&e.owner.state, &record.binding))
+            .transpose()?;
+        let mut o = fetch_pinned(
             &e.provider,
             &record.profile,
             &record.binding,
             &e.owner.state,
             Some((&proof.commit, &proof.tree)),
+            local,
         )
         .await?;
         // Never allow an older receipt to authorize a later unverified version.
@@ -174,13 +202,14 @@ async fn select_version(
     Ok(opened)
 }
 
-async fn restrict(
+async fn read_restricted<T: Send + 'static>(
     service: &Activation,
     reg: &Registry,
     selection: &Selection,
     mut opened: Opened,
     offline: Option<Guard>,
-) -> Result<Opened> {
+    read: impl FnOnce(Opened, &Inventory) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let e = &service.enrollment;
     let s = reg
         .sources
@@ -194,7 +223,7 @@ async fn restrict(
     };
     let owner = e.owner.clone();
     let source = s.clone();
-    let opened = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let inventory = if let Some(permit) = &permit {
             scan_with_common(&permit.root, permit.common(), &rules)
                 .map_err(|_| BackupError::UnsafePath)?
@@ -212,6 +241,9 @@ async fn restrict(
             .tree
             .restrict(&inventory, &rules.exclusions)
             .map_err(|_| BackupError::UnsafePath)?;
+        // Keep the source permit or offline guard through the whole page,
+        // even if the request is cancelled while Git is checking exclusions.
+        let result = read(opened, &inventory)?;
         if let Some(permit) = permit {
             inventory
                 .recheck(&permit.root)
@@ -220,20 +252,20 @@ async fn restrict(
         } else if !missing(Path::new(&source.path))? {
             return Err(BackupError::Conflict);
         }
-        Ok(opened)
+        Ok(result)
     })
     .await
     .map_err(|_| BackupError::Unavailable)??;
     if e.registry()? != *reg {
         return Err(BackupError::Stale);
     }
-    Ok(opened)
+    Ok(result)
 }
 
 pub(crate) async fn files(service: &Activation, command: FileCommand) -> Result<Value> {
     let owner = &service.enrollment.owner;
     let reg = service.enrollment.registry()?;
-    let selection = match &command {
+    let (selection, cursor) = match &command {
         FileCommand::Issues { source, cursor } => {
             if !reg.sources.contains_key(&source.0) {
                 return Err(BackupError::Invalid);
@@ -252,9 +284,10 @@ pub(crate) async fn files(service: &Activation, command: FileCommand) -> Result<
             }
             return Ok(page);
         }
-        FileCommand::History { selection, .. } | FileCommand::Compare { selection, .. } => {
-            selection
-        }
+        FileCommand::History { selection, cursor }
+        | FileCommand::Compare {
+            selection, cursor, ..
+        } => (selection, cursor.as_deref()),
         _ => return Err(BackupError::Invalid),
     };
     let path = selection
@@ -264,35 +297,86 @@ pub(crate) async fn files(service: &Activation, command: FileCommand) -> Result<
         .transpose()
         .map_err(|_| BackupError::UnsafePath)?;
     let offline = offline_guard(service, &reg, selection).await?;
-    let opened = open_for_read(service, &reg, selection, offline.clone()).await?;
-    let version = opened.tree.version();
+    // A continuation selects the first page's commit, never a new tip.
+    // The cursor is not proof: recheck the selected location and ancestry
+    // against the current local tip or current verified receipt on every page.
+    let mut pinned = selection.clone();
+    let cursor = if let Some(token) = cursor {
+        let (commit, rest) = token.split_once('-').ok_or(BackupError::Stale)?;
+        if commit.len() != 40
+            || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+            || selection.version.as_deref().is_some_and(|id| id != commit)
+        {
+            return Err(BackupError::Stale);
+        }
+        pinned.version = Some(commit.to_owned());
+        Some(rest)
+    } else {
+        None
+    };
+    let opened = select_version(service, &reg, &pinned)
+        .await
+        .map_err(|error| {
+            if cursor.is_some() && error == BackupError::Unverified {
+                BackupError::Stale
+            } else {
+                error
+            }
+        })?;
+    let version = opened.tree.version().clone();
     // Copies may contain identical Git objects. Pin the reviewed location,
     // not the random quarantine path created for this request.
     let binding = selection
         .target
         .as_ref()
         .and_then(|id| reg.bindings.get(&id.0));
-    let scope = (reg.revision, selection, binding, offline.is_some());
-    let data = match &command {
-        FileCommand::History { cursor, .. } => json!(
-            opened
-                .reader
-                .versions_scoped(
-                    &opened.pin,
-                    cursor.as_deref(),
-                    path.as_deref(),
-                    &(&scope, opened.tree.policy_digest()),
-                )
-                .await
-                .map_err(|_| BackupError::Stale)?
-        ),
-        FileCommand::Compare { other, cursor, .. } => {
+    let scope = (
+        reg.revision,
+        selection.clone(),
+        binding.cloned(),
+        offline.is_some(),
+    );
+    let mut data = match &command {
+        FileCommand::History { .. } => {
+            let cursor = cursor.map(str::to_owned);
+            read_restricted(
+                service,
+                &reg,
+                &pinned,
+                opened,
+                offline,
+                move |opened, inventory| {
+                    // Hash policy, stream changed names and check ignores on the
+                    // scanner's blocking thread. At most one Git page per request.
+                    let page = tokio::runtime::Handle::current()
+                        .block_on(opened.tree.versions_scoped(
+                            cursor.as_deref(),
+                            path.as_deref(),
+                            inventory,
+                            &scope,
+                        ))
+                        .map_err(|_| BackupError::Stale)?;
+                    Ok(json!(page))
+                },
+            )
+            .await?
+        }
+        FileCommand::Compare { other, .. } => {
+            let opened = read_restricted(
+                service,
+                &reg,
+                &pinned,
+                opened,
+                offline.clone(),
+                |opened, _| Ok(opened),
+            )
+            .await?;
             let mut other_selection = selection.clone();
             other_selection.version = Some(other.clone());
             let second = open_for_read(service, &reg, &other_selection, offline.clone()).await?;
             let page = opened
                 .tree
-                .compare_scoped(&second.tree, path.as_deref(), cursor.as_deref(), &scope)
+                .compare_scoped(&second.tree, path.as_deref(), cursor, &scope)
                 .await
                 .map_err(|_| BackupError::Stale)?;
             let changes=page.entries.iter().map(|d|json!({"path":RelativePath::from_bytes(&d.path),"change":d.change,"binary":d.binary})).collect::<Vec<_>>();
@@ -300,7 +384,10 @@ pub(crate) async fn files(service: &Activation, command: FileCommand) -> Result<
         }
         _ => return Err(BackupError::Invalid),
     };
-    read_result(selection, version, data)
+    if let Some(next) = data["next"].as_str() {
+        data["next"] = Value::String(format!("{}-{next}", version.commit));
+    }
+    read_result(selection, &version, data)
 }
 
 use meshed_core::backup::read::Version;
@@ -411,7 +498,10 @@ impl Output {
                     .ok_or(BackupError::Invalid)?;
                 let opened = match remote {
                     Some((checked, opened)) if checked == reg => {
-                        restrict(service, &reg, &selection, opened, None).await?
+                        read_restricted(service, &reg, &selection, opened, None, |opened, _| {
+                            Ok(opened)
+                        })
+                        .await?
                     }
                     Some(_) => return Err(BackupError::Stale),
                     None if selection.target.is_none() => {

@@ -46,7 +46,7 @@ summary::-webkit-details-marker { display: none; }
 details[open] .chevron::before { content: '⌄'; }
 .repo-copy { flex: 1; min-width: 0; }
 .repo-name, .destination-name { overflow-wrap: anywhere; font-weight: 600; }
-.repo-meta { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 15px; }
+.repo-meta { overflow-wrap: anywhere; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 15px; }
 .state { display: inline-flex; gap: 4px; align-items: baseline; flex-shrink: 0; max-width: 48%; padding: 3px 7px; border-radius: 6px; background: var(--badge); color: var(--badge-text); font-size: 12px; line-height: 15px; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .state::before { content: '•'; }
 .state:is([data-state="Synchronized"], [data-state="Verified"]) { background: var(--success-bg); color: var(--success-text); }

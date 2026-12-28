@@ -56,6 +56,7 @@ export function detailText(destination, now, scheduled = false) {
   } else if (destination.enabled) {
     parts.push(scheduled ? 'No delivery reported' : 'No verified delivery');
   }
+  if (destination.lastVerifiedVersion) parts.push(`Last verified version ${destination.lastVerifiedVersion}`);
   return parts.join(' | ');
 }
 
@@ -70,7 +71,8 @@ export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
     }[repo.phase];
     if (activity && !repo.stale) parts.push(activity);
     const saved = formatVerification(backup.savedAtMs, nowMs);
-    parts.push(saved ? `Saved locally ${saved.age}` : 'No local save');
+    parts.push(saved ? `Saved locally ${saved.age}` : backup.version ? 'Save time unavailable' : 'No local save');
+    if (backup.version) parts.push(`Local version ${backup.version}`);
     if (backup.polling) parts.push('Watcher unavailable, checking periodically');
     else if (backup.problem) parts.push('Local save blocked');
     else if (backup.pending) parts.push('Local changes pending');
@@ -119,15 +121,16 @@ export function statusAnnouncement(next, previous) {
       const phase = !next.scheduled && repo.phase && repo.phase !== 'Idle' ? ', ' + repo.phase : '';
       return `${report(repo)}: ${repo.state}${phase}${repo.stale ? ', stale' : ''}`;
     }
-    if (repo.backup && ['held', 'problem', 'pending', 'savedAtMs'].some(key => repo.backup[key] !== old.backup?.[key])) {
+    if (repo.backup && ['held', 'problem', 'pending', 'savedAtMs', 'version'].some(key => repo.backup[key] !== old.backup?.[key])) {
       return `${bounded(repo.name)}: ${repositorySummary(repo)}`;
     }
     const oldDestinations = new Map(old.destinations.map(destination => [destination.key, destination]));
     for (const destination of repo.destinations) {
       const prior = oldDestinations.get(destination.key);
       oldDestinations.delete(destination.key);
-      if (!prior || ['outcome', 'stale', 'enabled', 'lastResult', 'reason', 'hasVerification'].some(field => destination[field] !== prior[field])) {
-        return `${report(repo)}, ${bounded(destination.name)}: ${destination.outcome}${destination.enabled ? '' : ', disabled'}${destination.stale ? ', stale' : ''}${destination.lastResult ? ', last result' : ''}${destination.reason ? `, ${bounded(destination.reason)}` : ''}`;
+      if (!prior || ['outcome', 'stale', 'enabled', 'lastResult', 'reason', 'hasVerification', 'lastVerifiedVersion'].some(field => destination[field] !== prior[field])) {
+        const version = destination.lastVerifiedVersion ? `, last verified version ${destination.lastVerifiedVersion}` : '';
+        return `${report(repo)}, ${bounded(destination.name)}: ${destination.outcome}${version}${destination.enabled ? '' : ', disabled'}${destination.stale ? ', stale' : ''}${destination.lastResult ? ', last result' : ''}${destination.reason ? `, ${bounded(destination.reason)}` : ''}`;
       }
     }
     if (oldDestinations.size) return `${report(repo)}: destination removed`;

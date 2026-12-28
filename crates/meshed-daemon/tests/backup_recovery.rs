@@ -4,10 +4,33 @@ mod fixture;
 use fixture::Fixture;
 use meshed_daemon::{
     ownership::Ownership,
-    recovery_export::{checked_output, recover, standalone},
+    recovery_export::{checked_output, standalone_in},
 };
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{ffi::OsString, fs, os::unix::fs::PermissionsExt, path::Path};
+
+async fn recover(
+    path: &Path,
+    location: Option<&str>,
+    output: Option<&Path>,
+    allow_unknown: bool,
+) -> Result<Value, meshed_protocol::backup::BackupError> {
+    let mut args = vec![path.as_os_str().to_owned()];
+    if let Some(output) = output {
+        args.extend([
+            "--no-local-writer".into(),
+            "--extract".into(),
+            output.as_os_str().to_owned(),
+        ]);
+    }
+    if let Some(location) = location {
+        args.extend(["--location".into(), location.into()]);
+    }
+    if allow_unknown {
+        args.push("--allow-unknown".into());
+    }
+    standalone_in(args.into_iter(), path.parent().unwrap()).await
+}
 
 #[test]
 fn nonempty_output() {
@@ -41,6 +64,29 @@ fn export_and_extraction_respect_legacy_roots_and_configuration_errors() {
         Err(meshed_protocol::backup::BackupError::UnsafePath)
     );
     assert!(checked_output(&owner, &reg, &f.path("outside")).is_ok());
+    let mut local = config;
+    for (index, name) in ["origin", "mirror"].iter().enumerate() {
+        let path = f.path(name);
+        fs::create_dir(&path).unwrap();
+        local["repos"][0]["remotes"][index]["url"] = json!(path);
+    }
+    fs::write(f.path("sync.json"), serde_json::to_vec(&local).unwrap()).unwrap();
+    for name in ["origin", "mirror"] {
+        let output = f.path(name).join("recovered");
+        assert_eq!(
+            checked_output(&owner, &reg, &output),
+            Err(meshed_protocol::backup::BackupError::UnsafePath)
+        );
+        assert!(!output.exists());
+    }
+    assert!(checked_output(&owner, &reg, &f.path("outside")).is_ok());
+    fs::rename(f.path("mirror"), f.path("offline")).unwrap();
+    assert!(checked_output(&owner, &reg, &f.path("outside")).is_ok());
+    assert!(checked_output(&owner, &reg, &f.path("mirror")).is_err());
+    std::os::unix::fs::symlink(f.path("offline"), f.path("mirror")).unwrap();
+    assert!(checked_output(&owner, &reg, &f.path("offline/recovered")).is_err());
+    fs::rename(f.path("offline"), f.path("detached")).unwrap();
+    assert!(checked_output(&owner, &reg, &f.path("outside")).is_err());
     fs::write(f.path("sync.json"), "{}").unwrap();
     assert!(checked_output(&owner, &reg, &f.path("outside")).is_err());
 }
@@ -135,7 +181,7 @@ async fn generic_subgroups_survive_recovery_record_inspection() {
     record.binding.location.url = root.into();
     let path = f.path("ssh-record");
     export(&record, &path).unwrap();
-    let report = standalone([path.into_os_string()].into_iter())
+    let report = standalone_in([path.into_os_string()].into_iter(), f.dir.path())
         .await
         .unwrap();
     assert_eq!(report["location"]["url"], root);
@@ -192,15 +238,17 @@ async fn lost_registry() {
         ],
     );
     fixture::git(&repo, &["push", location, "HEAD:refs/heads/mesh-device"]);
-    let result = standalone(
+    let result = standalone_in(
         [
             path.clone().into_os_string(),
+            "--no-local-writer".into(),
             "--location".into(),
             location.into(),
             "--extract".into(),
             output.clone().into_os_string(),
         ]
         .into_iter(),
+        f.dir.path(),
     )
     .await
     .unwrap();
@@ -258,19 +306,27 @@ async fn unknown_provenance_requires_explicit_location_and_confirmation() {
             .await
             .is_err()
     );
-    let args: Vec<std::ffi::OsString> = vec![
+    let args: Vec<OsString> = vec![
         "--branch".into(),
         "refs/heads/mesh-device".into(),
+        "--no-local-writer".into(),
         "--location".into(),
         location.into(),
         "--extract".into(),
         output.clone().into_os_string(),
     ];
-    assert!(standalone(args.clone().into_iter()).await.is_err());
+    assert!(
+        standalone_in(args.clone().into_iter(), f.dir.path())
+            .await
+            .is_err()
+    );
     assert!(!output.exists());
-    let restored = standalone(args.into_iter().chain(["--allow-unknown".into()]))
-        .await
-        .unwrap();
+    let restored = standalone_in(
+        args.into_iter().chain(["--allow-unknown".into()]),
+        f.dir.path(),
+    )
+    .await
+    .unwrap();
     assert_eq!(restored["provenance"], "unknown");
     assert_eq!(fs::read(output.join("run")).unwrap(), b"hello\0world");
 }
@@ -306,5 +362,236 @@ async fn paused_source_and_storage_are_not_output_directories() {
             checked_output(&f.service.owner, &reg, &f.path(path)).is_err(),
             "{path}"
         );
+    }
+}
+
+#[tokio::test]
+async fn standalone_checks_all_writers_and_requires_an_explicit_device_choice() {
+    use meshed_daemon::{
+        activation::BindingPermits, provision::pin_local, registry::RegistryStore,
+    };
+    use meshed_protocol::backup::BackupError;
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new();
+    let preview = f.service.preview(&f.ctx, f.add("b")).await.unwrap();
+    let record = recovery_fixture(&f);
+    meshed_daemon::backup::write_record(&f.path("record"), &record).unwrap();
+    let extract = |dst: &str, extra: Vec<OsString>| {
+        let args = [
+            f.path("record").into_os_string(),
+            "--location".into(),
+            record["binding"]["location"]["url"]
+                .as_str()
+                .unwrap()
+                .into(),
+            "--extract".into(),
+            f.path(dst).into_os_string(),
+        ];
+        standalone_in(args.into_iter().chain(extra), f.dir.path())
+    };
+    let state = |path: &Path| {
+        vec![
+            OsString::from("--writer-state"),
+            path.as_os_str().to_owned(),
+        ]
+    };
+    let args = state(&f.path("state"));
+    assert!(extract("omitted", vec![]).await.is_err());
+    assert!(extract("missing", args.clone()).await.is_err());
+    assert!(
+        extract(
+            "both",
+            [args.clone(), vec!["--no-local-writer".into()]].concat()
+        )
+        .await
+        .is_err()
+    );
+    let owner = &f.service.owner;
+    let store = RegistryStore::new(owner.registry.clone());
+    let source = preview.sources[0].clone();
+    let claim =
+        meshed_daemon::ownership::identify(&source.source_id.0, &f.path("b/Notes")).unwrap();
+    let binding = preview.bindings[0].clone();
+    let before = store.load().unwrap();
+    let mut reg = before.clone();
+    reg.revision += 1;
+    reg.sources.insert(
+        source.source_id.0.clone(),
+        meshed_daemon::backup::SourceRecord {
+            source,
+            dev: claim.dev,
+            ino: claim.ino,
+            common_dir: None,
+        },
+    );
+    reg.bindings.insert(binding.binding_id.0.clone(), binding);
+    let runner = meshed_core::acquire_lock(&f.path("state/runner.lock"))
+        .unwrap()
+        .unwrap();
+    store.commit_backups(&before, &reg).unwrap();
+    owner
+        .publish(&runner, reg.revision, reg.source_claims())
+        .unwrap();
+    assert!(extract("locked", args.clone()).await.is_err());
+    let binding = &preview.bindings[0];
+    let permit = BindingPermits::default()
+        .try_acquire(&binding.binding_id)
+        .unwrap()
+        .unwrap();
+    let target = fs::metadata(f.path("storage/b")).unwrap();
+    pin_local(&owner.state, binding, (target.dev(), target.ino()), &permit).unwrap();
+    drop(permit);
+    drop(runner);
+    for path in [
+        "b/Notes/nested",
+        "storage/b/export",
+        "runtime/export",
+        "logs/export",
+        "state/export",
+    ] {
+        assert_eq!(
+            extract(path, args.clone()).await,
+            Err(BackupError::UnsafePath),
+            "{path}"
+        );
+        assert!(!f.path(path).exists());
+    }
+    let before = reg.clone();
+    reg.revision += 1;
+    reg.sources.values_mut().next().unwrap().source.paused = true;
+    let runner = meshed_core::acquire_lock(&f.path("state/runner.lock"))
+        .unwrap()
+        .unwrap();
+    store.commit_backups(&before, &reg).unwrap();
+    owner
+        .publish(&runner, reg.revision, reg.source_claims())
+        .unwrap();
+    drop(runner);
+    assert_eq!(
+        extract("b/Notes/paused", args.clone()).await,
+        Err(BackupError::UnsafePath)
+    );
+    std::os::unix::fs::symlink(f.path("state"), f.path("alias")).unwrap();
+    assert!(
+        extract("alias-output", state(&f.path("alias")))
+            .await
+            .is_err()
+    );
+    assert!(
+        extract("state/fresh", vec!["--no-local-writer".into()])
+            .await
+            .is_err()
+    );
+    let another = Fixture::new();
+    let runner = meshed_core::acquire_lock(&another.path("state/runner.lock"))
+        .unwrap()
+        .unwrap();
+    another.service.owner.publish(&runner, 1, vec![]).unwrap();
+    drop(runner);
+    let both = [state(&another.path("state")), args.clone()].concat();
+    assert_eq!(
+        extract("b/Notes/second", both.clone()).await,
+        Err(BackupError::UnsafePath)
+    );
+    let registry_bytes = fs::read(&owner.registry).unwrap();
+    fs::rename(f.path("storage/b"), f.path("moved.git")).unwrap();
+    fs::create_dir(f.path("storage/b")).unwrap();
+    assert_eq!(
+        extract("moved.git/objects/export", args.clone()).await,
+        Err(BackupError::UnsafePath)
+    );
+    assert!(!f.path("moved.git/objects/export").exists());
+    extract("safe", both).await.unwrap();
+    assert_eq!(fs::read(f.path("safe/run")).unwrap(), b"hello\0world");
+    assert_eq!(fs::read(&owner.registry).unwrap(), registry_bytes);
+    fs::rename(f.path("b/Notes"), f.path("renamed")).unwrap();
+    assert_eq!(
+        extract("renamed/output", args.clone()).await,
+        Err(BackupError::UnsafePath)
+    );
+    fs::create_dir_all(f.path(".config/repo-sync")).unwrap();
+    let config = f.path(".config/repo-sync/repos.json");
+    fs::write(&config, b"{}").unwrap();
+    assert_eq!(
+        extract("legacy", args.clone()).await,
+        Err(BackupError::UnsafePath)
+    );
+    fs::remove_file(config).unwrap();
+    let pin = f.path(&format!("state/provision-{}.json", binding.binding_id.0));
+    fs::rename(&pin, f.path("missing-pin")).unwrap();
+    assert_eq!(
+        extract("unverified", args.clone()).await,
+        Err(BackupError::UnsafePath)
+    );
+    fs::rename(f.path("missing-pin"), pin).unwrap();
+    fs::write(f.path("state/backup-claims.required"), b"{}").unwrap();
+    assert!(extract("damaged", args).await.is_err());
+    fs::create_dir_all(f.path(".local/state/repo-sync")).unwrap();
+    fs::write(
+        f.path(".local/state/repo-sync/backup-claims.required"),
+        b"{}",
+    )
+    .unwrap();
+    assert!(
+        extract("fresh", vec!["--no-local-writer".into()])
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn standalone_deadline_during_extraction_releases_every_runner_without_publication() {
+    use meshed_protocol::backup::BackupError;
+    use std::{future::poll_fn, task::Poll, time::Duration};
+    let f = Fixture::new();
+    let another = Fixture::new();
+    let record = recovery_fixture(&f);
+    meshed_daemon::backup::write_record(&f.path("record"), &record).unwrap();
+    let mut args = vec![
+        f.path("record").into_os_string(),
+        "--location".into(),
+        record["binding"]["location"]["url"]
+            .as_str()
+            .unwrap()
+            .into(),
+        "--extract".into(),
+        f.path("output").into_os_string(),
+    ];
+    let locks = [&f, &another].map(|fixture| {
+        let path = fixture.path("state/runner.lock");
+        let runner = meshed_core::acquire_lock(&path).unwrap().unwrap();
+        fixture.service.owner.publish(&runner, 1, vec![]).unwrap();
+        args.extend([
+            "--writer-state".into(),
+            fixture.path("state").into_os_string(),
+        ]);
+        path
+    });
+    let mut work = std::pin::pin!(standalone_in(args.into_iter(), f.dir.path()));
+    // Stop polling at the first asynchronous blob read inside the private
+    // stage. Advance the clock before the next poll so cancellation wins.
+    poll_fn(|cx| {
+        if let Poll::Ready(result) = work.as_mut().poll(cx) {
+            panic!("extraction finished before reaching the stage: {result:?}");
+        }
+        if locks.iter().all(|lock| lock.exists()) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    assert!(fs::read_dir(f.dir.path()).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".mesh-restore-")
+    }));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(301)).await;
+    assert_eq!(work.await, Err(BackupError::Unavailable));
+    assert!(!f.path("output").exists());
+    for lock in locks {
+        assert!(meshed_core::acquire_lock(&lock).unwrap().is_some());
     }
 }

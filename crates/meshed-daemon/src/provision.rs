@@ -146,6 +146,14 @@ pub(crate) fn checked_provision_id(
     Ok(record.remote_id)
 }
 
+/// Read the identity pinned at enrollment even when the disk has moved.
+pub(crate) fn checked_local_identity(state: &Path, b: &Binding) -> Result<(u64, u64), BackupError> {
+    let file = record_path(state, "provision", &b.binding_id)?;
+    let record = read_record::<Intent>(&file)?.ok_or(BackupError::IdentityMismatch)?;
+    record.check(b)?;
+    record.local.ok_or(BackupError::IdentityMismatch)
+}
+
 /// Persist the reviewed device and inode in the activation transaction.
 /// A replacement location must receive a fresh binding.
 pub fn pin_local(

@@ -66,7 +66,6 @@ pub(super) struct Object {
 #[derive(Debug)]
 pub struct VerifiedTree {
     reader: HistoryReader,
-    selection: Selection,
     version: Version,
     files: File,
     pub(super) restricted: bool,
@@ -278,29 +277,54 @@ impl HistoryReader {
         path: Option<&[u8]>,
         context: &impl Serialize,
     ) -> io::Result<VersionPage> {
-        let scope = ("history", context, pin, path);
+        let version = self.verify(pin).await?;
+        self.versions_page(&version, page, path, context, None)
+            .await
+    }
+
+    async fn versions_page(
+        &self,
+        version: &Version,
+        page: Option<&str>,
+        path: Option<&[u8]>,
+        context: &impl Serialize,
+        filter: Option<(&VerifiedTree, &Inventory)>,
+    ) -> io::Result<VersionPage> {
+        let scope = ("history", context, version, path);
         let offset = start(&scope, page)?;
+        let mut entries = Vec::new();
+        if let Some(path) = path {
+            validate(path)?;
+            // A Git pathspec may name a directory. Only test actual changed
+            // filenames against ignore rules, so !folder/ can reopen a subtree.
+            if let Some((view, _)) = filter
+                && view.blocked()(path)?
+            {
+                return Ok(VersionPage {
+                    entries,
+                    next: None,
+                });
+            }
+        }
+        // Budget one batch of Git candidates, even when every change is
+        // excluded. The extra row signals a continuation without a diff.
         let mut args: Vec<OsString> = vec![
             "log".into(),
             "--format=%H %T %ct".into(),
             format!("--skip={offset}").into(),
             format!("--max-count={}", PAGE + 1).into(),
-            (&pin.commit).into(),
+            (&version.commit).into(),
             "--".into(),
         ];
         if let Some(path) = path {
-            validate(path)?;
             args.push(OsString::from_vec(path.to_vec()));
         }
-        self.verify(pin).await?;
         let data = self.git_args(&self.path, &args).await?;
-        let mut entries = Vec::new();
-        let mut next = None;
-        for line in text(&data)?.lines() {
-            if entries.len() == PAGE {
-                next = Some(cursor(&scope, offset + PAGE)?);
-                break;
-            }
+        if data.is_empty() && (path.is_none() || page.is_some()) {
+            return Err(invalid());
+        }
+        let mut lines = text(&data)?.lines();
+        for line in lines.by_ref().take(PAGE) {
             let mut fields = line.split_whitespace();
             let commit = fields.next().ok_or_else(invalid)?;
             let tree = fields.next().ok_or_else(invalid)?;
@@ -311,15 +335,25 @@ impl HistoryReader {
                 .map_err(|_| invalid())?;
             check_id(commit)?;
             check_id(tree)?;
+            if let (Some((view, inventory)), Some(prefix)) = (filter, path)
+                && !view.changed_visible_path(commit, prefix, inventory).await?
+            {
+                continue;
+            }
             entries.push(Version {
                 commit: commit.into(),
                 tree: tree.into(),
                 time,
             });
         }
-        if entries.is_empty() && (path.is_none() || page.is_some()) {
-            return Err(invalid());
-        }
+        let next = if lines.next().is_some() {
+            Some(cursor(
+                &scope,
+                offset.checked_add(PAGE).ok_or_else(invalid)?,
+            )?)
+        } else {
+            None
+        };
         Ok(VersionPage { entries, next })
     }
 
@@ -328,7 +362,6 @@ impl HistoryReader {
         let files = self.objects(&version.tree).await?;
         Ok(VerifiedTree {
             reader: self.clone(),
-            selection: pin.clone(),
             version,
             files,
             restricted: false,
@@ -463,6 +496,74 @@ impl VerifiedTree {
         &self.policy
     }
 
+    /// Reuse the checked revision, including the rules for names which are
+    /// absent from this tree but present in earlier versions.
+    pub async fn versions_scoped(
+        &self,
+        page: Option<&str>,
+        path: Option<&[u8]>,
+        inventory: &Inventory,
+        context: &impl Serialize,
+    ) -> io::Result<VersionPage> {
+        if !self.restricted {
+            return Err(invalid());
+        }
+        let rules = path
+            .map(|_| inventory.history_policy_digest())
+            .transpose()?;
+        self.reader
+            .versions_page(
+                &self.version,
+                page,
+                path,
+                &(context, self.policy_digest(), rules),
+                Some((self, inventory)),
+            )
+            .await
+    }
+
+    async fn changed_visible_path(
+        &self,
+        commit: &str,
+        prefix: &[u8],
+        inventory: &Inventory,
+    ) -> io::Result<bool> {
+        let mut blocked = self.blocked();
+        // Raw, ordered names include root commits and deletions. Keep both
+        // sides of a rename separate so a hidden name cannot hide its peer.
+        let rows = History::new(&self.reader.path)
+            .tree_rows_at(
+                &[
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "--name-only",
+                    "--no-renames",
+                    "-r",
+                    "-z",
+                    commit,
+                ],
+                Some(prefix),
+            )
+            .await?;
+        let mut batch = Vec::new();
+        for row in rows {
+            let path = row?;
+            if !within(&path, Some(prefix)) || blocked(&path)? {
+                continue;
+            }
+            validate(&path)?;
+            batch.push(path);
+            if batch.len() == 512 {
+                if inventory.ignored_paths(&batch)?.len() < batch.len() {
+                    return Ok(true);
+                }
+                batch.clear();
+            }
+        }
+        Ok(inventory.ignored_paths(&batch)?.len() < batch.len())
+    }
+
     pub fn version(&self) -> &Version {
         &self.version
     }
@@ -522,7 +623,7 @@ impl VerifiedTree {
             let e = entry?;
             // Held files retain their last good version for extraction. The
             // in-place planner independently refuses uncertain live entries.
-            if e.reason.excluded() {
+            if e.blocks_history() {
                 block(&e.path)?;
             }
         }
@@ -622,8 +723,8 @@ impl VerifiedTree {
         let scope = (
             "compare",
             context,
-            &self.selection,
-            &other.selection,
+            &self.version,
+            &other.version,
             path,
             &self.policy,
             &other.policy,

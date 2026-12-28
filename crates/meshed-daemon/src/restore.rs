@@ -520,8 +520,11 @@ impl Activation {
         owner
             .verify(&runner, registry.source_claims())
             .map_err(|_| BackupError::Conflict)?;
-        let source = owner
-            .admit(&runner, &record.claim())
+        // A reader may still hold the source after fetch. Retain the runner
+        // while waiting for the descriptor and recheck ownership afterward.
+        let source = owner.wait_for_source(&record.claim()).await?;
+        owner
+            .verify(&runner, registry.source_claims())
             .map_err(|_| BackupError::Conflict)?;
         if source.root.metadata().map_err(|_| BackupError::Io)?.dev()
             != fs::metadata(&owner.state)

@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: Data Mesh destinations and File Bridge
 covers: destinations, branch ownership, gateway, routing, authorization, offline changes
-updated: 2026-12-25
+updated: 2026-12-28
 ---
 
 # Mesh — Data Mesh destinations and File Bridge
@@ -13,12 +13,15 @@ The [technical root](tech.md) defines the engine and daemon. Each Data Mesh sour
 ## Contract
 
 ```mermaid
+%%{init: {"theme":"base","flowchart":{"curve":"basis","subGraphTitleMargin":{"top":6,"bottom":14},"nodeSpacing":40,"rankSpacing":40,"padding":14},"themeVariables":{"fontSize":"14px","primaryColor":"#52525B","primaryTextColor":"#FAFAFA","primaryBorderColor":"#71717A","lineColor":"#71717A","textColor":"#FAFAFA","edgeLabelBackground":"transparent","clusterBkg":"transparent","clusterBorder":"#71717A","titleColor":"#71717A"},"themeCSS":".node rect{rx:14px;ry:14px}.cluster rect{rx:18px;ry:18px}.edgeLabel,.edgeLabel p,.edgeLabel span{color:#8B8B93;background:transparent}.edgeLabel rect,.labelBkg{background:transparent;fill:transparent}.edgeLabel foreignObject{translate:0 -11px}"}}%%
 flowchart LR
-  C[Cloud and local MCP clients] -->|HTTPS with OAuth| G[File Bridge]
-  D[Mac daemon] -->|Outbound connection| G
-  D -->|Device branch| P[Primary backup, GitHub by default]
-  D -->|Device branch| N[Other Git backups]
-  G -->|Read, later gateway branch| P
+    clients("Cloud and local MCP clients") -->|"HTTPS with OAuth"| gateway("File Bridge")
+    daemon("Mac daemon") -->|"outbound connection"| gateway
+    daemon -->|"device branch"| primary("Primary copy<br/>GitHub by default")
+    daemon -->|"device branch"| backups("Additional copies")
+    gateway -->|"read, later gateway branch"| primary
+    classDef key fill:#E4E4E7,color:#18181B,stroke:#A1A1AA,stroke-width:2px
+    class gateway key
 ```
 
 ### Destinations and branch ownership

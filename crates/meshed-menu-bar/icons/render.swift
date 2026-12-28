@@ -21,6 +21,14 @@ func render(_ name: String, pixels: Int, to output: URL) throws {
     try png.write(to: output, options: .atomic)
 }
 
+func appIconSource(pixels: Int) -> String {
+    switch pixels {
+    case 16, 32: return "app-icon-small.svg"
+    case 512: return "icon-512.png"
+    default: return "../ui/icon.svg"
+    }
+}
+
 do {
     let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("Mesh-\(UUID()).iconset")
     try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: false)
@@ -29,8 +37,8 @@ do {
         for scale in [1, 2] {
             let suffix = scale == 1 ? "" : "@2x"
             let file = iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png")
-            let source = size * scale == 512 ? "icon-512.png" : "../ui/icon.svg"
-            try render(source, pixels: size * scale, to: file)
+            let pixels = size * scale
+            try render(appIconSource(pixels: pixels), pixels: pixels, to: file)
         }
     }
     let tool = Process()
@@ -40,7 +48,7 @@ do {
     tool.waitUntilExit()
     guard tool.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     for name in ["mesh", "mesh-attention"] {
-        try render("\(name).svg", pixels: 44, to: icons.appendingPathComponent("\(name).png"))
+        try render("\(name).svg", pixels: 88, to: icons.appendingPathComponent("\(name).png"))
     }
 } catch {
     fputs("Icon generation failed: \(error)\n", stderr)

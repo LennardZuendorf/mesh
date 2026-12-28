@@ -226,32 +226,6 @@ impl Confirm {
     }
 }
 
-fn local_user() -> Result<String, &'static str> {
-    let mut buffer = vec![0u8; 16384];
-    let mut record = std::mem::MaybeUninit::uninit();
-    let mut entry = std::ptr::null_mut();
-    // SAFETY: libc writes the record and keeps pw_name inside buffer. Copy
-    // the account name while both are alive. The daemon checks it independently.
-    unsafe {
-        if libc::getpwuid_r(
-            libc::geteuid(),
-            record.as_mut_ptr(),
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            &mut entry,
-        ) != 0
-            || entry.is_null()
-            || (*entry).pw_name.is_null()
-        {
-            return Err("Missing local account.");
-        }
-        std::ffi::CStr::from_ptr((*entry).pw_name)
-            .to_str()
-            .map(str::to_owned)
-            .map_err(|_| "Invalid account.")
-    }
-}
-
 impl Destinations {
     pub(crate) fn into_action(self) -> Parsed {
         Ok(match self {
@@ -270,7 +244,7 @@ impl Destinations {
                 options,
             } => {
                 let (owner, host, account, transport) = if local {
-                    let user = local_user()?;
+                    let user = meshed_core::backup::local_user().ok_or("Missing local account.")?;
                     (
                         owner.unwrap_or_else(|| user.clone()),
                         "localhost".to_owned(),
@@ -672,14 +646,19 @@ fn relative(path: &RelativePath) -> String {
     }
 }
 
-fn revisions(value: &mut Value) {
+pub(crate) fn revisions(value: &mut Value) {
     match value {
         Value::Array(values) => values.iter_mut().for_each(revisions),
         Value::Object(map) => {
             for (k, v) in map {
                 if matches!(
                     k.as_str(),
-                    "revision" | "profile_revision" | "user_id" | "owner_id" | "remote_id"
+                    "revision"
+                        | "profile_revision"
+                        | "user_id"
+                        | "owner_id"
+                        | "remote_id"
+                        | "repository_id"
                 ) && v.is_number()
                 {
                     *v = Value::String(v.to_string());

@@ -125,7 +125,7 @@ pub(crate) enum Recovery {
         #[arg(long)]
         json: bool,
     },
-    /// Verify the named location and extract to a new directory without a registry
+    /// Verify the named location and extract to a new, unmonitored directory
     Extract {
         /// Saved recovery record. Without one select a Mesh branch explicitly
         #[arg(required_unless_present = "branch")]
@@ -147,6 +147,16 @@ pub(crate) enum Recovery {
         location: String,
         #[arg(long)]
         to: PathBuf,
+        /// Canonical writer state to check. Repeat for every writer, including paused sources
+        #[arg(
+            long,
+            required_unless_present = "no_local_writer",
+            conflicts_with = "no_local_writer"
+        )]
+        writer_state: Vec<PathBuf>,
+        /// Confirm this computer has no local Mesh writers or enrolled sources
+        #[arg(long)]
+        no_local_writer: bool,
         /// Accept unknown provenance only for this extraction
         #[arg(long)]
         allow_unknown: bool,
@@ -265,6 +275,8 @@ impl Files {
                 account,
                 location,
                 to,
+                writer_state,
+                no_local_writer,
                 allow_unknown,
                 json,
             }) => {
@@ -287,6 +299,12 @@ impl Files {
                     if let Some(value) = value {
                         args.extend([OsString::from(flag), value.into()]);
                     }
+                }
+                for state in writer_state {
+                    args.extend(["--writer-state".into(), state.into_os_string()]);
+                }
+                if no_local_writer {
+                    args.push("--no-local-writer".into());
                 }
                 if allow_unknown {
                     args.push("--allow-unknown".into());
@@ -352,7 +370,7 @@ fn changes(lines: &mut Vec<String>, rows: &Value) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(crate) fn render(data: Value) -> Result<Record, Failure> {
+pub(crate) fn render(mut data: Value) -> Result<Record, Failure> {
     let mut lines = Vec::new();
     if data["in_place"] == true {
         let selection = &data["selection"];
@@ -466,6 +484,7 @@ pub(crate) fn render(data: Value) -> Result<Record, Failure> {
     } else {
         return Err(Failure::protocol());
     }
+    crate::backup::revisions(&mut data);
     Ok(Record {
         kind: "files",
         human: lines.join("\n"),
@@ -474,23 +493,90 @@ pub(crate) fn render(data: Value) -> Result<Record, Failure> {
     })
 }
 
+// The CLI can drop a pending recovery on interrupt. Ask the helper to
+// unwind its own leases. An unreaped child still owns its process ID.
+struct RecoveryChild(tokio::process::Child);
+impl Drop for RecoveryChild {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            // SAFETY: Child::id is None once wait has reaped this child.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        }
+    }
+}
+
 pub(crate) async fn recover(args: &[OsString]) -> Result<Record, Failure> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
     let mut path = std::env::current_exe().map_err(|_| Failure::unavailable())?;
     path.set_file_name("meshed-daemon");
-    let mut cmd = tokio::process::Command::new(path);
-    cmd.arg("--recovery-record").args(args);
-    let ctx = meshed_core::OperationContext {
-        operation_id: meshed_core::OperationId("recovery".into()),
-        cancellation: Default::default(),
-    };
-    let result =
-        meshed_core::git::run_bounded(cmd, std::time::Duration::from_secs(300), None, &ctx)
-            .await
-            .map_err(|_| Failure::unavailable())?;
-    if !result.status.success() {
+    // The helper owns the cooperative deadline. A hard timeout in
+    // run_bounded would leave runner.lock behind during extraction.
+    let mut child = RecoveryChild(
+        tokio::process::Command::new(path)
+            .arg("--recovery-record")
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| Failure::unavailable())?,
+    );
+    let mut stdout = Vec::new();
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    child
+        .0
+        .stdout
+        .take()
+        .ok_or_else(Failure::unavailable)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut stdout)
+        .await
+        .map_err(|_| Failure::unavailable())?;
+    if stdout.len() as u64 > LIMIT {
+        return Err(Failure::protocol());
+    }
+    let status = child.0.wait().await.map_err(|_| Failure::unavailable())?;
+    if !status.success() {
         return Err(Failure::input(
-            "Recovery stopped. Check the record, account, location and new output path.",
+            "Recovery stopped. Check the record, account, location, writer state and new output path.",
         ));
     }
-    render(serde_json::from_slice(&result.stdout).map_err(|_| Failure::protocol())?)
+    render(serde_json::from_slice(&stdout).map_err(|_| Failure::protocol())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn large_file_revisions_and_recovery_ids_are_decimal_strings_after_rendering() {
+        let id = 9_007_199_254_740_993_u64;
+        let version = json!({"commit": "a".repeat(40), "time": 1600000000});
+        let preview = render(json!({
+            "in_place":true, "selection":{"source":"notes"}, "version":version,
+            "edits":[], "preview_id":"approval", "revision":id
+        }))
+        .unwrap();
+        assert_eq!(preview.data["revision"], id.to_string());
+        assert!(preview.human.contains(&format!("--revision {id}")));
+
+        let issues = render(json!({
+            "source":"notes", "location":"local", "version":version, "revision":id,
+            "result":{"held":2, "excluded":0, "entries":[]}
+        }))
+        .unwrap();
+        assert_eq!(issues.data["revision"], id.to_string());
+        assert_eq!(issues.data["version"]["time"], 1600000000);
+        assert_eq!(issues.data["result"]["held"], 2);
+
+        let recovery = render(json!({
+            "provenance":"verified", "location":{"url":"https://github.com/alex/notes"},
+            "label":"Notes", "owner":"alex", "branch":"refs/heads/mesh-device", "repository_id":id
+        }))
+        .unwrap();
+        assert_eq!(recovery.data["repository_id"], id.to_string());
+        assert!(recovery.human.contains(&format!("Repository ID {id}")));
+    }
 }

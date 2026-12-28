@@ -229,6 +229,17 @@ pub async fn extract_selected(
     destination: &Path,
     path: Option<&[u8]>,
 ) -> io::Result<RestoreReport> {
+    extract_checked(tree, destination, path, || Ok(())).await
+}
+
+/// Validate ownership immediately before creating a private stage and again
+/// before publishing it. The caller keeps its exclusion through both checks.
+pub async fn extract_checked(
+    tree: &VerifiedTree,
+    destination: &Path,
+    path: Option<&[u8]>,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<RestoreReport> {
     if let Some(p) = path {
         validate(p)?;
         if tree.files(path).next().transpose()?.is_none() {
@@ -244,6 +255,7 @@ pub async fn extract_selected(
     let mut id = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut id)?;
     let stage = name(format!(".mesh-restore-{:032x}", u128::from_ne_bytes(id)).as_bytes())?;
+    check()?;
     mkdir(&parent_dir, &stage)?;
     let scratch = directory(&parent_dir, &stage)?;
     let mut files = 0;
@@ -254,6 +266,7 @@ pub async fn extract_selected(
         files += 1;
     }
     scratch.sync_all()?;
+    check()?;
     if identity(&outside(destination)?.0)? != identity(&parent_dir)?
         || identity(&directory(&parent_dir, &stage)?)? != identity(&scratch)?
     {

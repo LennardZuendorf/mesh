@@ -42,6 +42,7 @@ pub struct RepositoryView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupView {
+    pub version: Option<String>,
     pub saved_at_ms: Option<i64>,
     pub pending: bool,
     pub held: usize,
@@ -61,6 +62,8 @@ pub struct DestinationView {
     pub reason: Option<&'static str>,
     pub has_verification: bool,
     pub verified_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verified_version: Option<String>,
 }
 #[derive(Default)]
 pub struct StatusProjector {
@@ -108,6 +111,11 @@ fn priority(d: &DestinationStatusV1) -> bool {
             DeliveryResultV1::Failed | DeliveryResultV1::Blocked
         )
 }
+fn backup_version(id: Option<&str>) -> Option<String> {
+    id.filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+}
+
 fn verified(d: &DestinationStatusV1) -> Option<i64> {
     let t = OffsetDateTime::parse(d.last_verified_at.as_deref()?, &Rfc3339).ok()?;
     i64::try_from(t.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
@@ -254,6 +262,10 @@ impl StatusProjector {
                                 reason: reason(d),
                                 has_verification: has_verification(d),
                                 verified_at_ms: verified(d),
+                                last_verified_version: r
+                                    .backup
+                                    .as_ref()
+                                    .and_then(|_| backup_version(d.last_verified_sha.as_deref())),
                             });
                         }
                     }
@@ -265,6 +277,7 @@ impl StatusProjector {
                             "Repository",
                         ),
                         backup: r.backup.as_ref().map(|b| BackupView {
+                            version: backup_version(b.commit.as_deref()),
                             saved_at_ms: b
                                 .saved_at
                                 .and_then(|t| i64::try_from(t).ok())
