@@ -104,9 +104,9 @@ jobs:
           stage="$RUNNER_TEMP/$name"
           mkdir -p "$stage/docs/assets" dist
           cp "target/$TRIPLE/release/mesh" "target/$TRIPLE/release/meshed" "target/$TRIPLE/release/meshed-daemon" "$stage/"
-          cp README.md "$stage/"
+          cp README.md LICENSE "$stage/"
           cp docs/assets/{icon.svg,icon-light.svg,backup.svg} "$stage/docs/assets/"
-          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon README.md docs/assets
+          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon README.md LICENSE docs/assets
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           tar -C "$check" -xzf "dist/$name.tar.gz"
