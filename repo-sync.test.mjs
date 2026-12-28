@@ -65,6 +65,112 @@ function advance(f,name,files) {
   return f.git(clone,'rev-parse','HEAD');
 }
 const remoteHeads=f=>f.remotes.map(r=>remoteHead(f,r.name));
+function backupClaims(f,roots,privatePaths=[]) {
+  const state=join(f.dir,'state');
+  mkdirSync(state,{recursive:true,mode:0o700});
+  const registry=join(realpathSync(state),'registry.json');
+  const claims=roots.map((root,i)=>{
+    const {dev,ino}=lstatSync(root,{bigint:true});
+    const common_dir=existsSync(join(root,'.git')) ? realpathSync(f.git(root,'rev-parse','--path-format=absolute','--git-common-dir')) : null;
+    return {source_id:'src-'+i,root:realpathSync(root),dev:String(dev),ino:String(ino),common_dir};
+  });
+  const data=JSON.stringify({registry,revision:1,private_paths:privatePaths.map(p=>realpathSync(p)),claims});
+  const sha256=createHash('sha256').update(data).digest('hex');
+  const marker=join(state,'backup-claims.required'),payload=join(state,'backup-claims.json');
+  writeFileSync(marker,JSON.stringify({version:1,registry,revision:1,sha256}),{mode:0o600});
+  writeFileSync(payload,data,{mode:0o600});
+  return {marker,payload};
+}
+
+test('backup claims block a newly scheduled repository before fetch but allow its sibling', t=>{
+  const f=fixture(t),sibling=fixture(t);
+  f.config.repos.push({...sibling.config.repos[0],id:'sibling'});
+  f.save();
+  backupClaims(f,[f.repo]);
+  const before=head(f),index=readFileSync(join(f.repo,'.git/index')),other=head(sibling);
+  for(const item of [f,sibling])writeFileSync(join(item.repo,'tracked.txt'),'new work');
+  const r=f.invoke();
+  assert.equal(r.status,1,r.stdout+r.stderr);
+  assert.match(r.stderr,/brain: FAILED: .*backup/i);
+  assert.equal(head(f),before);
+  assert.deepEqual(readFileSync(join(f.repo,'.git/index')),index);
+  assert.equal(existsSync(join(f.repo,'.git/FETCH_HEAD')),false);
+  assert.notEqual(head(sibling),other);
+  allEqual(sibling);
+});
+test('backup claims exclude ancestors, aliases, linked worktrees and private storage', t=>{
+  const f=fixture(t),nested=join(f.repo,'nested'),alias=join(f.dir,'alias'),linked=join(f.dir,'linked');
+  mkdirSync(nested);
+  symlinkSync(f.repo,alias);
+  f.git(f.repo,'worktree','add','-b','linked',linked);
+  for(const [path,roots,privatePaths] of [[f.repo,[nested]],[alias,[f.repo]],[f.repo,[linked]],[linked,[f.repo]],[f.repo,[],[nested]]]){
+    f.config.repos[0].path=path;
+    f.save();
+    backupClaims(f,roots,privatePaths);
+    const r=f.invoke('--dry-run');
+    assert.equal(r.status,1,r.stdout+r.stderr);
+    assert.match(r.stderr,/backup/i);
+  }
+});
+test('backup claims protect renamed roots by identity and original paths by reservation',t=>{
+  const f=fixture(t),moved=join(f.dir,'renamed');
+  backupClaims(f,[f.repo]);
+  renameSync(f.repo,moved);
+  mkdirSync(f.repo);
+  for(const path of [moved,f.repo]){
+    f.config.repos[0].path=path;
+    f.save();
+    const r=f.invoke('--dry-run');
+    assert.equal(r.status,1,r.stdout+r.stderr);
+    assert.match(r.stderr,/backup/i);
+  }
+});
+test('backup claims reject duplicate keys and invalid identities even with a matching digest',t=>{
+  const f=fixture(t),folder=join(f.dir,'folder');
+  mkdirSync(folder);
+  for(const invalid of [
+    s=>s.replace('"revision":1','"revision":1,"revision":1'),
+    s=>s.replace('"revision":1','"revision":-1'),
+    s=>s.replace('"revision":1','"revision":1,"unknown":0'),
+    s=>s.replace('"revision":1','"revision":1,"claims":[]'),
+    s=>s.replace(/"ino":"[0-9]+"/,'"ino":"18446744073709551616"'),
+  ]){
+    const {marker,payload}=backupClaims(f,[folder]);
+    const data=invalid(readFileSync(payload,'utf8'));
+    const pin=JSON.parse(readFileSync(marker,'utf8'));
+    pin.sha256=createHash('sha256').update(data).digest('hex');
+    pin.revision=JSON.parse(data).revision;
+    writeFileSync(marker,JSON.stringify(pin));
+    writeFileSync(payload,data);
+    const r=f.invoke('--dry-run');
+    assert.equal(r.status,1,r.stdout+r.stderr);
+    assert.match(r.stderr,/backup/i);
+  }
+});
+test('backup claims fail closed globally on missing, stale, malformed or substituted state',t=>{
+  const f=fixture(t),folder=join(f.dir,'folder');
+  mkdirSync(folder);
+  const before=head(f);
+  writeFileSync(join(f.repo,'tracked.txt'),'new work');
+  for(const target of ['marker','payload'])for(const kind of ['missing','stale','malformed','symlink']){
+    const path=backupClaims(f,[folder])[target];
+    const data=readFileSync(path,'utf8');
+    rmSync(path);
+    if(kind==='stale')writeFileSync(path,data.replace('"revision":1','"revision":2'),{mode:0o600});
+    if(kind==='malformed')writeFileSync(path,'{',{mode:0o600});
+    if(kind==='symlink'){
+      const copy=path+'.copy';
+      writeFileSync(copy,data,{mode:0o600});
+      symlinkSync(copy,path);
+    }
+    const r=f.invoke();
+    assert.equal(r.status,1,r.stdout+r.stderr);
+    assert.match(r.stderr,/backup/i);
+    assert.equal(head(f),before);
+    assert.equal(existsSync(join(f.repo,'.git/FETCH_HEAD')),false);
+    if(kind==='symlink')rmSync(path);
+  }
+});
 const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
 
 test('engine_selector_preserves_js_default_and_runs_selected_rust_binary', t => {

@@ -3,6 +3,11 @@
 }
 .repo {
   flex: 1;
+  min-width: 0;
+}
+.repo small,
+.destination {
+  overflow-wrap: anywhere;
 }
 .repo small {
   display: block;

@@ -107,6 +107,27 @@ test('unknown verification time does not erase current or previous delivery', as
   }
 });
 
+test('backup save, pending changes, and held files stay separate from verification', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  const primary = { name: 'Primary · Personal', enabled: true, outcome: 'Blocked', reason: 'sign in again' };
+  const copy = { name: 'Copy · Archive', enabled: true, outcome: 'Verified', verifiedAtMs: 1000 };
+  const backup = { savedAtMs: 1000, pending: true, held: 3, excluded: 8, problem: false };
+  const repo = { name: 'Notes', key: 'id', state: 'Partial', enabledCount: 2, backup, destinations: [primary, copy] };
+  const summary = repositorySummary(repo, 61000);
+  assert.match(repositorySummary({...repo, phase: 'Committing'}, 61000), /Saving locally/);
+  assert.match(repositorySummary({...repo, phase: 'Pushing'}, 61000), /Sending backup/);
+  for (const word of ['Saved locally 1m ago', 'Local changes pending', '3 held', '8 excluded', 'Remote access off']) assert.ok(summary.includes(word), summary);
+  assert.match(detailText(copy, 61000), /^Verified 1m ago/);
+  assert.match(detailText({...copy, stale: true}, 61000), /^Stale \| Last verified 1m ago/);
+  assert.match(detailText(primary, 61000), /sign in again/);
+  assert.match(repositorySummary({...repo, stale: true}, 61000), /^Stale/);
+  assert.match(repositorySummary({...repo, backup: {...backup, savedAtMs: null, excluded: null, problem: true}}, 61000), /Local save blocked/);
+  assert.match(repositorySummary({...repo, backup: {...backup, problem: true, polling: true}}, 61000), /Watcher unavailable, checking periodically/);
+  const old = { connected: true, repositories: [repo] };
+  const changed = { connected: true, repositories: [{...repo, backup: {...backup, held: 4}}] };
+  assert.match(statusAnnouncement(changed, old), /4 held/);
+});
+
 test('scheduled reports identify the source even when the log is unavailable', () => {
   const normal = { connected: true, aggregate: 'Synchronized', attentionCount: 0, repositories: [] };
   const scheduled = { ...normal, scheduled: true };
@@ -141,4 +162,19 @@ test('scheduled announcements keep the report context when only one destination 
     repositories: [{ key: 'agents', name: 'Agents', state: 'Partial', destinations: [{ key: 'mirror', name: 'mirror', enabled: true, outcome }] }] });
   assert.equal(statusAnnouncement(model('Failed'), model('Blocked')), 'Last report · Agents, mirror: Failed');
   assert.equal(statusAnnouncement(model('Blocked'), model('Blocked')), null);
+});
+
+test('local and last verified versions remain distinct even at the same age', async () => {
+  const { detailText } = await import('../ui/status.mjs');
+  const local = 'a'.repeat(40);
+  const old = 'b'.repeat(40);
+  const target = { key: 'id', name: 'Archive', enabled: true, outcome: 'Blocked', lastVerifiedVersion: old, verifiedAtMs: 1000 };
+  const repo = { name: 'Notes', key: 'notes', stale: true, enabledCount: 1, backup: { savedAtMs: 1000, version: local }, destinations: [target] };
+  assert.ok(repositorySummary(repo, 61000).includes(`Local version ${local}`));
+  assert.ok(detailText(target, 61000).includes(`Last verified version ${old}`));
+  const before = { repositories: [repo] };
+  const change = { ...repo, destinations: [{ ...target, lastVerifiedVersion: local }] };
+  assert.ok(statusAnnouncement({ repositories: [change] }, before).includes(local));
+  const save = { ...repo, backup: { ...repo.backup, version: old } };
+  assert.ok(statusAnnouncement({ repositories: [save] }, before).includes(old));
 });

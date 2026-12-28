@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion"
 import {
+  attentionText,
   detailText,
   isNewerRevision,
   repositorySummary,
@@ -17,7 +18,17 @@ import "./mesh.css"
 
 const { invoke, Channel } = window.__TAURI__.core
 const initial = { repositories: [], aggregate: "Unavailable", attentionCount: 0 }
-const issue = (state) => ["Failed", "Blocked", "Partial"].includes(state)
+function State({ value, neutral }) {
+  if (neutral) return <span>{value}</span>
+  const success = value === "Verified" || value === "Synchronized"
+  const issue = ["Failed", "Blocked", "Partial"].includes(value)
+  return (
+    <span className={issue ? "warning" : ""}>
+      {success && <span aria-hidden="true">✓ </span>}
+      {value}
+    </span>
+  )
+}
 
 function Repository({ repo, now, scheduled }) {
   return (
@@ -30,7 +41,7 @@ function Repository({ repo, now, scheduled }) {
               {repo.name}
               <small>{repositorySummary(repo, now, scheduled)}</small>
             </span>
-            <span className={!repo.stale && issue(repo.state) ? "warning" : ""}>{repo.state}</span>
+            <State value={repo.state} neutral={repo.stale} />
           </span>
         </AccordionTrigger>
         <AccordionContent className="details">
@@ -38,15 +49,7 @@ function Repository({ repo, now, scheduled }) {
             <div className="destination" key={dest.key}>
               <div className="summary">
                 <strong>{dest.name}</strong>
-                <span
-                  className={
-                    dest.enabled && !dest.stale && !dest.lastResult && issue(dest.outcome)
-                      ? "warning"
-                      : ""
-                  }
-                >
-                  {dest.outcome}
-                </span>
+                <State value={dest.outcome} neutral={!dest.enabled || dest.stale || dest.lastResult} />
               </div>
               {detailText(dest, now, scheduled)}
             </div>
@@ -168,12 +171,13 @@ function Mesh() {
   }, [])
 
   const heading = statusHeading(model)
-  const count = model.attentionCount
+  const attention = attentionText(model)
+  const label = model.repositories.some((repo) => repo.backup) ? "Sources" : "Repositories"
   return (
     <PanelShell
       title="Mesh"
       icon={brand}
-      label="Repositories"
+      label={label}
       scrollRef={scroll}
       subtitle={heading.source}
       status={heading.summary}
@@ -195,13 +199,9 @@ function Mesh() {
       feedback={config === "unavailable" && "Config unavailable. Relaunch the preview to check again."}
     >
       <h2 className="heading">
-        Repositories <small>{model.repositories.length} total</small>
+        {label} <small>{model.repositories.length} total</small>
       </h2>
-      {count > 0 && (
-        <p className="warning">
-          {count} {count === 1 ? "repository needs" : "repositories need"} attention
-        </p>
-      )}
+      {attention && <p className="warning">{attention}</p>}
       {model.repositories.length ? (
         <Accordion type="multiple" value={open} onValueChange={setOpen}>
           {model.repositories.map((repo) => (

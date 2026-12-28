@@ -1,0 +1,298 @@
+use crate::{
+    args::{Action, DaemonArgs},
+    operations,
+    output::{Failure, Record, write_record},
+    preview,
+    runtime::{self, RuntimeError},
+    status, watch,
+};
+use meshed_client::{ClientError, DaemonClient, RequestError};
+use meshed_protocol::{
+    ApiErrorV1, ClientFrameV1, CommandResultV1, CommandV1, FrameError, IdempotencyKey,
+    MAX_FRAME_SIZE, RequestId, RequestV1, VERSION,
+};
+use std::{
+    io,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time::{Instant, timeout_at},
+};
+
+pub fn api_error(error: ApiErrorV1) -> Failure {
+    use ApiErrorV1::*;
+    match error {
+        Unauthorized => Failure::new(
+            4,
+            "unauthorized",
+            "Daemon access denied.",
+            "Verify the runtime and credential. Pause and previews require admin or writer mode.",
+        ),
+        UnsupportedVersion | UnsupportedCommand => Failure::protocol(),
+        IdempotencyConflict => Failure::new(
+            5,
+            "key_conflict",
+            "This key already identifies different work.",
+            "Check the original request and receipt. Do not retry with a different payload.",
+        ),
+        InvalidRequest => Failure::new(
+            5,
+            "rejected",
+            "The daemon rejected the request.",
+            "Check the ID, caller access, revision and input. Scheduler receipts are private.",
+        ),
+        Capacity => Failure::new(
+            5,
+            "capacity",
+            "The daemon has reached capacity.",
+            "Inspect daemon state and preserve the receipt store.",
+        ),
+        Internal => Failure::new(
+            5,
+            "daemon_error",
+            "The daemon could not complete this request.",
+            "Inspect daemon health and recovery state before retrying.",
+        ),
+        InvalidCursor => Failure::protocol(),
+    }
+}
+pub fn client_error(error: ClientError) -> Failure {
+    match error {
+        ClientError::Api(e) => api_error(e),
+        ClientError::UntrustedPeer => unsafe_runtime(),
+        ClientError::Connect(_)
+        | ClientError::Timeout
+        | ClientError::Eof
+        | ClientError::Transport(FrameError::Io(_)) => Failure::unavailable(),
+        _ => Failure::protocol(),
+    }
+}
+fn unsafe_runtime() -> Failure {
+    Failure::new(
+        4,
+        "unsafe_runtime",
+        "Cannot trust this runtime or credential.",
+        "Use the canonical private directory (0700) and its owner-only credential (0600).",
+    )
+}
+pub async fn connect(path: &Path) -> Result<DaemonClient, Failure> {
+    runtime::connect_runtime(path).await.map_err(|e| match e {
+        RuntimeError::Unavailable => Failure::unavailable(),
+        RuntimeError::Unsafe => unsafe_runtime(),
+        RuntimeError::Client(e) => client_error(e),
+    })
+}
+pub fn request(command: CommandV1, key: Option<&str>) -> RequestV1 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    RequestV1 {
+        version: VERSION,
+        request_id: RequestId(format!(
+            "cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )),
+        command,
+        idempotency_key: key.map(|k| IdempotencyKey(k.into())),
+    }
+}
+
+fn input_error(message: &'static str) -> Failure {
+    if message.starts_with("Cannot read ") {
+        Failure::new(
+            1,
+            "input_io",
+            message,
+            "Verify that the input is a readable regular file or use - for stdin.",
+        )
+    } else {
+        Failure::input(message)
+    }
+}
+
+async fn read(
+    path: &Path,
+    command: CommandV1,
+    selected: Option<&str>,
+    seconds: u64,
+) -> Result<Record, Failure> {
+    let req = request(command.clone(), None);
+    let is_preview = matches!(
+        command,
+        CommandV1::PreviewEnrollment { .. } | CommandV1::PreviewTargets { .. }
+    );
+    if is_preview
+        && serde_json::to_vec(&ClientFrameV1::Request(req.clone()))
+            .map_err(|_| Failure::input("Invalid preview."))?
+            .len()
+            > MAX_FRAME_SIZE
+    {
+        return Err(Failure::input("Preview request exceeds the frame limit."));
+    }
+    let client = connect(path).await?;
+    let result = client
+        .request_until(req, Instant::now() + Duration::from_secs(seconds))
+        .await
+        .map_err(|e| match e {
+            RequestError::AfterSend(ClientError::Timeout) if is_preview => Failure::new(
+                3,
+                "preview_timeout",
+                "Preview timed out. No preview ID is available.",
+                "Check daemon health before requesting a fresh preview.",
+            ),
+            RequestError::BeforeSend(err) | RequestError::AfterSend(err) => client_error(err),
+        })?
+        .result
+        .map_err(api_error)?;
+    match (&command, result) {
+        (CommandV1::Status, CommandResultV1::Status(s)) => {
+            status::snapshot(Some(&s), true, selected)
+        }
+        (CommandV1::ListRepositories, CommandResultV1::Repositories(rows)) => {
+            status::list(serde_json::from_value(rows).map_err(|_| Failure::protocol())?)
+        }
+        (_, response) if is_preview => {
+            let data = preview::project(&command, response).map_err(|_| Failure::protocol())?;
+            Ok(Record {
+                kind: "preview",
+                human: preview::human(&data),
+                data,
+                exit: 0,
+            })
+        }
+        _ => Err(Failure::protocol()),
+    }
+}
+
+async fn once(
+    path: &Path,
+    action: &Action,
+    known: &mut Option<String>,
+    prepared: Option<CommandV1>,
+) -> Result<Record, Failure> {
+    match action {
+        Action::Backup(b) => crate::backup::run(path, b, known).await,
+        Action::Recovery(args) => crate::files::recover(args).await,
+        Action::StatusShow => read(path, CommandV1::Status, None, 5).await,
+        Action::RepoShow { repo } => read(path, CommandV1::Status, Some(repo), 5).await,
+        Action::RepoList => read(path, CommandV1::ListRepositories, None, 5).await,
+        Action::EnrollPreview { timeout, .. } | Action::DestinationPreview { timeout, .. } => {
+            read(
+                path,
+                prepared.ok_or_else(Failure::protocol)?,
+                None,
+                *timeout,
+            )
+            .await
+        }
+        Action::StatusWatch => unreachable!("watch is streamed"),
+        Action::RepoPause { .. } | Action::OperationShow { .. } | Action::OperationWait { .. } => {
+            let seconds = match action {
+                Action::RepoPause {
+                    wait: true,
+                    timeout,
+                    ..
+                }
+                | Action::OperationWait { timeout, .. } => *timeout,
+                _ => 5,
+            };
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            let client = timeout_at(deadline, connect(path)).await.map_err(|_| {
+                if matches!(action, Action::OperationWait { .. }) {
+                    operations::wait_timeout()
+                } else {
+                    Failure::unavailable()
+                }
+            })??;
+            operations::run(&client, action, deadline, known).await
+        }
+    }
+}
+
+async fn execute(
+    options: &DaemonArgs,
+    known: &mut Option<String>,
+    prepared: Option<CommandV1>,
+) -> Result<u8, Failure> {
+    if matches!(options.action, Action::StatusWatch) {
+        return watch::run(&options.runtime, options.json).await;
+    }
+    let record = once(&options.runtime, &options.action, known, prepared).await?;
+    write_record(&mut io::stdout().lock(), record, options.json).map_err(|_| {
+        Failure::new(
+            1,
+            "output_io",
+            "Could not write output.",
+            "Check the output destination.",
+        )
+    })
+}
+
+pub async fn run(options: DaemonArgs) -> u8 {
+    // Read bounded input before intercepting signals. A slow stdin must remain
+    // interruptible even on a single-threaded executor.
+    let prepared = match &options.action {
+        Action::EnrollPreview { repo, config, .. } => Some(preview::enrollment(repo, config)),
+        Action::DestinationPreview {
+            repo,
+            revision,
+            file,
+            ..
+        } => Some(preview::destinations(repo, *revision, file)),
+        _ => None,
+    };
+    let prepared = match prepared.transpose() {
+        Ok(value) => value,
+        Err(message) => return input_error(message).report(options.json),
+    };
+    let (Ok(mut interrupt), Ok(mut terminate)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        return Failure::new(
+            1,
+            "signals",
+            "Cannot monitor process signals.",
+            "Check the local runtime.",
+        )
+        .report(options.json);
+    };
+    let mut known = match &options.action {
+        Action::OperationShow { id } | Action::OperationWait { id, .. } => Some(id.clone()),
+        _ => None,
+    };
+    let stopped = |exit| {
+        Failure::new(
+            exit,
+            "interrupted",
+            "CLI interrupted.",
+            "Daemon work may continue. Inspect any known receipt before retrying.",
+        )
+    };
+    let result = tokio::select! {
+        _=interrupt.recv()=>Err(stopped(130)),
+        _=terminate.recv()=>Err(stopped(143)),
+        result=execute(&options,&mut known,prepared)=>result
+    };
+    match result {
+        Ok(exit) => exit,
+        // A watch may be writing to a pipe that has stopped draining.
+        // On signal, exit without competing with its output writer.
+        Err(err)
+            if matches!(options.action, Action::StatusWatch) && matches!(err.exit, 130 | 143) =>
+        {
+            err.exit
+        }
+        Err(mut err) => {
+            err.operation_id = known;
+            if let Action::RepoPause { key, .. } = &options.action {
+                err.key = Some(key.clone());
+            } else if let Action::Backup(b) = &options.action {
+                err.key = b.key.clone();
+            }
+            err.report(options.json)
+        }
+    }
+}

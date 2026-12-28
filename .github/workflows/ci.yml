@@ -31,10 +31,13 @@ jobs:
       e2e: ${{ steps.changes.outputs.e2e }}
       plan: ${{ steps.changes.outputs.plan }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Here and not only in `lint`, which a prose change skips.
+      - name: Secret scan
+        run: bash scripts/secret-scan.sh
       - id: changes
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -50,7 +53,7 @@ jobs:
       VIBE_VERSION: 0.9.0
       VIBE_SHA256: 1ad53cdea70ac7afa21f6d295708b9c45e0473a5a7f4d2c63512472a4524e6c7
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Install vibe
@@ -78,7 +81,7 @@ jobs:
       ACTIONLINT_VERSION: 1.7.12
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # The toolchain and its components come from rust-toolchain.toml, whose
@@ -115,10 +118,10 @@ jobs:
     env:
       PLAN: ${{ needs.changes.outputs.plan }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: Rust toolchain
@@ -140,6 +143,8 @@ jobs:
     name: test (macos)
     needs: changes
     if: needs.changes.outputs.test_macos == 'true'
+    env:
+      PLAN: ${{ needs.changes.outputs.plan }}
     # The arm64 (`macos-14`/`macos-latest`) hosted pool would not acquire this
     # job ("not acquired by Runner of type hosted"), so the gate runs on the
     # x64 image the account's other repos already use; either image gives the
@@ -147,10 +152,10 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: Rust toolchain
@@ -171,7 +176,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Rust toolchain
@@ -184,7 +189,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and verify the Mesh.app preview
         run: node scripts/check.mjs e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mesh-macos-preview-${{ runner.arch }}
           path: target/Mesh-*.zip
@@ -199,7 +204,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Every job did what the changes called for

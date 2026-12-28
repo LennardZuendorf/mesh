@@ -1,3 +1,4 @@
+pub mod backup;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -97,6 +98,27 @@ pub enum AggregateStateV1 {
     Pending,
     Synchronized,
 }
+
+/// Use the same state precedence for full snapshots and filtered views.
+pub fn aggregate_states(states: impl IntoIterator<Item = AggregateStateV1>) -> AggregateStateV1 {
+    use AggregateStateV1 as State;
+    fn rank(s: &State) -> u8 {
+        match s {
+            State::Unavailable => 0,
+            State::Blocked => 1,
+            State::Running => 2,
+            State::Paused => 3,
+            State::Partial => 4,
+            State::Pending => 5,
+            State::Synchronized => 6,
+        }
+    }
+    states
+        .into_iter()
+        .min_by_key(rank)
+        .unwrap_or(State::Unavailable)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RepositoryPhaseV1 {
@@ -122,6 +144,10 @@ pub struct TargetBindingV1 {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DestinationStatusV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<backup::Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub target_id: TargetId,
     pub enabled: bool,
     pub latest_result: DeliveryResultV1,
@@ -132,6 +158,8 @@ pub struct DestinationStatusV1 {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryStatusV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<backup::BackupStatus>,
     pub repository_id: RepoId,
     pub phase: RepositoryPhaseV1,
     pub state: AggregateStateV1,
@@ -155,7 +183,7 @@ pub struct StatusEventV1 {
     pub status: StatusSnapshotV1,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RelativePath {
     Utf8 { path: String },
     UnixBytes { base64: String },
@@ -163,6 +191,7 @@ pub enum RelativePath {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandV1 {
+    Backup(backup::BackupCommand),
     Status,
     ListRepositories,
     Pause {
@@ -217,6 +246,7 @@ pub enum ApiErrorV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandResultV1 {
+    Backup(backup::BackupReply),
     Status(StatusSnapshotV1),
     Event(StatusEventV1),
     Repositories(serde_json::Value),
@@ -281,6 +311,17 @@ pub enum ServerFrameV1 {
 }
 
 impl RelativePath {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        use base64::Engine;
+        match std::str::from_utf8(bytes) {
+            Ok(path) => Self::Utf8 {
+                path: path.to_owned(),
+            },
+            Err(_) => Self::UnixBytes {
+                base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            },
+        }
+    }
     pub fn decode(&self) -> Result<Vec<u8>, ApiErrorV1> {
         use base64::Engine;
         let bytes = match self {
@@ -317,6 +358,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<RequestV1, ApiErrorV1> {
     if !matches!(
         name,
         "status"
+            | "backup"
             | "list_repositories"
             | "pause"
             | "resume"

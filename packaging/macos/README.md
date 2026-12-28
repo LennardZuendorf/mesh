@@ -1,6 +1,8 @@
 # Mesh menu bar app
 
-The read-only macOS menu bar app in `Mesh.app`, built by `build.py`. Read this to build, install or test it.
+Build the read-only `Mesh.app` with `build.py`. Use the scheduled build for
+version 1 repository sync reports or the [daemon preview](#daemon-preview)
+to test [Data Mesh](../../README.md#data-mesh) with a matching development build.
 
 ## Use
 
@@ -90,6 +92,11 @@ It works without a daemon. To inspect the same model without opening a window, r
 
 ### Daemon preview
 
+The read-only panel shows the local version and the last verified version for
+each Data Mesh destination. Compare the primary and copies separately. Closing
+the panel leaves the daemon running. The [Data Mesh guide](../../docs/operators/folder-backup.md)
+covers the private runtime and the distinction between local saves and verified delivery.
+
 Run `python3 packaging/macos/build.py` from the repository root on a Mac with
 the pinned Rust toolchain, Python 3, Node.js 24 with npm and Xcode command line tools. The packaging
 script installs the locked UI dependencies and builds the React frontend.
@@ -156,5 +163,36 @@ client case separately from the native Quit action.
 
 Record the commit, architecture, macOS version and observations in
 [issue 10](https://github.com/LennardZuendorf/mesh/issues/10) before closing it.
+
+### Preview a separate backup LaunchAgent
+
+The release archive and Homebrew formula leave scheduling unchanged.
+`render-daemon.py` prints a plist. It never installs or loads it. The job
+starts the writer when loaded and restarts it after an unsuccessful exit.
+The daemon owns the timer.
+
+Use a disposable account and a fresh label. Set `daemon` to the canonical
+absolute path of the matching `meshed-daemon` executable. Set `fixture` to a
+private canonical directory with an initialized runtime, registry and
+version 1 test configuration. Use separate owner-only directories for
+runtime, state and logs, and owner-only files for both configurations.
+
+```sh
+umask 077
+python3 packaging/macos/render-daemon.py --label mesh.backup.fixture \
+  --daemon "$daemon" --runtime "$fixture/runtime" --registry "$fixture/registry.json" \
+  --writer-state "$fixture/state" --writer-logs "$fixture/logs" \
+  --interval-seconds 300 --v1-config "$fixture/repos.json" > "$fixture/preview.plist"
+plutil -lint "$fixture/preview.plist"
+```
+
+Pass the same version 1 configuration the other writer uses. Only use
+`--no-v1` in place of `--v1-config PATH` when version 1 is absent. Keep
+credentials in the approved store or agent. The plist contains no secrets.
+
+Loading a job requires separate approval. For a rehearsal, verify both
+writers complete disjoint cycles, restart the test daemon and verify both
+histories. Roll back by stopping only the temporary job. Preserve the
+registry, runtime, writer state, backup histories and version 1 job.
 
 Back to the [Mesh README](../../README.md).

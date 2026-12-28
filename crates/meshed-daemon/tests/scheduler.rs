@@ -237,9 +237,9 @@ async fn sync_fetches_and_integrates_a_remote_only_advance() {
         }],
     };
     let registry = Registry {
-        version: 2,
         revision: 1,
         repositories: BTreeMap::from([("test".into(), repository.clone())]),
+        ..Default::default()
     };
     let path = root_path.join("registry.json");
     std::fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();

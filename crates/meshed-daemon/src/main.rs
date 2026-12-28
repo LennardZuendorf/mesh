@@ -81,6 +81,19 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
+    let first = std::env::args_os().nth(1);
+    let flag = first.as_deref().and_then(std::ffi::OsStr::to_str);
+    if args.len() == 1 && flag == Some("--version") {
+        println!("meshed-daemon {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if flag == Some("--recovery-record") {
+        let result = meshed_daemon::recovery_export::standalone(args.skip(1))
+            .await
+            .map_err(|e| format!("recovery stopped ({e:?})"))?;
+        println!("{result}");
+        return Ok(());
+    }
     let mut runtime = None;
     let mut registry = None;
     let mut state = None;
@@ -88,8 +101,14 @@ async fn run() -> Result<(), String> {
     let mut logs = None;
     let mut interval = None;
     let mut init = false;
+    let mut v1_config = None;
+    let mut no_v1 = false;
+    let mut github_cli = None;
     while let Some(flag) = args.next() {
         match flag.to_str() {
+            Some("--github-cli") if github_cli.is_none() => github_cli = Some(PathBuf::from(args.next().ok_or("missing gh path")?)),
+            Some("--no-v1") if !no_v1 => no_v1 = true,
+            Some("--v1-config") if v1_config.is_none() => v1_config = Some(PathBuf::from(args.next().ok_or("missing version 1 path")?)),
             Some("--init") if !init => init = true,
             Some("--runtime") if runtime.is_none() => runtime = Some(PathBuf::from(args.next().ok_or("missing runtime path")?)),
             Some("--registry") if registry.is_none() => registry = Some(PathBuf::from(args.next().ok_or("missing registry path")?)),
@@ -120,6 +139,51 @@ async fn run() -> Result<(), String> {
                     .into(),
             );
         }
+    };
+    if no_v1 && v1_config.is_some() {
+        return Err("select only one version 1 policy".into());
+    }
+    if let Some(path) = &github_cli {
+        use std::os::unix::fs::MetadataExt;
+        if !(no_v1 || v1_config.is_some()) {
+            return Err("explicit gh requires backup writer mode".into());
+        }
+        // Only a daemon launch argument can select an alternate installation.
+        // A client, profile, recovery record or PATH cannot choose an executable.
+        let invalid = "expected a trusted canonical absolute path to gh";
+        if !path.is_absolute()
+            || path.file_name() != Some("gh".as_ref())
+            || path.canonicalize().map_err(|_| invalid)?.as_os_str() != path.as_os_str()
+        {
+            return Err(invalid.into());
+        }
+        for component in path.ancestors() {
+            let m = component.symlink_metadata().map_err(|_| invalid)?;
+            // SAFETY: geteuid has no preconditions.
+            if (m.uid() != 0 && m.uid() != unsafe { libc::geteuid() })
+                || (m.mode() & 0o022 != 0 && !(m.is_dir() && m.mode() & 0o1000 != 0))
+                || (component == path && (!m.is_file() || m.mode() & 0o111 == 0))
+            {
+                return Err(invalid.into());
+            }
+        }
+    }
+    let backup_owner = if no_v1 || v1_config.is_some() {
+        let (state, logs, _) = writer_config
+            .as_ref()
+            .ok_or("backup policy requires writer mode")?;
+        Some(
+            meshed_daemon::ownership::Ownership::new(
+                state.clone(),
+                registry_path.clone(),
+                runtime.clone(),
+                logs.clone(),
+                v1_config,
+            )
+            .map_err(|_| "invalid backup policy")?,
+        )
+    } else {
+        None
     };
     let store = RegistryStore::new(registry_path.clone());
     let observation_state = writer_config
@@ -156,7 +220,27 @@ async fn run() -> Result<(), String> {
     let operations = OperationStore::open(&runtime.join("operations.json"))
         .map_err(|_| "operation store unavailable")?;
     let mut recovery_required = operations.recovery_required();
-    let actor = Actor::new(journal, operations);
+    let mut actor = Actor::new(journal, operations);
+    let backup = backup_owner.map(|owner| {
+        use meshed_daemon::provider::Provider;
+        let provider = match github_cli {
+            Some(gh) => {
+                Provider::with_tools(&owner.state, &gh, std::path::Path::new("/usr/bin/ssh"))
+            }
+            None => Provider::new(&owner.state),
+        };
+        Arc::new(meshed_daemon::activation::Activation::new(owner, provider))
+    });
+    if let Some(service) = &backup {
+        actor = actor.with_backup(service.clone());
+        actor
+            .recover_backups()
+            .await
+            .map_err(|_| "backup ownership or recovery unavailable")?;
+        registry = store
+            .load()
+            .map_err(|_| "registry unavailable after backup recovery")?;
+    }
     actor
         .reconcile_registry(&registry)
         .await
@@ -221,7 +305,12 @@ async fn run() -> Result<(), String> {
             .load()
             .map_err(|_| "registry unavailable after recovery")?;
     }
-    if !recovery_required && let Some(state) = observation_state {
+    if recovery_required {
+        actor
+            .publish_backup_recovery()
+            .await
+            .map_err(|_| "recovery status publication failed")?;
+    } else if let Some(state) = observation_state {
         let context = ActorContext {
             client_id: ClientId("daemon-startup".into()),
             grants: ClientGrants::NativeAdmin,
@@ -267,10 +356,21 @@ async fn run() -> Result<(), String> {
         let scheduler =
             Scheduler::new(Duration::from_secs(seconds), target).map_err(|_| "invalid interval")?;
         let scheduler_shutdown = receiver.clone();
+        let backup_actor = actor.clone();
+        let worker_shutdown = sender.clone();
         Some(tokio::spawn(async move {
             if ready_receiver.await.is_ok() {
-                scheduler.run(scheduler_shutdown).await;
+                let worker = tokio::spawn(backup_actor.run_backups(scheduler_shutdown.clone()));
+                let (_, outcome) = tokio::join!(scheduler.run(scheduler_shutdown), async {
+                    if !matches!(worker.await, Ok(Ok(()))) {
+                        let _ = worker_shutdown.send(true);
+                        return Err("backup worker failed".to_owned());
+                    }
+                    Ok(())
+                });
+                return outcome;
             }
+            Ok(())
         }))
     } else {
         None
@@ -287,12 +387,15 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|_| "transport failed".to_owned());
     let _ = sender.send(true);
-    if let Some(timer) = timer {
-        timer.await.map_err(|_| "scheduler failed")?;
-    }
+    let scheduled = match timer {
+        Some(timer) => timer
+            .await
+            .unwrap_or_else(|_| Err("scheduler failed".to_owned())),
+        None => Ok(()),
+    };
     let drained = actor
         .shutdown_and_drain()
         .await
         .map_err(|_| "actor drain failed".to_owned());
-    result.and(drained)
+    result.and(scheduled).and(drained)
 }

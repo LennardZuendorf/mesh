@@ -16,7 +16,7 @@ updated: 2026-12-27
 | `changes` | `scripts/secret-scan.sh`, `scripts/changes.mjs` | secret scan; which jobs run, and which parts inside them |
 | `spec` | `task spec` | the spec tree |
 | `lint` | `task lint` | format, clippy, Node and shell syntax, workflows, secret scan |
-| `test`, `test (macos)` | `task test` | Rust, the shared suite on both engines, panel, renderer |
+| `test`, `test (macos)` | `task test` | Rust, shared tests, CLI and daemon integration on Linux and macOS, panel, renderer |
 | `e2e (macos)` | `task e2e` | the packaged Mesh.app |
 
 
