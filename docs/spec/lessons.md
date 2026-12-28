@@ -294,7 +294,7 @@
 **Tags:** repo-sync, daemon, git, recovery, sandbox, testing
 **Date:** 2026-12-11
 ### Scheduled menu bar reports and installation
-**Pattern:** A successful delivery could look recent after an isolated merge line or an error before a repository log opened. Review also exposed premature failure during a second push and unreliable history after a clock or config change. The local cask required explicit Homebrew trust. The signed app passed bundle validation but its installed asset check waited for macOS approval. The iconset built with normalized bitmap slots. A CLI fixture timed out during the package build and passed when the suite ran separately.
-**Rule:** Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper.
-**Tags:** repo-sync, menu-bar, testing, release
+**Pattern:** A successful delivery could look recent after an isolated merge line or an error before a repository log opened. Review also exposed premature failure during a second push and unreliable history after a clock or config change. The local cask required explicit Homebrew trust. The signed app passed bundle validation but its installed asset check waited for macOS approval. Sandboxed `iconutil` rejected even a known-good iconset. The supplied set encoded with scoped native access. A CLI fixture timed out during the package build and passed when the suite ran separately.
+**Rule:** Bind delivery to the ordered push results of a single run. Treat a newer scheduler error as stale evidence. Test malformed records, configuration changes, wake and incomplete runs against a canonical disposable home. Verify the packaged reader separately from the installed app and preserve Gatekeeper. Try a known-good fixture before changing art for an encoder error. Decode the ICNS and check the packaged icon and embedded tray templates against the intended assets.
+**Tags:** repo-sync, menu-bar, testing, release, packaging
 **Date:** 2026-12-25

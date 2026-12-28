@@ -1,4 +1,4 @@
-"""Exercise package metadata and casks without launching or installing software."""
+"""Exercise package metadata, icons and casks without launching or installing software."""
 
 import hashlib
 import plistlib
@@ -60,6 +60,37 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(info["CFBundleVersion"], "1.2.3")
         self.assertNotIn("MeshPackageVersion", info)
         self.assertFalse((app / "Contents/MacOS/meshed").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires AppKit and iconutil")
+    def test_icon_renderer_uses_small_art_at_16_and_32_pixels(self):
+        icons = self.work / "icons"
+        ui = self.work / "ui"
+        icons.mkdir()
+        ui.mkdir()
+        for name in ("render.swift", "icon-512.png", "mesh.svg", "mesh-attention.svg"):
+            shutil.copyfile(build.CRATE / "icons" / name, icons / name)
+
+        # Solid fills identify which source the real renderer used at each pixel size.
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+               '<rect width="64" height="64" fill="{}"/></svg>')
+        (icons / "app-icon-small.svg").write_text(svg.format("#ff0000"))
+        (ui / "icon.svg").write_text(svg.format("#0000ff"))
+        build.run("swift", icons / "render.swift", cwd=self.work, timeout=120)
+        decoded = self.work / "Decoded.iconset"
+        build.run("iconutil", "-c", "iconset", icons / "Mesh.icns", "-o", decoded, timeout=15)
+
+        small_art = b"\x00\x00\xff"
+        full_art = b"\xff\x00\x00"
+        for slot, expected in (("16x16", small_art), ("16x16@2x", small_art),
+                               ("32x32", small_art), ("32x32@2x", full_art)):
+            with self.subTest(slot=slot):
+                bitmap = self.work / f"{slot}.bmp"
+                build.run("sips", "-s", "format", "bmp", decoded / f"icon_{slot}.png",
+                          "--out", bitmap, stdout=subprocess.DEVNULL, timeout=15)
+                data = bitmap.read_bytes()
+                # The BMP header records the start of the BGR pixel bytes.
+                pixel_offset = int.from_bytes(data[10:14], "little")
+                self.assertEqual(data[pixel_offset:pixel_offset + 3], expected)
 
     def test_local_cask_pins_single_dmg_and_escapes_paths(self):
         image, line = self.image("0.2.2-beta.5", "aarch64-apple-darwin")

@@ -68,6 +68,7 @@ export const jobs = {
       if (CI) throw new Error('e2e needs macOS');
       return console.log('SKIPPED e2e: Mesh.app builds on macOS only');
     }
+    run('python3', ['-B', 'packaging/macos/test_build.py']);
     run('python3', ['packaging/macos/build.py']);
   },
 };
