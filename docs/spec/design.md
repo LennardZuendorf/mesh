@@ -5,7 +5,7 @@ name: Mesh
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
-updated: 2026-12-25
+updated: 2026-12-28
 colors:
   primary: "#35E7FF"
   secondary: "#F36BFF"
@@ -90,11 +90,13 @@ components:
 
 Mesh uses a cyberpunk visual language: graphite surfaces, restrained electric accents, angular geometry and circuit-inspired identity. It remains a readable operational tool. Verified state, errors and the next available action take priority over decoration. This describes the planned application; the running Node service has no desktop UI.
 
-The user selected the cyberpunk direction and the grey three-node mark. The token values above are concrete planning defaults. They are canonical for the proposed UI and must be checked in the rendered desktop during implementation.
+The interface tokens above govern the status clients. Verify them in the rendered desktop during implementation. The app icon uses the separate brand colors below.
 
 ### Identity
 
-Use the [grey three-node tile](../../crates/meshed-menu-bar/ui/icon.svg) for the application icon and dark panels. Use the [light tile](../../crates/meshed-menu-bar/ui/icon-light.svg) for light panels. Use the [three-node glyph](../../crates/meshed-menu-bar/icons/mesh.svg) as the monochrome macOS menu bar template. Add an exclamation mark to the template for attention states. Keep the wordmark out of small icons.
+The [Mesh app icon](../../crates/meshed-menu-bar/ui/icon.svg) shares Proxy’s macOS icon system. It uses a blue three-node glyph (`#5B8DEF`) with a hard shadow (`#2F55A8`) on an ink tile (`#0A0A0C`) with a subtle rim (`#3A3A42`) and corner dot. Keep the tile and glyph recognizable at small sizes. Use this artwork in the app bundle and both panel appearances. The README uses the [documentation variant](../assets/icon.svg).
+
+Use the [normal template](../../crates/meshed-menu-bar/icons/mesh.svg) and [attention template](../../crates/meshed-menu-bar/icons/mesh-attention.svg) at 22 points in the macOS menu bar. macOS tints both templates. A distinct attention mark and the accessible status label communicate when a source needs attention. Keep the wordmark out of small icons.
 
 ## Colors
 
