@@ -187,6 +187,25 @@ async fn attached_branch_advance_with_unchanged_index_blocks_restore() {
 }
 
 #[tokio::test]
+async fn broken_branch_references_are_not_unborn_branches() {
+    let (f, service, selection) = active(true).await;
+    let branch = f.path("a/Notes/.git/refs/heads/main");
+    for contents in [
+        "malformed\n",
+        "ref: refs/heads/not-created\n",
+        "1111111111111111111111111111111111111111\n",
+    ] {
+        fs::write(&branch, contents).unwrap();
+        assert_eq!(
+            service.preview_restore(&f.ctx, selection.clone()).await,
+            Err(BackupError::Conflict)
+        );
+        assert_eq!(fs::read_to_string(&branch).unwrap(), contents);
+        assert_eq!(fs::read(f.path("a/Notes/note")).unwrap(), b"pending");
+    }
+}
+
+#[tokio::test]
 async fn first_commit_invalidates_unborn_restore_preview() {
     let (f, service, s) = active(true).await;
     let root = f.path("a/Notes");

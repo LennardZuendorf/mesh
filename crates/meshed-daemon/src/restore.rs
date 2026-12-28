@@ -323,13 +323,36 @@ impl HeadTip {
             .map(<[u8]>::trim_ascii_end)
             .filter(|name| name.starts_with(b"refs/heads/"))
             .ok_or(BackupError::Conflict)?;
-        let mut query = args(&["show-ref", "--exists"]);
-        query.push(std::ffi::OsStr::from_bytes(branch).to_owned());
+        // Some system Git versions lack show-ref --exists. Quiet verification
+        // alone reports both missing and malformed loose refs as absent.
+        let branch = std::ffi::OsStr::from_bytes(branch);
+        let mut format = args(&["check-ref-format"]);
+        format.push(branch.to_owned());
+        git.checked(&format, None, &[])
+            .await
+            .map_err(|_| BackupError::Conflict)?;
+        let mut query = args(&["show-ref", "--verify", "--quiet", "--"]);
+        query.push(branch.to_owned());
         let exists = git
             .output(&query, None, &[])
             .await
             .map_err(|_| BackupError::Conflict)?;
-        if exists.status.code() != Some(2) {
+        if exists.status.code() != Some(1) || !exists.stdout.is_empty() || !exists.stderr.is_empty()
+        {
+            return Err(BackupError::Conflict);
+        }
+        // Ask Git for the actual ref path so linked worktrees use their
+        // shared repository. A dangling symlink or symbolic ref is a conflict.
+        let mut locate = args(&["rev-parse", "--git-path"]);
+        locate.push(branch.to_owned());
+        let loose = path_output(
+            git.checked(&locate, None, &[])
+                .await
+                .map_err(|_| BackupError::Conflict)?,
+        );
+        if !fs::symlink_metadata(git.repo.join(loose))
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
             return Err(BackupError::Conflict);
         }
         Ok(Self::Unborn)
