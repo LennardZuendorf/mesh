@@ -13,7 +13,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 //   spec     the spec tree                      panel    the menu bar's JavaScript
 //   rust     the Cargo workspace                brew     the Homebrew renderer
 //   parity   the shared suite on the Rust CLI   app      the packaged Mesh.app
-//   js       the shared suite on the Node CLI   scripts  the change detection test
+//   js       the shared suite on the Node CLI   scripts  the tests for these scripts
 export const PARTS = ['spec', 'rust', 'parity', 'js', 'panel', 'brew', 'app', 'scripts'];
 
 // First match wins. A path no rule matches selects every part.
@@ -28,8 +28,10 @@ const RULES = [
   [/^crates\/meshed-menu-bar\/tests\/[^/]+\.mjs$/, ['panel']],
   [/^crates\/meshed-menu-bar\/ui\//, ['panel', 'app']],
   [/^crates\/meshed-[a-z-]+\/tests\//, ['rust']],
-  // The CLI links meshed-core only; Mesh.app links meshed-client and meshed-protocol only.
-  [/^crates\/meshed-(cli|core)\/src\//, ['rust', 'parity']],
+  // Mesh.app links meshed-core, meshed-client and meshed-protocol. It carries the CLI only as
+  // `build.py --scheduled`, which no check runs.
+  [/^crates\/meshed-core\/src\//, ['rust', 'parity', 'app']],
+  [/^crates\/meshed-cli\/src\//, ['rust', 'parity']],
   [/^crates\/meshed-daemon\/src\//, ['rust']],
   [/^crates\/meshed-(client|protocol|menu-bar)\/(src|icons|capabilities)\//, ['rust', 'app']],
 ];
