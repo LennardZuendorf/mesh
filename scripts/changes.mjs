@@ -14,7 +14,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 //   rust     the Cargo workspace                brew     the Homebrew renderer
 //   parity   the shared suite on the Rust CLI   app      the packaged Mesh.app
 //   js       the shared suite on the Node CLI   scripts  the tests for these scripts
-export const PARTS = ['spec', 'rust', 'parity', 'js', 'panel', 'brew', 'app', 'scripts'];
+//   headless the CLI and daemon integration suites
+export const PARTS = ['spec', 'rust', 'parity', 'headless', 'js', 'panel', 'brew', 'app', 'scripts'];
 
 // First match wins. A path no rule matches selects every part.
 const RULES = [
@@ -24,16 +25,17 @@ const RULES = [
   [/^repo-sync\.mjs$/, ['js']],
   [/^repo-sync\.test\.mjs$/, ['js', 'parity']],
   [/^packaging\/homebrew\//, ['brew']],
+  [/^packaging\/macos\/render-daemon\.py$/, ['headless', 'app']],
   [/^packaging\/macos\//, ['app']],
   [/^crates\/meshed-menu-bar\/tests\/[^/]+\.mjs$/, ['panel']],
   [/^crates\/meshed-menu-bar\/ui\//, ['panel', 'app']],
   [/^crates\/meshed-[a-z-]+\/tests\//, ['rust']],
-  // Mesh.app links meshed-core, meshed-client and meshed-protocol. It carries the CLI only as
-  // `build.py --scheduled`, which no check runs.
-  [/^crates\/meshed-core\/src\//, ['rust', 'parity', 'app']],
-  [/^crates\/meshed-cli\/src\//, ['rust', 'parity']],
-  [/^crates\/meshed-daemon\/src\//, ['rust']],
-  [/^crates\/meshed-(client|protocol|menu-bar)\/(src|icons|capabilities)\//, ['rust', 'app']],
+  [/^tests\/(cli|backup)-daemon\.py$/, ['headless']],
+  // Mesh.app links the core, client and protocol. The CLI and daemon run together in the integration tests.
+  [/^crates\/meshed-cli\/src\//, ['rust', 'parity', 'headless']],
+  [/^crates\/meshed-daemon\/src\//, ['rust', 'headless']],
+  [/^crates\/meshed-(core|client|protocol)\/src\//, ['rust', 'parity', 'headless', 'app']],
+  [/^crates\/meshed-menu-bar\/(src|icons|capabilities)\//, ['rust', 'app']],
 ];
 
 // `files` is a list of paths, or null when there is nothing trustworthy to compare with.
@@ -48,13 +50,13 @@ export function detect({files, event}) {
 }
 
 export function outputs(plan) {
-  const test = plan.rust || plan.parity || plan.js || plan.panel || plan.brew || plan.scripts;
+  const test = plan.rust || plan.parity || plan.headless || plan.js || plan.panel || plan.brew || plan.scripts;
   return {
     spec: plan.spec,
     lint: test,
     rust: plan.rust,
     test,
-    test_macos: plan.rust || plan.parity,
+    test_macos: plan.rust || plan.parity || plan.headless,
     e2e: plan.app,
     plan: JSON.stringify(plan),
   };

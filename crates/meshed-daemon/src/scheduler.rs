@@ -63,7 +63,7 @@ pub trait SyncSink: Send + Sync + 'static {
 
 /// A single explicit execution, to be called only after durable operation admission.
 pub struct SyncExecutor {
-    registry: crate::registry::RegistryStore,
+    registry_path: std::path::PathBuf,
     state: std::path::PathBuf,
     logs: std::path::PathBuf,
     queues: Arc<crate::queue::RepositoryQueues>,
@@ -103,7 +103,7 @@ impl SyncExecutor {
             }
         }
         Ok(Self {
-            registry: crate::registry::RegistryStore::new(registry),
+            registry_path: registry,
             state,
             logs,
             queues,
@@ -137,7 +137,8 @@ impl SyncExecutor {
         let _lease = meshed_core::acquire_lock(&self.state.join("runner.lock"))
             .map_err(|_| "legacy runner lease failed")?
             .ok_or("legacy runner lease occupied")?;
-        let initial = self.registry.load().map_err(|_| "registry unavailable")?;
+        let registry = crate::registry::RegistryStore::new(self.registry_path.clone());
+        let initial = registry.load().map_err(|_| "registry unavailable")?;
         if initial.revision != expected_revision {
             return Err("registry changed".into());
         }
@@ -151,16 +152,6 @@ impl SyncExecutor {
         }
         if enrolled.paused {
             return Err("repository paused".into());
-        }
-        let _queue = self
-            .queues
-            .acquire(std::path::Path::new(&enrolled.common_dir))
-            .await
-            .map_err(|_| "common directory unavailable")?;
-        let current = self.registry.load().map_err(|_| "registry unavailable")?;
-        if current.revision != expected_revision || current.repositories.get(id) != Some(&enrolled)
-        {
-            return Err("registry changed".into());
         }
         let repo = Repository {
             id: id.into(),
@@ -177,6 +168,35 @@ impl SyncExecutor {
                 })
                 .collect(),
         };
+        let admit = || {
+            use meshed_core::ownership::{ClaimDecision, load_claims};
+            if !_lease.owns_path(&self.state.join("runner.lock")) {
+                return Err("legacy runner lease lost");
+            }
+            if let Some(claims) =
+                load_claims(&self.state).map_err(|_| "invalid backup ownership state")?
+                && (claims.registry != self.registry_path
+                    || !matches!(
+                        claims.decision(&self.state, &repo),
+                        Ok(ClaimDecision::Allow)
+                    ))
+            {
+                return Err("backup ownership conflict or unknown identity");
+            }
+            Ok(())
+        };
+        admit()?;
+        let _queue = self
+            .queues
+            .acquire(std::path::Path::new(&enrolled.common_dir))
+            .await
+            .map_err(|_| "common directory unavailable")?;
+        admit()?;
+        let current = registry.load().map_err(|_| "registry unavailable")?;
+        if current.revision != expected_revision || current.repositories.get(id) != Some(&enrolled)
+        {
+            return Err("registry changed".into());
+        }
         let config = Config {
             repos: vec![repo.clone()],
             command_timeout_seconds: enrolled.command_timeout_seconds,
@@ -201,7 +221,7 @@ impl SyncExecutor {
         {
             return Err("repository identity changed".into());
         }
-        let current = self.registry.load().map_err(|_| "registry unavailable")?;
+        let current = registry.load().map_err(|_| "registry unavailable")?;
         if current.revision != expected_revision || current.repositories.get(id) != Some(&enrolled)
         {
             return Err("registry changed".into());

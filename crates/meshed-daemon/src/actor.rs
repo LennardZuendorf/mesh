@@ -172,6 +172,7 @@ impl State {
 
 #[derive(Clone)]
 pub struct Actor {
+    backup: Option<Arc<crate::activation::Activation>>,
     state: Arc<Mutex<State>>,
     runner: Option<Arc<dyn SyncRunner>>,
     mutations: Option<Arc<MutationGateway>>,
@@ -190,6 +191,7 @@ impl Actor {
                 previews: std::collections::HashMap::new(),
                 preview_order: std::collections::VecDeque::new(),
             })),
+            backup: None,
             runner: None,
             mutations: None,
             registry_state: Arc::new(std::sync::RwLock::new(None)),
@@ -924,6 +926,17 @@ impl Handler for Actor {
         let registry_state = self.registry_state.clone();
         Box::pin(async move {
             if request.version == VERSION
+                && let CommandV1::Backup(command) = request.command
+            {
+                let result =
+                    Box::pin(actor.backup_request(context, request.idempotency_key, command)).await;
+                return ResponseV1 {
+                    version: VERSION,
+                    request_id: request.request_id,
+                    result,
+                };
+            }
+            if request.version == VERSION
                 && matches!(
                     &request.command,
                     CommandV1::Pause { .. }
@@ -1232,6 +1245,7 @@ pub fn initial_snapshot(registry: &crate::registry::Registry) -> StatusSnapshotV
         .repositories
         .iter()
         .map(|(id, repo)| RepositoryStatusV1 {
+            backup: None,
             repository_id: RepoId(id.clone()),
             phase: RepositoryPhaseV1::Idle,
             state: AggregateStateV1::Unavailable,
@@ -1239,6 +1253,8 @@ pub fn initial_snapshot(registry: &crate::registry::Registry) -> StatusSnapshotV
                 .targets
                 .iter()
                 .map(|target| DestinationStatusV1 {
+                    role: None,
+                    label: None,
                     target_id: TargetId(target.id.clone()),
                     enabled: target.enabled,
                     latest_result: DeliveryResultV1::NotAttempted,
@@ -1249,12 +1265,19 @@ pub fn initial_snapshot(registry: &crate::registry::Registry) -> StatusSnapshotV
                 })
                 .collect(),
         })
+        .chain(
+            registry
+                .sources
+                .values()
+                .map(|source| crate::status::project_backup(registry, source, None, &[])),
+        )
         .collect();
     StatusSnapshotV1 {
         sequence: 0,
         registry_revision: Revision(registry.revision),
         aggregate: AggregateStateV1::Unavailable,
-        paused: registry.repositories.values().any(|r| r.paused),
+        paused: registry.repositories.values().any(|r| r.paused)
+            || registry.sources.values().any(|s| s.paused),
         current_operation: None,
         repositories,
     }
@@ -1461,3 +1484,6 @@ fn utc_now() -> Option<String> {
         tm.tm_sec
     ))
 }
+
+#[path = "actor_backup.rs"]
+mod actor_backup;

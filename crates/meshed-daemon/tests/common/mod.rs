@@ -21,3 +21,6 @@ pub fn initialize(runtime: &std::path::Path, registry: &std::path::Path) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[allow(dead_code)]
+pub mod fake_gh;

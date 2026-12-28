@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {constants as C, mkdirSync, lstatSync, openSync, closeSync, fstatSync, readFileSync, writeFileSync, unlinkSync, realpathSync, existsSync, rmSync} from 'node:fs';
+import {constants as C, mkdirSync, lstatSync, openSync, closeSync, readSync, fstatSync, readFileSync, writeFileSync, unlinkSync, realpathSync, existsSync, rmSync} from 'node:fs';
 import {join, resolve, isAbsolute, dirname} from 'node:path';
 import {homedir} from 'node:os';
 import {createHash, randomUUID} from 'node:crypto';
@@ -29,11 +29,92 @@ function lock(path) {
   try {fd=openSync(path,'wx',0o600);} catch(e) {if(e.code==='EEXIST')return null;throw e;}
   const token=randomUUID();const identity=fstatSync(fd);
   try {writeFileSync(fd,JSON.stringify({pid:process.pid,token,created:new Date().toISOString()})+'\n');} finally {closeSync(fd);}
+  const owns=()=>{
+    const current=lstatSync(path);
+    return current.isFile()&&current.ino===identity.ino&&current.dev===identity.dev&&JSON.parse(regularRead(path)).token===token;
+  };
   const release=()=>{
     activeLocks.delete(release);
-    try {const current=lstatSync(path);if(current.ino===identity.ino&&current.dev===identity.dev&&JSON.parse(regularRead(path)).token===token)unlinkSync(path);}catch(e){if(e.code!=='ENOENT')process.stderr.write(`Lock cleanup failed: ${e.message}\n`);}
+    try {if(owns())unlinkSync(path);}catch(e){if(e.code!=='ENOENT')process.stderr.write(`Lock cleanup failed: ${e.message}\n`);}
   };
+  release.owns=owns;
   activeLocks.add(release);return release;
+}
+// Wire format and overlap rules are shared with meshed-core::ownership.
+// Read at most one byte past the limit, even if a file grows after fstat.
+function readOwnershipFile(path,limit,privateFile=false) {
+  const fd=openSync(path,C.O_RDONLY|C.O_NOFOLLOW|C.O_NONBLOCK);
+  try {
+    const m=fstatSync(fd);
+    if(!m.isFile() || m.size>limit || (privateFile && (!owned(m)||m.nlink!==1)))throw new Error('Invalid backup ownership file');
+    const data=Buffer.alloc(m.size+1);
+    let used=0;
+    while(used<data.length){
+      const size=readSync(fd,data,used,data.length-used,null);
+      if(!size)break;
+      used+=size;
+    }
+    if(used!==m.size)throw new Error('Backup ownership file changed');
+    return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data.subarray(0,used));
+  } finally {closeSync(fd);}
+}
+const owned=m=>m.uid===process.geteuid() && !(m.mode&0o077);
+const cleanPath=p=>typeof p==='string' && !p.includes('\0') && p!=='/' && isAbsolute(p) && resolve(p)===p;
+const decimal=s=>typeof s==='string' && /^(0|[1-9][0-9]{0,19})$/.test(s) && BigInt(s)<=0xffffffffffffffffn;
+function loadClaims(state) {
+  const marker=join(state,'backup-claims.required'),payload=join(state,'backup-claims.json');
+  if(!lstatSync(marker,{throwIfNoEntry:false})&&!lstatSync(payload,{throwIfNoEntry:false}))return null;
+  try {
+    const read=path=>readOwnershipFile(path,4*1024*1024,true);
+    const pin=read(marker),data=read(payload);
+    const record=JSON.parse(data);
+    const {registry,revision,private_paths,claims}=record;
+    const sha256=createHash('sha256').update(data).digest('hex');
+    // Re-encode the exact schema to reject duplicate, missing or unknown fields.
+    if(!owned(lstatSync(state)) || !cleanPath(registry) || !Number.isSafeInteger(revision) || revision<0
+      || !Array.isArray(private_paths) || !private_paths.every(cleanPath) || !Array.isArray(claims)
+      || pin!==JSON.stringify({version:1,registry,revision,sha256}))throw new Error();
+    const ids=new Set(),identities=new Set(),paths=new Set();
+    const checked=claims.map(({source_id,root,dev,ino,common_dir})=>{
+      const identity=dev+':'+ino;
+      if(typeof source_id!=='string' || !source_id || /\p{Cc}/u.test(source_id) || ids.has(source_id)
+        || !decimal(dev) || !decimal(ino) || identities.has(identity) || !cleanPath(root) || paths.has(root)
+        || (common_dir!==null && (!cleanPath(common_dir)||paths.has(common_dir)||root===common_dir)))throw new Error();
+      ids.add(source_id);
+      identities.add(identity);
+      paths.add(root);
+      if(common_dir)paths.add(common_dir);
+      return {source_id,root,dev,ino,common_dir};
+    });
+    if(data!==JSON.stringify({registry,revision,private_paths,claims:checked}))throw new Error();
+    return {paths:[...paths,...private_paths,registry,realpathSync(state)],identities};
+  } catch {throw new Error('Invalid backup ownership state');}
+}
+function gitPath(base,name,prefix) {
+  const line=readOwnershipFile(join(base,name),8192).replace(/[\r\n]+$/,'');
+  const value=line.slice(prefix.length);
+  if(!line.startsWith(prefix)||!value||/[\0\n\r]/.test(value))throw new Error('Invalid Git directory');
+  const path=isAbsolute(value)?value:base+'/'+value;
+  const canonical=realpathSync.native(path);
+  if(canonical!==resolve(path)||!lstatSync(canonical).isDirectory())throw new Error('Invalid Git directory');
+  return canonical;
+}
+function checkClaims(ownership,repo) {
+  const root=realpathSync.native(repo.path);
+  if(repo.path.split('/').includes('..') && realpathSync.native(resolve(repo.path))!==root)throw new Error('Ambiguous repository path');
+  const overlaps=p=>ownership.paths.some(q=>p===q||p.startsWith(q+'/')||q.startsWith(p+'/'));
+  if(overlaps(root)||overlaps(repo.path)||lstatSync(repo.path).isSymbolicLink())throw new Error('Backup ownership conflict');
+  for(let p=root;;p=dirname(p)){
+    const {dev,ino}=lstatSync(p,{bigint:true});
+    if(ownership.identities.has(dev+':'+ino))throw new Error('Backup ownership conflict');
+    if(p==='/')break;
+  }
+  const dotgit=join(root,'.git');
+  const git=lstatSync(dotgit).isDirectory()?dotgit:gitPath(root,'.git','gitdir: ');
+  const common=lstatSync(join(git,'commondir'),{throwIfNoEntry:false})?gitPath(git,'commondir',''):git;
+  if(overlaps(common)||!lstatSync(join(git,'HEAD')).isFile()||!lstatSync(join(common,'objects')).isDirectory()
+    ||!lstatSync(join(common,'refs')).isDirectory())throw new Error('Backup ownership conflict or unknown identity');
+  return {...repo,path:root};
 }
 function logWriter(path) {
   const fd=openSync(path,C.O_WRONLY|C.O_APPEND|C.O_CREAT|C.O_NOFOLLOW|C.O_NONBLOCK,0o600);
@@ -297,6 +378,7 @@ export async function main(argv=process.argv.slice(2)) {
   const release=lock(join(options.stateDir,'runner.lock'));
   if(!release){process.stdout.write('Global sync lock occupied; skipped\n');return 0;}
   try {
+    const ownership=loadClaims(options.stateDir);
     const config=validateConfig(JSON.parse(regularRead(options.config)));
     if(config.sshAuthSock){
       childEnv.SSH_AUTH_SOCK=config.sshAuthSock;
@@ -306,7 +388,13 @@ export async function main(argv=process.argv.slice(2)) {
     const repos=options.repo?config.repos.filter(r=>r.id===options.repo):config.repos;
     if(!repos.length)throw new Error(`Unknown repository: ${options.repo}`);
     let ok=true;
-    for(const repo of repos){try{if(!await syncRepo(repo,config,options))ok=false;}catch(e){ok=false;process.stderr.write(`${repo.id}: FAILED: ${e.message}\n`);}}
+    for(const repo of repos){
+      if(!release.owns())throw new Error('Lost global sync lock');
+      try{
+        const admitted=ownership?checkClaims(ownership,repo):repo;
+        if(!await syncRepo(admitted,config,options))ok=false;
+      }catch(e){ok=false;process.stderr.write(`${repo.id}: FAILED: ${e.message}\n`);}
+    }
     return ok?0:1;
   }finally{release();}
 }
