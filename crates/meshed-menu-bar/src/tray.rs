@@ -297,11 +297,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         for path in [
             "index.html",
-            "panel.css",
-            "panel.mjs",
-            "status.mjs",
-            "icon.svg",
-            "icon-light.svg",
+            "assets/index.css",
+            "assets/panel.js",
+            "assets/icon.svg",
         ] {
             if context
                 .assets()

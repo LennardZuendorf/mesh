@@ -13,7 +13,10 @@ It does not start a daemon, change the LaunchAgent or run Git. Closing the menu
 bar leaves the schedule running.
 
 Build on a Mac with the pinned Rust toolchain,
-Python 3 and Xcode command line tools.
+Python 3, Node.js 24 with npm and Xcode command line tools. The packaging
+script installs the locked UI dependencies and builds the React frontend.
+Before running Cargo directly on macOS, run `npm --prefix crates/meshed-menu-bar/ui ci --ignore-scripts`
+and `npm --prefix crates/meshed-menu-bar/ui run build` from the repository root.
 
 ```sh
 python3 -B packaging/macos/test_build.py
@@ -95,7 +98,10 @@ the panel leaves the daemon running. The [Data Mesh guide](../../docs/operators/
 covers the private runtime and the distinction between local saves and verified delivery.
 
 Run `python3 packaging/macos/build.py` from the repository root on a Mac with
-the pinned Rust toolchain, Python 3 and Xcode command line tools. The build uses
+the pinned Rust toolchain, Python 3, Node.js 24 with npm and Xcode command line tools. The packaging
+script installs the locked UI dependencies and builds the React frontend.
+Before running Cargo directly on macOS, run `npm --prefix crates/meshed-menu-bar/ui ci --ignore-scripts`
+and `npm --prefix crates/meshed-menu-bar/ui run build` from the repository root. The build uses
 the locked release profile and Tauri's custom protocol. It needs no Tauri CLI.
 
 The script prints the path to `Mesh-<version>-<architecture>.zip` in Cargo's

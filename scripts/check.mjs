@@ -23,6 +23,15 @@ function optional(cmd, what) {
   return false;
 }
 
+let panelBuilt = false;
+function buildPanel() {
+  if (panelBuilt) return;
+  const ui = 'crates/meshed-menu-bar/ui';
+  run('npm', ['--prefix', ui, 'ci', '--ignore-scripts']);
+  run('npm', ['--prefix', ui, 'run', 'build']);
+  panelBuilt = true;
+}
+
 const clippy = () => run('cargo', ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']);
 const cargoTest = () => run('cargo', ['test', '--workspace', '--all-targets', '--locked']);
 // The shared suite, against one engine. Set MESHED_BIN if Cargo builds outside `target/`.
@@ -53,6 +62,7 @@ export const jobs = {
   },
 
   lint(plan) {
+    if (plan.rust && process.platform === 'darwin') buildPanel();
     if (plan.rust) { run('cargo', ['fmt', '--all', '--', '--check']); clippy(); }
     for (const file of tracked('*.mjs')) run('node', ['--check', file]);
     const posix = ['packaging/homebrew/render', 'packaging/homebrew/render.test.sh'];
@@ -63,6 +73,7 @@ export const jobs = {
   },
 
   test(plan) {
+    if (plan.panel || (plan.rust && process.platform === 'darwin')) buildPanel();
     if (plan.scripts) run('node', ['--test', 'scripts/changes.test.mjs', 'scripts/secret-scan.test.mjs']);
     if (plan.rust) cargoTest();
     if (plan.parity) shared('rust');
@@ -74,7 +85,7 @@ export const jobs = {
 
   // Code behind cfg(target_os = "macos"), and the LaunchAgent cases that need plutil.
   'test-macos'(plan) {
-    if (plan.rust) { clippy(); cargoTest(); }
+    if (plan.rust) { buildPanel(); clippy(); cargoTest(); }
     if (plan.parity) shared('rust');
     if (plan.headless) headless();
   },

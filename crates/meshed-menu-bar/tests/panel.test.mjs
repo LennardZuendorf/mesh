@@ -68,9 +68,9 @@ test('local phase and partial delivery separate current and historical results',
   assert.match(detailText({ enabled: true, outcome: 'Synchronized', stale: true, verifiedAtMs: 1000 }, 61000), /^Stale \| Last verified 1m ago/);
 });
 
-test('both palettes keep text, focus and control boundaries legible', async () => {
+test('dark and increased contrast palettes keep text, focus and control boundaries legible', async () => {
   const { readFile } = await import('node:fs/promises');
-  const css = await readFile(new URL('../ui/panel.css', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../ui/src/components/panel.css', import.meta.url), 'utf8');
   function luminance(hex) {
     const [r, g, b] = hex.match(/../g).map(pair => parseInt(pair, 16) / 255)
       .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -86,15 +86,10 @@ test('both palettes keep text, focus and control boundaries legible', async () =
       const contrast = (Math.max(...pair) + 0.05) / (Math.min(...pair) + 0.05);
       assert.ok(contrast >= minimum, a + ' against ' + b + ': ' + contrast);
     }
-    for (const surface of ['card', 'background', 'button', 'button-hover']) {
-      check('text', surface);
-      check('focus', surface, 3);
-      if (surface !== 'card') check('control-border', surface, 3);
+    for (const surface of ['card', 'background', 'hover']) {
+      for (const text of ['text', 'muted', 'warn']) check(text, surface);
+      check('control-border', surface, 3);
     }
-    for (const text of ['muted', 'attention', 'connection']) check(text, 'background');
-    check('muted', 'card');
-    check('badge-text', 'badge');
-    for (const state of ['success', 'danger', 'warning', 'activity']) check(state + '-text', state + '-bg');
   }
 });
 

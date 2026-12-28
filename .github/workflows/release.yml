@@ -89,6 +89,12 @@ jobs:
           toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$toolchain" --profile minimal --target "$TRIPLE"
           rustc --version
+      - name: Build embedded menu bar UI for workspace tests
+        if: matrix.triple == 'aarch64-apple-darwin'
+        working-directory: crates/meshed-menu-bar/ui
+        run: |
+          npm ci --ignore-scripts
+          npm run build
       - name: Test
         # x86_64-apple-darwin is cross-built on the arm64 runner, which cannot be relied on to run
         # Intel test binaries; the aarch64-apple-darwin leg runs the same suite on macOS.

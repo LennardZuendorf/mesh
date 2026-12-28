@@ -169,6 +169,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("Mesh.app requires a macOS build host")
+    run("npm", "ci", "--ignore-scripts", cwd=CRATE / "ui")
+    run("npm", "run", "build", cwd=CRATE / "ui")
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--no-deps", stdout=subprocess.PIPE).stdout)
     version = next(p["version"] for p in metadata["packages"] if p["name"] == BINARY)
