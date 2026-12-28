@@ -33,6 +33,16 @@ class BackupFixture(Fixture):
     def command(self, *args):
         return record(self.run(self.cli, *args, "--runtime", self.runtime, "--json"))["data"]
 
+    def wait_for_rescan(self, source, expected):
+        # The socket is live before the startup scan releases the source lock.
+        # A previous save can already show the right version while still pending.
+        def ready():
+            rows = self.command("status", "show")["repositories"]
+            return any(row["id"] == source and row["backup"]["version"] == expected
+                       and not row["backup"]["pending"] for row in rows)
+
+        until(ready, 30)
+
     def replay_file_write(self, key, destination, *args):
         result = self.command(*args, destination, "--key", key)
         receipt = self.receipt(key)
@@ -261,6 +271,7 @@ def interruptions(f):
     child = None
     try:
         with interrupt_writer(f, "restore", holds_runner=True):
+            f.wait_for_rescan(source, saved)
             preview = f.command("backup", "restore", source, "--version", first, "--in-place")
             apply = ["backup", "restore-apply", "--in-place", "--preview", preview["preview_id"],
                      "--revision", str(preview["revision"]), "--key", "interrupted"]
@@ -531,6 +542,7 @@ def exercise(f):
     print("ok backup_first", project_id, project, flush=True)
     f.config.write_bytes(config)
     with f.serve("writer"):
+        f.wait_for_rescan(source, local)
         assert cli("backup", "history", source)["version"]["commit"] == local
         archive_offline.rename(stores[1])
         offline.rename(stores[0])
