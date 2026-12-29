@@ -43,6 +43,25 @@ class BackupFixture(Fixture):
 
         until(ready, 30)
 
+    def wait_for_review(self, source, kind, *, declined=False, seconds=45):
+        # Review reads share the runner with every folder's startup scan.
+        # A declined deletion keeps its review kind but changes its sync status.
+        phase = "remote_history" if kind == "approve_remote_history" else kind
+        if declined:
+            phase = "declined"
+
+        def ready():
+            rows = self.command("status", "show")["repositories"]
+            if any(row["phase"] != "idle" for row in rows) or (self.state / "runner.lock").exists():
+                return False
+            return any(row["id"] == source and row["state"] == "blocked"
+                       and row["backup"].get("sync") == phase for row in rows)
+
+        until(ready, seconds)
+        review = self.command("sync", "review", source)
+        assert review["kind"] == kind, review["kind"]
+        return review
+
     def replay_file_write(self, key, destination, *args):
         result = self.command(*args, destination, "--key", key)
         receipt = self.receipt(key)
@@ -539,6 +558,9 @@ def exercise(f):
     absent = f.root / "disconnected"
     notes.rename(absent)
     with f.serve("writer"):
+        # Offline history needs the runner held by the other folder's startup scan.
+        # The disconnected folder must keep its pending save.
+        f.wait_for_rescan(project_id, project)
         assert cli("backup", "history", source)["version"]["commit"] == first
         snapshot = cli("sync", "pending", source, "--path", "draft", "--byte-offset", "0")
         assert snapshot["tree"] == local and bytes(snapshot["contents"]) == b"saved offline"
@@ -756,30 +778,17 @@ def overlapping_import(f):
     (folder / "dir/file").write_bytes(b"child")
     (folder / "script").write_bytes(b"remote")
     cli = f.command
-    def waiting(kind):
-        # All sources share the runner. Wait for the startup scans to release
-        # it before requesting a review and its protected file contents.
-        phase = "remote_history" if kind == "approve_remote_history" else kind
-        def read():
-            rows = cli("status", "show")["repositories"]
-            if any(row["phase"] != "idle" for row in rows):
-                return None
-            if not any(row["id"] == sid and row["backup"].get("sync") == phase for row in rows):
-                return None
-            data = cli("sync", "review", sid)
-            return data if data.get("kind") == kind else None
-        return until(read, 45)
     with f.serve("writer"):
         f.confirm("destination", cli("destination", "preview", "disk", "--local"), "disk")
         start = cli("sync", "preview", folder, "--primary", f"disk={bare}", "--reviewed-access")
         sid = start["sources"][0]["source_id"]
         f.confirm("sync", start, "begin")
-        first = waiting("approve_remote_history")
+        first = f.wait_for_review(sid, "approve_remote_history")
         reused = f.query("sync", "decide", sid, "--key", "begin", "--preview", first["preview_id"],
                          kind="error", exit_code=5)
         assert reused["code"] == "key_conflict"
         assert cli("sync", "decide", sid, "--key", "allow", "--preview", first["preview_id"])["accepted"]
-        overlap = waiting("import")
+        overlap = f.wait_for_review(sid, "import")
         assert not (folder / "script").stat().st_mode & 0o111
         assert cli("sync", "review", sid, "--path", "dir")["entries"]["local"]["kind"] == "directory"
         assert cli("sync", "review", sid, "--path", "script")["entries"]["incoming"]["executable"]
@@ -791,7 +800,7 @@ def overlapping_import(f):
             row, = cli("status", "show")["repositories"]
             return row["backup"].get("sync") == "remote_history" and row["phase"] == "idle"
         until(edited, 60)
-        proposal = waiting("approve_remote_history")
+        proposal = f.wait_for_review(sid, "approve_remote_history")
         assert proposal["import_required"] and proposal["result_tree"]
         assert proposal["preview_id"] != overlap["preview_id"]
         assert not list(folder.iterdir())
@@ -818,10 +827,10 @@ def overlapping_import(f):
                          "--key", "allow", kind="error", exit_code=5)
         assert reused["code"] == "key_conflict"
         f.confirm("sync", start, "begin-second")
-        token = waiting("approve_remote_history")["preview_id"]
+        token = f.wait_for_review(sid, "approve_remote_history")["preview_id"]
         choose = ["sync", "decide", sid, "--preview", token, "--key"]
         f.query(*choose, "allow", kind="error", exit_code=5)
-        assert waiting("approve_remote_history")["preview_id"] == token
+        assert f.wait_for_review(sid, "approve_remote_history")["preview_id"] == token
         assert not list(second.iterdir())
         assert cli(*choose, "allow-second")["accepted"]
         until(lambda: (second / "note").exists(), 60)
@@ -832,7 +841,7 @@ def overlapping_import(f):
     f.git(peer, "push", remote, "HEAD:refs/heads/main")
     with f.serve("writer"):
         import hashlib
-        conflict = waiting("conflict")
+        conflict = f.wait_for_review(sid, "conflict")
         proposal = f.root / "proposal"
         proposal.write_bytes(b"proposed")
         file = f.root / "resolution.json"
@@ -860,14 +869,6 @@ def renewed_destination(f):
         remote.chmod(0o700)
     cli = f.command
     branch = "refs/heads/main"
-
-    def review(kind):
-        def read():
-            row, = cli("status", "show")["repositories"]
-            if row["phase"] != "idle" or row["backup"].get("sync") != kind:
-                return None
-            return cli("sync", "review", sid)
-        return until(read, 60)
 
     def revise(profile):
         change = cli("destination", "preview", profile, "--local", "--label", profile + " revised")
@@ -897,7 +898,7 @@ def renewed_destination(f):
     (folder / "note").write_bytes(b"pending")
     with f.serve("writer"):
         f.confirm("sync", cli("sync", "resume", sid), "resume")
-        history = review("remote_history")
+        history = f.wait_for_review(sid, "approve_remote_history", seconds=60)
         assert history["kind"] == "approve_remote_history"
         assert history["tips"] == [remote] and committed != remote
         assert {e["tip"] for e in history["history"]} == {remote, committed}
@@ -910,7 +911,7 @@ def renewed_destination(f):
         f.query("sync", "review", sid, "--path", "note", "--preview", token,
                 "--tip", history["pending_tree"], kind="error", exit_code=5)
         assert cli("sync", "decide", sid, "--preview", token, "--key", "allow-history")["accepted"]
-        initial = review("conflict")
+        initial = f.wait_for_review(sid, "conflict", seconds=60)
         assert initial["base"] == committed and initial["incoming"] == remote
         assert not f.tip(copy, branch)
         print("ok review_distinct_committed_pending_and_remote", flush=True)
@@ -924,7 +925,7 @@ def renewed_destination(f):
         # A local profile revision rotates the same binding fingerprint used for
         # credential changes, with no external service or secret in the fixture.
         revise("spare")
-        renewed = review("remote_history")
+        renewed = f.wait_for_review(sid, "approve_remote_history", seconds=60)
         assert renewed["preview_id"] != proposed["preview_id"]
         assert renewed["kind"] == "approve_remote_history"
         assert renewed["destinations"][1]["observed_tip"] is None
@@ -932,14 +933,14 @@ def renewed_destination(f):
         assert not f.tip(copy, branch) and f.tip(primary, branch) == remote
         assert cli("sync", "decide", sid, "--preview", renewed["preview_id"],
                    "--key", "allow-renewal")["accepted"]
-        reopened = review("conflict")
+        reopened = f.wait_for_review(sid, "conflict", seconds=60)
         assert reopened["preview_id"] != proposed["preview_id"]
         assert reopened["local"] == initial["local"] and reopened["incoming"] == remote
         assert not reopened.get("queued_tips"), "renewal alone did not advance either destination"
         assert not f.tip(copy, branch) and f.tip(primary, branch) == remote
 
     with f.serve("writer"):
-        current = review("conflict")
+        current = f.wait_for_review(sid, "conflict", seconds=60)
         assert current["preview_id"] == reopened["preview_id"]
         assert not current.get("queued_tips")
         details = cli("sync", "review", sid, "--preview", current["preview_id"], "--path", "note")
@@ -1014,14 +1015,8 @@ def bidirectional(f):
     f.git(clone, "push", "origin", f"HEAD:{branch}")
     deleted = f.git(clone, "rev-parse", "HEAD").decode()
 
-    def review(kind):
-        def pending():
-            answer = cli("sync", "review", source)
-            return answer if answer.get("kind") == kind else None
-        return until(pending, 45)
-
     with f.serve("writer"):
-        proposed = review("deletion")
+        proposed = f.wait_for_review(source, "deletion")
         def status_pending():
             row, = cli("status", "show")["repositories"]
             return row["backup"].get("sync") == "deletion" and row["state"] == "blocked"
@@ -1032,7 +1027,7 @@ def bidirectional(f):
         assert not cli(*refusal)["accepted"]
         assert not cli(*refusal)["accepted"]
     with f.serve("writer"):
-        declined = review("deletion")
+        declined = f.wait_for_review(source, "deletion", declined=True)
         assert declined["declined"] and (notes / "incoming").exists()
         assert os.readlink(notes / "shortcut") == "./note"
         decision = ["sync", "decide", source, "--preview", declined["preview_id"],
@@ -1050,7 +1045,7 @@ def bidirectional(f):
     f.git(clone, "push", "origin", f"HEAD:{branch}")
     remote = f.git(clone, "rev-parse", "HEAD").decode()
     with f.serve("writer"):
-        conflict = review("conflict")
+        conflict = f.wait_for_review(source, "conflict")
         sides = cli("sync", "review", source, "--path", "note")["contents"]
         assert bytes(sides["base"]) == b"first\n"
         assert bytes(sides["local"]) == b"mine\n"
@@ -1058,7 +1053,7 @@ def bidirectional(f):
         assert (notes / "note").read_text() == "mine\n"
         assert f.tip(primary, branch) == deleted
     with f.serve("writer"):
-        resumed = review("conflict")
+        resumed = f.wait_for_review(source, "conflict")
         assert resumed["preview_id"] == conflict["preview_id"]
         file = f.root / "resolutions.json"
         import hashlib
@@ -1097,9 +1092,7 @@ def bidirectional(f):
     with f.serve("writer"):
         until(lambda: record_path.read_bytes() != prior, 45)
         previous = resumed
-        until(lambda: cli("status", "show")["repositories"][0]["backup"].get("sync") == "conflict"
-              and cli("status", "show")["repositories"][0]["phase"] == "idle", 45)
-        resumed = review("conflict")
+        resumed = f.wait_for_review(source, "conflict")
         assert resumed["preview_id"] != previous["preview_id"]
         stale = cli("sync", "review", source, "--path", "note")
         assert bytes(stale["stale_proposal"]["contents"]) == proposal.read_bytes()[:65536]
@@ -1133,7 +1126,7 @@ def bidirectional(f):
     f.git(clone, "push", "origin", f"HEAD:{branch}")
     disputed = f.git(clone, "rev-parse", "HEAD").decode()
     with f.serve("writer"):
-        original = review("conflict")
+        original = f.wait_for_review(source, "conflict")
         assert original["incoming"] == disputed
         extra = f.root / "replacement.git"
         f.git(f.root, "init", "--bare", "-b", "main", extra)
@@ -1269,10 +1262,7 @@ def bidirectional(f):
         start = refreshed
         reader.confirm("sync", start, "enroll")
         sid = start["sources"][0]["source_id"]
-        def first_page():
-            data = cmd("sync", "review", sid)
-            return data if data.get("kind") == "approve_remote_history" else None
-        page = until(first_page, 60)
+        page = reader.wait_for_review(sid, "approve_remote_history", seconds=60)
         assert not list(other.iterdir()) and page["history"][0]["paths"] > len(paths)
         token = page["preview_id"]
         first_binding, second_binding = page["destinations"]
