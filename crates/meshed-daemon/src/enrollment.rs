@@ -1,4 +1,5 @@
 //! folder-backup/7. Previews never provision a destination or create history.
+mod incoming;
 use crate::{
     backup::{SourceRecord, random_id, storage_key},
     ipc::ActorContext,
@@ -6,6 +7,7 @@ use crate::{
     provider::{Access, Provider},
     registry::{Registry, RegistryStore},
 };
+use incoming::Incoming;
 use meshed_core::{
     OperationContext, OperationId, ProcessGitRunner,
     backup::{
@@ -41,7 +43,7 @@ pub(crate) struct Review {
 /// Anonymous files belong to one review, including its client, revision and
 /// immutable source tips. The row index preserves offset-based cursors while
 /// keeping both retained state and random page reads bounded in memory.
-struct PreviewDetails {
+pub(crate) struct PreviewDetails {
     rows: BufWriter<File>,
     offsets: BufWriter<File>,
     bytes: u64,
@@ -126,12 +128,27 @@ impl PreviewDetails {
 }
 
 /// The complete selection is compared by path, mode, size and disposition.
-/// File contents are read only later, by capture. A missing tip is a pin too.
+/// When reviewing incoming changes, also pin local content and exact branches.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scope {
     inventory: [u8; 32],
     pub tip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming: Option<Incoming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<Replacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<[u8; 32]>,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replacement {
+    pub previous: [u8; 32],
+    pub paths: Vec<Vec<u8>>,
+    rule_files: BTreeSet<Vec<u8>>,
+    evidence: String,
 }
 
 pub(crate) async fn scan_scope(
@@ -140,6 +157,7 @@ pub(crate) async fn scan_scope(
     rules: ScanPolicy,
     history: &History,
     registry: &Registry,
+    replace: bool,
 ) -> Result<(Scope, SourcePermit, Inventory)> {
     let own = source_remotes(source).await?;
     if registry
@@ -150,7 +168,8 @@ pub(crate) async fn scan_scope(
         return Err(BackupError::Collision);
     }
     let tip = history.tip().await.map_err(|_| BackupError::Unverified)?;
-    tokio::task::spawn_blocking(move || {
+    let effective = rules.clone();
+    let (mut scope, permit, inv) = tokio::task::spawn_blocking(move || {
         let inv = scan_with_common(&permit.root, permit.common(), &rules)
             .map_err(|_| BackupError::UnsafePath)?;
         let mut inventory = Sha256::new();
@@ -170,8 +189,11 @@ pub(crate) async fn scan_scope(
             inventory.update(e.reason.as_str());
         }
         permit.recheck().map_err(|_| BackupError::Conflict)?;
-        Ok((
+        Ok::<_, BackupError>((
             Scope {
+                incoming: None,
+                replacement: None,
+                rules: None,
                 inventory: inventory.finalize().into(),
                 tip,
             },
@@ -180,7 +202,28 @@ pub(crate) async fn scan_scope(
         ))
     })
     .await
-    .map_err(|_| BackupError::Unavailable)?
+    .map_err(|_| BackupError::Unavailable)??;
+    if source.mode == SourceMode::Sync {
+        scope.rules = Some(History::rules_digest(&inv).map_err(|_| BackupError::Unverified)?);
+    }
+    if replace {
+        let proposed = history
+            .preview_exclusions(&inv)
+            .map_err(|_| BackupError::Unverified)?;
+        let evidence = history
+            .sync_evidence(&inv, &effective)
+            .await
+            .map_err(|_| BackupError::Unverified)?;
+        scope.replacement = Some(Replacement {
+            previous: proposed.previous,
+            paths: proposed.paths,
+            rule_files: proposed.rule_files,
+            evidence,
+        });
+        inv.recheck(&permit.root).map_err(|_| BackupError::Stale)?;
+        permit.recheck().map_err(|_| BackupError::Conflict)?;
+    }
+    Ok((scope, permit, inv))
 }
 
 struct Pending {
@@ -437,7 +480,10 @@ impl Enrollment {
             if &access != expected {
                 return Err(BackupError::Stale);
             }
-            if !access.missing && !review.before.bindings.contains_key(&id.0) {
+            if !access.missing
+                && !review.before.bindings.contains_key(&id.0)
+                && review.after.sources[&b.source_id.0].mode != SourceMode::Sync
+            {
                 self.provider.check_empty(profile, &b.location).await?;
             }
         }
@@ -466,6 +512,7 @@ impl Enrollment {
         let mut profiles = BTreeSet::new();
         let mut effects = vec![];
         let mut targets = None;
+        let mut reauthorize = false;
         match change {
             Change::Profile(input) => {
                 let mut p = self.provider.discover(input).await?;
@@ -473,6 +520,13 @@ impl Enrollment {
                 let old = before.profiles.get(&key);
                 p.revision = Revision(next(old.map_or(0, |p| p.revision.0))?);
                 if let Some(old) = old {
+                    reauthorize = crate::provider::replacing_grant(old, &p)?;
+                    if reauthorize {
+                        effects.push(
+                            "Replace destination credentials and recheck all bound locations."
+                                .into(),
+                        );
+                    }
                     for b in reg
                         .bindings
                         .values_mut()
@@ -480,7 +534,7 @@ impl Enrollment {
                     {
                         if old.owner != p.owner
                             || old.host != p.host
-                            || old.transport != p.transport
+                            || (!reauthorize && old.transport != p.transport)
                         {
                             return Err(BackupError::Conflict);
                         }
@@ -493,7 +547,25 @@ impl Enrollment {
                 profiles.insert(key.clone());
                 reg.profiles.insert(key, p);
             }
-            Change::Add {
+            Change::Upgrade { source_id } => {
+                let source = reg
+                    .sources
+                    .get_mut(&source_id.0)
+                    .ok_or(BackupError::Invalid)?;
+                if source.mode != SourceMode::Backup || source.common_dir.is_some() {
+                    return Err(BackupError::Conflict);
+                }
+                source.source.mode = SourceMode::Sync;
+                sources.insert(source_id.0.clone());
+                effects.push("Enable incoming edits and deletions from every configured branch. Preserve existing file history.".into());
+            }
+            Change::Synchronize {
+                path,
+                label,
+                exclusions,
+                destinations,
+            }
+            | Change::Add {
                 path,
                 label,
                 exclusions,
@@ -501,11 +573,19 @@ impl Enrollment {
             } => {
                 let key = unique(id, 0);
                 let claim = identify(&key, Path::new(path)).map_err(|_| BackupError::UnsafePath)?;
+                let mode = if matches!(change, Change::Synchronize { .. }) {
+                    if claim.common_dir.is_some() {
+                        return Err(BackupError::Conflict);
+                    }
+                    SourceMode::Sync
+                } else {
+                    SourceMode::Backup
+                };
                 let source = Source {
                     source_id: RootId(key.clone()),
                     label: label.clone(),
                     path: path.clone(),
-                    mode: SourceMode::Backup,
+                    mode,
                     exclusions: exclusions.clone(),
                     paused: false,
                 };
@@ -526,7 +606,9 @@ impl Enrollment {
                         common_dir,
                     },
                 );
-                effects.push("Enable backup. Remote access stays off.".into());
+                effects.push(if mode==SourceMode::Sync {
+                    "Enable sync. Incoming edits and deletions from any selected branch can change this folder and every copy. Git metadata stays in private Mesh storage. Remote file access stays off."
+                } else { "Enable backup. Remote access stays off." }.into());
                 targets = Some((key.clone(), destinations));
                 sources.insert(key);
             }
@@ -552,6 +634,7 @@ impl Enrollment {
                 if !reg.sources.contains_key(&source_id.0) {
                     return Err(BackupError::Invalid);
                 }
+                crate::sync_cycle::check_rebind(&self.owner, source_id)?;
                 reg.bindings.retain(|_, b| b.source_id != *source_id);
                 targets = Some((source_id.0.clone(), destinations));
                 sources.insert(source_id.0.clone());
@@ -567,6 +650,7 @@ impl Enrollment {
                 sources.insert(source_id.0.clone());
                 if matches!(change, Change::Detach { .. }) {
                     reg.sources.remove(&source_id.0);
+                    reg.sync_order.remove(&source_id.0);
                     reg.bindings.retain(|_, b| b.source_id != *source_id);
                     effects.push("Detach. Keep local history and all remote storage.".into());
                 } else {
@@ -586,6 +670,7 @@ impl Enrollment {
             if destinations.is_empty() || destinations.len() > 32 {
                 return Err(BackupError::Invalid);
             }
+            let mut ordered = Vec::new();
             for (i, d) in destinations.iter().enumerate() {
                 let p = reg
                     .profiles
@@ -613,6 +698,7 @@ impl Enrollment {
                     } else {
                         let mut b = existing.clone();
                         b.role = d.role;
+                        ordered.push(b.binding_id.clone());
                         if reg.bindings.insert(b.binding_id.0.clone(), b).is_some() {
                             return Err(BackupError::Collision);
                         }
@@ -620,14 +706,32 @@ impl Enrollment {
                     }
                 }
                 let name = unique(id, i + 1);
+                ordered.push(TargetId(name.clone()));
                 let location = match (&d.location, &p.account) {
                     (Some(l), _) => l.clone(),
+                    (None, Account::Github { .. }) if !self.provider.can_create(p) => {
+                        return Err(BackupError::AccessDenied);
+                    }
                     (None, Account::Github { .. }) => Location {
                         url: match p.transport {
-                            Transport::GithubCli => {
+                            Transport::GithubCli
+                            | Transport::Isolated {
+                                grant:
+                                    Grant {
+                                        git: GitIdentity::GithubHttps,
+                                        ..
+                                    },
+                            } => {
                                 format!("https://{}/{}/mesh-{name}.git", p.host, p.owner)
                             }
-                            Transport::Ssh { .. } => {
+                            Transport::Ssh { .. }
+                            | Transport::Isolated {
+                                grant:
+                                    Grant {
+                                        git: GitIdentity::Ssh { .. },
+                                        ..
+                                    },
+                            } => {
                                 format!("git@{}:{}/mesh-{name}.git", p.host, p.owner)
                             }
                             _ => return Err(BackupError::Invalid),
@@ -647,15 +751,23 @@ impl Enrollment {
                         location,
                         owner: p.owner.clone(),
                         access: AccessPolicy {
-                            private: true,
+                            private: matches!(p.account, Account::Github { .. }),
                             reviewed: d.reviewed,
                             readers: vec![p.owner.clone()],
                             incomplete: true,
                         },
                         remote_id: None,
-                        device_ref: crate::backup::REMOTE_DEVICE_REF.into(),
+                        device_ref: if reg.sources[&key].mode == SourceMode::Sync {
+                            "refs/heads/main"
+                        } else {
+                            crate::backup::REMOTE_DEVICE_REF
+                        }
+                        .into(),
                     },
                 );
+            }
+            if reg.sources[&key].mode == SourceMode::Sync {
+                reg.set_sync_order(&key, ordered)?;
             }
         }
         reg.check().map_err(|_| BackupError::Invalid)?;
@@ -672,7 +784,7 @@ impl Enrollment {
             held: 0,
             excluded: 0,
             history: false,
-            access: false,
+            access: reauthorize,
         };
         let mut details = PreviewDetails::new(&self.owner.state).map_err(|_| BackupError::Io)?;
         let mut local = vec![];
@@ -691,11 +803,14 @@ impl Enrollment {
             } else {
                 &reg.bindings
             };
-            let ids: Vec<_> = rows
+            let mut ids: Vec<_> = rows
                 .iter()
                 .filter(|(_, b)| b.source_id == s.source_id)
                 .map(|(id, _)| id.clone())
                 .collect();
+            if !stopping && let Some(order) = reg.sync_order.get(&key) {
+                ids = order.iter().map(|id| id.0.clone()).collect();
+            }
             for id in &ids {
                 profiles.insert(rows[id].profile_id.0.clone());
             }
@@ -705,14 +820,64 @@ impl Enrollment {
                     .extend(ids.iter().map(|id| before.bindings[id].clone()));
                 continue;
             }
+            if s.mode == SourceMode::Sync {
+                preview.access = true;
+                if ids.iter().any(|id| {
+                    !matches!(
+                        reg.profiles[&reg.bindings[id].profile_id.0].transport,
+                        Transport::Local | Transport::Isolated { .. }
+                    )
+                }) {
+                    return Err(BackupError::SignInRequired);
+                }
+            }
             let history = History::new(self.owner.state.join(format!("history-{key}")));
             let permit = self.owner.wait_for_source(&s.claim()).await?;
             let rules = policy(&reg, s)?;
             let limit = rules.byte_limit;
-            let (scope, permit, inv) = scan_scope(s, permit, rules, &history, &reg).await?;
-            drop(permit);
-
-            let mut expose = false;
+            let replace = s.mode == SourceMode::Sync && matches!(change, Change::Exclusions { .. });
+            let (mut scope, permit, inv) =
+                scan_scope(s, permit, rules, &history, &reg, replace).await?;
+            if let Some(update) = &scope.replacement {
+                preview.effects.push(format!(
+                    "Replace the exclusion policy at revision {}. Allow {} previously protected files. Only the exact listed paths become eligible. Active rules and all other restrictions remain in effect. Review paths and rule files with mesh backup details --preview {}.",
+                    reg.revision,update.paths.len(),id
+                ));
+                for (path, reason) in update
+                    .paths
+                    .iter()
+                    .map(|p| (p, "Allow this previously protected file"))
+                    .chain(
+                        update
+                            .rule_files
+                            .iter()
+                            .map(|p| (p, "Retained or current ignore rules")),
+                    )
+                {
+                    details
+                        .push(Detail {
+                            source_id: s.source_id.clone(),
+                            path: RelativePath::from_bytes(path),
+                            reason: reason.into(),
+                        })
+                        .map_err(|_| BackupError::Io)?;
+                }
+            }
+            let protected =
+                if s.mode == SourceMode::Sync && !replace && before.sources.contains_key(&key) {
+                    history
+                        .preview_exclusions(&inv)
+                        .map_err(|_| BackupError::Unverified)?
+                        .paths
+                } else {
+                    Vec::new()
+                };
+            let connected = s.mode == SourceMode::Sync
+                && matches!(
+                    change,
+                    Change::Synchronize { .. } | Change::Upgrade { .. } | Change::Rebind { .. }
+                );
+            let mut expose = matches!(change, Change::Upgrade { .. });
             for k in ids {
                 let b = reg.bindings.get_mut(&k).unwrap();
                 let p = &reg.profiles[&b.profile_id.0];
@@ -720,8 +885,8 @@ impl Enrollment {
                     .bindings
                     .get(&k)
                     .is_none_or(|old| old.profile_revision != b.profile_revision);
-                if changed {
-                    expose = true;
+                if changed || connected {
+                    expose |= changed;
                     let a = self.provider.inspect_binding(p, b).await?;
                     if !before.bindings.contains_key(&k) {
                         let proposed = matches!(p.account, Account::Github { .. })
@@ -729,13 +894,15 @@ impl Enrollment {
                         if proposed != a.missing {
                             return Err(BackupError::Collision);
                         }
-                        if !proposed {
+                        if !proposed && s.mode != SourceMode::Sync {
                             self.provider.check_empty(p, &b.location).await?;
                         }
                         preview.effects.push(format!(
                             "{} {}",
                             if proposed {
                                 "Create private repository"
+                            } else if s.mode == SourceMode::Sync {
+                                "Review incoming history before first sync from"
                             } else {
                                 "Use empty location"
                             },
@@ -756,6 +923,21 @@ impl Enrollment {
                 }
                 preview.bindings.push(b.clone());
             }
+            if connected {
+                let mut incoming = Incoming::new(&accesses, &reg);
+                incoming
+                    .inspect(
+                        self,
+                        &reg,
+                        &scope,
+                        &permit,
+                        &inv,
+                        Some((&mut preview, &mut details)),
+                    )
+                    .await?;
+                scope.incoming = Some(incoming);
+            }
+            drop(permit);
             if before.sources.contains_key(&key)
                 && expose
                 && let Some(tip) = scope.tip.clone()
@@ -785,7 +967,12 @@ impl Enrollment {
             scopes.insert(key, scope);
             for e in inv.entries() {
                 let e = e.map_err(|_| BackupError::Io)?;
-                match e.reason {
+                let reason = if protected.binary_search(&e.path).is_ok() {
+                    Reason::Excluded
+                } else {
+                    e.reason
+                };
+                match reason {
                     Reason::Directory => continue,
                     Reason::Include => {
                         preview.included += 1;
@@ -802,7 +989,7 @@ impl Enrollment {
                     .push(Detail {
                         source_id: s.source_id.clone(),
                         path: RelativePath::from_bytes(&e.path),
-                        reason: e.reason.as_str().into(),
+                        reason: reason.as_str().into(),
                     })
                     .map_err(|_| BackupError::Io)?;
             }

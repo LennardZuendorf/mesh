@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+meshed-config = { path = "../meshed-config" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

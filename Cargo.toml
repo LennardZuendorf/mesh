@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/meshed-core", "crates/meshed-cli", "crates/meshed-protocol", "crates/meshed-client", "crates/meshed-daemon", "crates/meshed-menu-bar"]
+members = ["crates/meshed-config", "crates/meshed-core", "crates/meshed-cli", "crates/meshed-protocol", "crates/meshed-client", "crates/meshed-daemon", "crates/meshed-menu-bar"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "Apache-2.0"

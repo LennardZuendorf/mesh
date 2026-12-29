@@ -89,7 +89,9 @@ pub(crate) fn destination_label(d: &Value) -> String {
 }
 
 pub(crate) fn backup_summary(backup: &Value, now: OffsetDateTime) -> String {
-    let saved = backup["saved_at"]
+    let pending = &backup["pending_save"];
+    let capture = if pending.is_object() { pending } else { backup };
+    let saved = capture["saved_at"]
         .as_i64()
         .and_then(|seconds| OffsetDateTime::from_unix_timestamp(seconds).ok());
     let mut parts = vec![];
@@ -101,28 +103,53 @@ pub(crate) fn backup_summary(backup: &Value, now: OffsetDateTime) -> String {
             age
         };
         parts.push(format!("Saved locally {when}"));
-    } else if backup["version"].is_string() {
+    } else if capture["version"].is_string() {
         parts.push("Save time unavailable".into());
     } else {
         parts.push("No local save".into());
     }
+    if let Some(id) = pending["version"].as_str() {
+        parts.push(format!("Pending version {id}"));
+    }
+    if let Some(label) = backup["sync_label"].as_str() {
+        parts.push(label.to_owned());
+    }
     if backup["problem"] == "monitoring_unavailable" {
         parts.push("Watcher unavailable, checking periodically".into());
+    } else if backup["problem"] == "branch_missing" {
+        parts.push("Branch missing, inspect the destination before resuming sync".into());
+    } else if backup["problem"] == "branch_rewritten" {
+        parts.push("Branch history changed, inspect the destination before resuming sync".into());
     } else if !backup["problem"].is_null() {
-        parts.push("Local save blocked".into());
+        parts.push(
+            if backup["sync"].is_string() {
+                "Sync blocked"
+            } else {
+                "Local save blocked"
+            }
+            .into(),
+        );
     } else if backup["pending"] == true {
-        parts.push("Local changes pending".into());
+        match backup["sync"].as_str() {
+            None => parts.push("Local changes pending".into()),
+            Some("idle") => parts.push("Sync pending".into()),
+            Some(_) => {} // The sync label already describes the pending work.
+        }
     }
-    if let Some(count) = backup["held"].as_u64()
+    if let Some(count) = capture["held"].as_u64()
         && count > 0
     {
         parts.push(format!("{count} held"));
     }
-    parts.push(backup["excluded"].as_u64().map_or_else(
+    parts.push(capture["excluded"].as_u64().map_or_else(
         || "Exclusions unknown".into(),
         |count| format!("{count} excluded"),
     ));
-    parts.push("Remote access off".into());
+    parts.push(if backup["sync"].is_string() {
+        "Remote file access off".into()
+    } else {
+        "Remote access off".into()
+    });
     if let Some(id) = backup["version"].as_str() {
         parts.push(format!("Local version {id}"));
     }
@@ -253,12 +280,35 @@ fn rows(
         let freshness = if stale { "Stale · " } else { "" };
         let mut line = if let Some(b) = &r.backup {
             let name = safe_label(Some(&b.label), &r.repository_id.0);
-            let saved = b
-                .saved_at
-                .and_then(|t| i64::try_from(t).ok())
-                .filter(|t| OffsetDateTime::from_unix_timestamp(*t).is_ok());
+            let timestamp = |value: Option<u64>| {
+                value
+                    .and_then(|t| i64::try_from(t).ok())
+                    .filter(|t| OffsetDateTime::from_unix_timestamp(*t).is_ok())
+            };
+            let saved = timestamp(b.saved_at);
             row["backup"] = json!({"label":name,"version":version(b.commit.as_deref()),"saved_at":saved,
                 "pending":b.pending,"held":b.held,"excluded":b.excluded,"problem":b.problem,"remote_access":false});
+            if let Some(p) = &b.pending_save
+                && let Some(id) = version(Some(&p.version))
+            {
+                row["backup"]["pending_save"] = json!({
+                    "version": id, "saved_at": timestamp(p.saved_at), "held": p.held, "excluded": p.excluded
+                });
+            }
+            if let Some(sync) = &b.sync {
+                row["backup"]["sync"] = json!(sync);
+                row["backup"]["sync_label"] = json!(sync.label());
+                if !matches!(
+                    sync,
+                    meshed_protocol::backup::SyncStatus::Idle
+                        | meshed_protocol::backup::SyncStatus::Pending
+                ) {
+                    details.push(format!(
+                        "  Inspect changes · mesh sync review {}",
+                        r.repository_id.0
+                    ));
+                }
+            }
             let state = if r.state == State::Synchronized {
                 "Verified".to_owned()
             } else {
@@ -269,9 +319,13 @@ fn rows(
             } else {
                 format!("{name} ({})", r.repository_id.0)
             };
-            if b.held > 0 || b.excluded.is_some_and(|count| count > 0) {
+            let capture = row["backup"].get("pending_save").unwrap_or(&row["backup"]);
+            if capture["held"].as_u64().unwrap_or(0) > 0
+                || capture["excluded"].as_u64().unwrap_or(0) > 0
+            {
+                let command = if b.sync.is_some() { "sync" } else { "backup" };
                 details.push(format!(
-                    "  View files · mesh backup issues {}",
+                    "  View files · mesh {command} issues {}",
                     r.repository_id.0
                 ));
             }
@@ -279,6 +333,7 @@ fn rows(
             let activity = match r.phase {
                 _ if !connected => "",
                 Phase::Committing => "Saving locally | ",
+                Phase::Pushing if b.sync.is_some() => "Sending changes | ",
                 Phase::Pushing => "Sending backup | ",
                 Phase::Verifying => "Checking destination | ",
                 Phase::Queued => "Save queued | ",
@@ -457,6 +512,83 @@ mod tests {
         assert!(empty.data["sequence"].is_null());
         assert!(empty.data["aggregate"].is_null());
         assert!(!empty.human.contains("No registered"));
+    }
+
+    #[test]
+    fn incoming_review_and_push_are_distinct_from_local_edits() {
+        let mut data = json!({
+            "sequence":43,"registry_revision":42,"aggregate":"blocked","paused":false,
+            "repositories":[{"repository_id":"notes","phase":"idle","state":"blocked",
+                "backup":{"label":"Notes","sync":"deletion","held":0,"excluded":0,"pending":true},
+                "destinations":[]}]
+        });
+        let render = |data: &serde_json::Value| {
+            let snapshot: StatusSnapshotV1 = serde_json::from_value(data.clone()).unwrap();
+            super::snapshot(Some(&snapshot), true, None).unwrap().human
+        };
+        let review = render(&data);
+        assert!(review.contains("Review incoming deletions"), "{review}");
+        assert!(!review.contains("Local changes pending"), "{review}");
+        assert!(review.contains("Remote file access off"), "{review}");
+        let entry = &mut data["repositories"][0];
+        entry["backup"]["sync"] = json!("idle");
+        entry["phase"] = json!("pushing");
+        entry["state"] = json!("running");
+        data["aggregate"] = json!("running");
+        let push = render(&data);
+        assert!(push.contains("Sending changes"), "{push}");
+        assert!(push.contains("Sync pending"), "{push}");
+        data["repositories"][0]["backup"]["sync"] = json!("pending");
+        let stale = render(&data);
+        assert!(stale.contains("Sync pending") && !stale.contains("Local changes saved"));
+    }
+
+    #[test]
+    fn offline_capture_is_recoverable_before_the_first_commit() {
+        let mut data = json!({
+            "sequence":43,"registry_revision":42,"aggregate":"pending","paused":false,
+            "repositories":[{"repository_id":"notes","phase":"idle","state":"pending",
+                "backup":{"label":"Notes","sync":"pending","held":0,"excluded":0,"pending":true,
+                    "pending_save":{"version":"c".repeat(64),"saved_at":200,"held":2,"excluded":3}},
+                "destinations":[]}]
+        });
+        let render = |data: &serde_json::Value| {
+            let snapshot: StatusSnapshotV1 = serde_json::from_value(data.clone()).unwrap();
+            super::snapshot(Some(&snapshot), true, None).unwrap()
+        };
+        let first = render(&data);
+        assert!(
+            first
+                .human
+                .contains(&format!("Pending version {}", "c".repeat(64))),
+            "{}",
+            first.human
+        );
+        assert!(first.human.contains("2 held") && !first.human.contains("No local save"));
+        let row = &first.data["repositories"][0]["backup"];
+        assert!(row["version"].is_null());
+        assert_eq!(row["pending_save"]["saved_at"], 200);
+        assert!(first.human.contains("3 excluded"));
+        assert!(first.human.contains("mesh sync issues notes"));
+        data["repositories"][0]["backup"]["commit"] = json!("d".repeat(40));
+        let next = render(&data);
+        assert!(
+            next.human
+                .contains(&format!("Local version {}", "d".repeat(40)))
+        );
+        assert!(next.human.contains("Pending version"));
+    }
+
+    #[test]
+    fn backup_summary_reports_branch_inspection() {
+        for (error, action) in [
+            ("branch_rewritten", "history changed"),
+            ("branch_missing", "missing"),
+        ] {
+            let status = json!({"problem":error});
+            let line = super::backup_summary(&status, time::OffsetDateTime::UNIX_EPOCH);
+            assert!(line.contains(action) && line.contains("inspect the destination"));
+        }
     }
 
     #[test]

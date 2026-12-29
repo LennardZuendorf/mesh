@@ -106,9 +106,21 @@ fn legacy_uncertain() -> bool {
 struct Data {
     version: u8,
     records: Vec<Record>,
+    // Decisions finish in the source manifest. Only the binding belongs
+    // here, never the contents of a proposed file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<DecisionKey>,
     #[serde(default)]
     recovery_required: bool,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionKey {
+    client: ClientId,
+    key: IdempotencyKey,
+    payload: String,
+}
+
 pub enum Begin {
     New(OperationSnapshot),
     Existing(OperationSnapshot),
@@ -134,6 +146,7 @@ impl OperationStore {
             data: Data {
                 version: 2,
                 records: Vec::new(),
+                decisions: Vec::new(),
                 recovery_required: false,
             },
             poisoned: false,
@@ -166,6 +179,15 @@ impl OperationStore {
         let legacy = data.version == 1;
         let mut ids = std::collections::HashSet::new();
         let mut keys = std::collections::HashSet::new();
+        for binding in &data.decisions {
+            if validate_key(&binding.client, &binding.key).is_err()
+                || binding.payload.len() != 64
+                || !binding.payload.bytes().all(|b| b.is_ascii_hexdigit())
+                || !keys.insert((binding.client.0.clone(), binding.key.0.clone()))
+            {
+                return Err(ApiErrorV1::Internal);
+            }
+        }
         for record in &mut data.records {
             if !ids.insert(record.operation.operation_id.0.clone())
                 || !keys.insert((record.client.0.clone(), record.key.0.clone()))
@@ -240,6 +262,52 @@ impl OperationStore {
         store.persist()?;
         Ok(store)
     }
+    fn decision(&self, client: &ClientId, key: &IdempotencyKey) -> Option<&str> {
+        self.data
+            .decisions
+            .iter()
+            .find(|d| &d.client == client && &d.key == key)
+            .map(|d| d.payload.as_str())
+    }
+
+    /// Reserve before handing off to the source runner. Exact retries may
+    /// resume an interrupted write or replay a completed source receipt.
+    pub(crate) fn reserve_decision(
+        &mut self,
+        client: &ClientId,
+        key: &IdempotencyKey,
+        payload: String,
+    ) -> Result<(), ApiErrorV1> {
+        if self.poisoned || self.data.recovery_required {
+            return Err(ApiErrorV1::Internal);
+        }
+        validate_key(client, key)?;
+        if let Some(previous) = self.decision(client, key) {
+            return if previous == payload {
+                Ok(())
+            } else {
+                Err(ApiErrorV1::IdempotencyConflict)
+            };
+        }
+        if self
+            .data
+            .records
+            .iter()
+            .any(|r| &r.client == client && &r.key == key)
+        {
+            return Err(ApiErrorV1::IdempotencyConflict);
+        }
+        let mut candidate = self.data.clone();
+        candidate.decisions.push(DecisionKey {
+            client: client.clone(),
+            key: key.clone(),
+            payload,
+        });
+        check_capacity(&candidate)?;
+        self.data = candidate;
+        self.persist()
+    }
+
     pub fn replay(
         &self,
         client: &ClientId,
@@ -248,6 +316,9 @@ impl OperationStore {
     ) -> Result<Option<OperationSnapshot>, ApiErrorV1> {
         if self.poisoned {
             return Err(ApiErrorV1::Internal);
+        }
+        if self.decision(client, key).is_some() {
+            return Err(ApiErrorV1::IdempotencyConflict);
         }
         match self
             .data
@@ -281,8 +352,9 @@ impl OperationStore {
         if self.poisoned {
             return Err(ApiErrorV1::Internal);
         }
-        if client.0.is_empty() || client.0.len() > 256 || key.0.is_empty() || key.0.len() > 256 {
-            return Err(ApiErrorV1::InvalidRequest);
+        validate_key(client, key)?;
+        if self.decision(client, key).is_some() {
+            return Err(ApiErrorV1::IdempotencyConflict);
         }
         if let Some(record) = self
             .data
@@ -860,6 +932,13 @@ fn validate_file(meta: &fs::Metadata) -> Result<(), ApiErrorV1> {
         || meta.nlink() != 1
     {
         return Err(ApiErrorV1::Internal);
+    }
+    Ok(())
+}
+
+fn validate_key(client: &ClientId, key: &IdempotencyKey) -> Result<(), ApiErrorV1> {
+    if client.0.is_empty() || client.0.len() > 256 || key.0.is_empty() || key.0.len() > 256 {
+        return Err(ApiErrorV1::InvalidRequest);
     }
     Ok(())
 }

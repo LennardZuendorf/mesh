@@ -26,6 +26,7 @@ fn invoke_binary(exe: &str, home: &Path, args: &str, code: i32) -> String {
 const ACTIONS: &[&str] = &[
     "status show",
     "status watch",
+    "destination setup",
     "repo list",
     "repo show",
     "repo pause",
@@ -69,6 +70,7 @@ fn incomplete_groups_offer_children_without_assuming_an_action() {
     let dir = tempfile::tempdir().unwrap();
     for (group, children) in [
         ("status", "show watch"),
+        ("destination", "list setup preview apply"),
         ("repo", "list show pause enroll destination"),
         ("repo enroll", "preview"),
         ("repo destination", "preview"),

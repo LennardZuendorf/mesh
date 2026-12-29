@@ -178,3 +178,39 @@ test('local and last verified versions remain distinct even at the same age', as
   const save = { ...repo, backup: { ...repo.backup, version: old } };
   assert.ok(statusAnnouncement({ repositories: [save] }, before).includes(old));
 });
+
+test('pending saves are recoverable before the first local commit and stay distinct afterward', () => {
+  const pendingSave = { version: 'a'.repeat(64), held: 2, excluded: 3, savedAtMs: 1000 };
+  const backup = { sync: 'Sync pending', pending: true, pendingSave };
+  const repo = { name: 'Notes', key: 'id', backup, destinations: [], enabledCount: 0 };
+  const summary = repositorySummary(repo, 61000);
+  assert.match(summary, /Saved locally 1m ago/);
+  assert.ok(summary.includes('Pending version ' + pendingSave.version));
+  assert.ok(summary.includes('3 excluded'));
+  assert.match(summary, /2 held/);
+  assert.doesNotMatch(summary, /No local save/);
+  const old = { ...repo, backup: { ...backup, version: 'b'.repeat(40), held: 8 } };
+  const next = { ...old, backup: { ...old.backup, pendingSave: { ...pendingSave, version: 'c'.repeat(64) } } };
+  const model = item => ({ connected: true, aggregate: 'Pending', attentionCount: 1, repositories: [item] });
+  const line = statusAnnouncement(model(next), model(old));
+  assert.ok(line.includes('Pending version ' + 'c'.repeat(64)));
+  assert.ok(line.includes('Local version ' + old.backup.version));
+  assert.doesNotMatch(line, /8 held/);
+});
+
+test('incoming reviews stay distinct from local edits and are announced when attention is unchanged', () => {
+  const snapshot = sync => ({ connected: true, aggregate: 'Blocked', attentionCount: 1,
+    repositories: [{ key: 'id', name: 'Notes', state: 'Blocked', phase: 'Idle',
+      enabledCount: 1, destinations: [], backup: { pending: true, sync } }] });
+  const conflict = snapshot('Resolve conflicting edits');
+  const deletion = snapshot('Review incoming deletions');
+  const row = deletion.repositories[0];
+  const summary = repositorySummary(row);
+  assert.match(summary, /Review incoming deletions/);
+  assert.doesNotMatch(summary, /Local changes pending/);
+  assert.match(summary, /Remote file access off/);
+  assert.match(statusAnnouncement(deletion, conflict), /Notes.*Review incoming deletions/);
+  assert.match(statusAnnouncement(deletion, { ...conflict, aggregate: 'Running', attentionCount: 0 }), /Notes.*Review incoming deletions/);
+  assert.equal(statusAnnouncement(deletion, deletion), null);
+  assert.match(repositorySummary({ ...row, phase: 'Pushing' }), /Sending changes/);
+});

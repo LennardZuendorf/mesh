@@ -265,7 +265,7 @@ impl RestoreRequest<'_> {
             return Err(BackupError::Unverified);
         }
         GitGuard::inspect(record, &plan).await?;
-        plan.verify_result(&source.root, &recovery)
+        plan.verify_in_place_result(&source.root, &recovery)
             .map_err(|_| BackupError::Conflict)?;
         source.recheck().map_err(|_| BackupError::Conflict)?;
         owner
@@ -556,7 +556,8 @@ impl Activation {
         {
             return Err(BackupError::Unsupported);
         }
-        let rules = policy(&registry, record)?;
+        let mut rules = policy(&registry, record)?;
+        let sync = record.mode == meshed_protocol::backup::SourceMode::Sync;
         let history = History::new(owner.state.join(format!("history-{}", record.source_id.0)));
         let tip = history
             .tip()
@@ -567,8 +568,16 @@ impl Activation {
         // the blocking worker keeps exclusion until inventory work ends.
         let (source, runner, rules, opened, inventory, plan) =
             tokio::task::spawn_blocking(move || {
-                let inventory = scan_with_common(&source.root, source.common(), &rules)
+                let mut inventory = scan_with_common(&source.root, source.common(), &rules)
                     .map_err(|_| BackupError::UnsafePath)?;
+                if sync
+                    && history
+                        .retain_exclusions(&inventory, &mut rules)
+                        .map_err(|_| BackupError::Unverified)?
+                {
+                    inventory = scan_with_common(&source.root, source.common(), &rules)
+                        .map_err(|_| BackupError::UnsafePath)?;
+                }
                 opened
                     .tree
                     .restrict(&inventory, &rules.exclusions)
@@ -710,6 +719,33 @@ impl Activation {
         let tx = self
             .inspect_restore(review.registry.clone(), review.selection.clone(), opened)
             .await?;
+        // A restore commits local changes. Require a fresh complete
+        // observation under the same leases used by the restore transaction.
+        let id = &review.selection.source;
+        if review.registry.sources[&id.0].mode == meshed_protocol::backup::SourceMode::Sync {
+            let targets = review
+                .registry
+                .sync_targets(id)
+                .map_err(|_| BackupError::Invalid)?;
+            let delivery = crate::delivery::Delivery::new(
+                self.enrollment.owner.clone(),
+                self.enrollment.provider.clone(),
+                self.permits.clone(),
+            );
+            let inputs = delivery
+                .fetch_inputs(&tx.runner, &tx.source, id, &targets)
+                .await?;
+            if inputs.unapproved()
+                || inputs.tips().iter().any(|tip| tip != &review.tip)
+                || inputs.tips().len() != targets.len()
+            {
+                self.refresh
+                    .lock()
+                    .map_err(|_| BackupError::Unavailable)?
+                    .insert(id.clone());
+                return Err(BackupError::Stale);
+            }
+        }
         if review.plan != tx.plan
             || review.tip != tx.tip
             || review.git != tx.git
@@ -874,7 +910,7 @@ impl RestoreWork {
         if !save.changed
             || self
                 .plan
-                .verify_result(&self.source.root, &recovery)
+                .verify_in_place_result(&self.source.root, &recovery)
                 .is_err()
         {
             evidence["phase"] = json!("conflict");

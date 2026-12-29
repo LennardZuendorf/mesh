@@ -1,4 +1,4 @@
-//! Local capture only. Notifications mark a source dirty. They never supply
+//! Capture and reconciliation. Notifications mark a source dirty. They never supply
 //! the paths to read, the owner, or proof that a file has been deleted.
 use crate::{
     backup::{SourceRecord, write_save},
@@ -58,6 +58,7 @@ pub struct CaptureStatus {
     pub running: bool,
     pub error: Option<BackupError>,
     pub tip: Option<String>,
+    pub completed_empty: bool,
     pub excluded: Option<u64>,
 }
 
@@ -67,6 +68,7 @@ struct Slot {
     running: bool,
     error: Option<BackupError>,
     tip: Option<String>,
+    completed_empty: bool,
     excluded: Option<u64>,
     restart_watch: bool,
     fallback: Option<Instant>,
@@ -75,6 +77,7 @@ struct Slot {
 pub struct CaptureQueue {
     owner: Ownership,
     slots: Mutex<HashMap<RootId, Slot>>,
+    delivery: Option<Arc<crate::delivery::Delivery>>,
     wake: Notify,
 }
 
@@ -83,7 +86,18 @@ impl CaptureQueue {
         Self {
             owner,
             slots: Mutex::default(),
+            delivery: None,
             wake: Notify::new(),
+        }
+    }
+
+    pub(crate) fn with_delivery(
+        owner: Ownership,
+        delivery: Arc<crate::delivery::Delivery>,
+    ) -> Self {
+        Self {
+            delivery: Some(delivery),
+            ..Self::new(owner)
         }
     }
 
@@ -121,6 +135,7 @@ impl CaptureQueue {
                 .error
                 .or(slot.fallback.map(|_| BackupError::MonitoringUnavailable)),
             tip: slot.tip.clone(),
+            completed_empty: slot.completed_empty,
             excluded: slot.excluded,
         }
     }
@@ -169,8 +184,11 @@ impl CaptureQueue {
         }
         slot.error = result.as_ref().err().copied();
         slot.excluded = result.as_ref().ok().map(|(_, n)| *n);
+        slot.completed_empty = result
+            .as_ref()
+            .is_ok_and(|(save, _)| save.commit.is_empty() && save.held.is_empty());
         if let Ok((save, _)) = &result {
-            slot.tip = Some(save.commit.clone());
+            slot.tip = (!save.commit.is_empty()).then(|| save.commit.clone());
         } else if slot.error == Some(BackupError::Conflict) {
             let now = Instant::now();
             slot.pending.get_or_insert((now, now + QUIET));
@@ -210,6 +228,30 @@ impl CaptureQueue {
                 std::io::ErrorKind::WouldBlock => BackupError::Conflict,
                 _ => BackupError::IdentityMismatch,
             })?;
+        if source.mode == meshed_protocol::backup::SourceMode::Sync {
+            // Large inventories and journal fsyncs must not stall IPC. Keep the
+            // descriptors in the worker until the last write, even on shutdown.
+            let delivery = self.delivery.clone().ok_or(BackupError::Unavailable)?;
+            let owner = self.owner.clone();
+            let id = id.clone();
+            return tokio::task::spawn_blocking(move || {
+                let cycle = crate::sync_cycle::Cycle {
+                    owner: &owner,
+                    runner: &runner,
+                    permit: &permit,
+                    registry: &registry,
+                    source: &registry.sources[&id.0],
+                    delivery: &delivery,
+                    history: &history,
+                };
+                tokio::runtime::Handle::current().block_on(cycle.run())
+            })
+            .await
+            .map_err(|_| BackupError::Unavailable)?;
+        }
+        if self.delivery.is_some() {
+            return Err(BackupError::AccessDenied);
+        }
         let rules = policy(&registry, source)?;
         let (permit, inventory) = tokio::task::spawn_blocking(move || {
             let inventory = scan_with_common(&permit.root, permit.common(), &rules)?;
@@ -316,10 +358,15 @@ impl CaptureQueue {
                     } else {
                         None
                     };
-                    let active = |id: &RootId| reg.sources.get(&id.0).is_some_and(|s| !s.paused);
+                    let enabled = |s: &SourceRecord| {
+                        !s.paused
+                            && (self.delivery.is_none()
+                                || s.mode == meshed_protocol::backup::SourceMode::Sync)
+                    };
+                    let active = |id: &RootId| reg.sources.get(&id.0).is_some_and(enabled);
                     watchers.retain(|id, _| active(id));
                     self.slots.lock().unwrap().retain(|id, _| active(id));
-                    for source in reg.sources.values().filter(|s| !s.paused) {
+                    for source in reg.sources.values().filter(|s| enabled(s)) {
                         let id = &source.source_id;
                         let (restart, fallback) = {
                             let mut slots = self.slots.lock().unwrap();
@@ -391,7 +438,11 @@ impl CaptureQueue {
 
 #[cfg(test)]
 #[path = "../tests/fixtures/backup.rs"]
-mod fixture;
+pub(crate) mod fixture;
+
+#[cfg(test)]
+#[path = "../tests/fixtures/branch_watch.rs"]
+mod branch_watch;
 
 #[cfg(test)]
 mod tests {

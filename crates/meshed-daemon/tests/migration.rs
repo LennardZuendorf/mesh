@@ -125,3 +125,121 @@ async fn preview_never_creates_or_deletes_probe_refs() {
             .collect::<Vec<_>>()
     );
 }
+
+#[tokio::test]
+async fn connected_migration_refuses_before_using_personal_git() {
+    use meshed_daemon::{
+        migration::{CoreValidator, preview_v1},
+        registry::{RegistryError, Repository, Target, TargetValidator},
+    };
+    // Trace only disposable Git commands in a child with transport disabled.
+    // Even an attempted query using this personal configuration is a failure.
+    if std::env::var_os("MESH_MIGRATION_FIXTURE").is_none() {
+        let home = common::short_tempdir();
+        let work = home.path().join("work");
+        fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-b", "main"]);
+        git(
+            &work,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
+        fs::write(
+            home.path().join(".gitconfig"),
+            "[credential]\n helper = !touch \"$HOME/helper-ran\"\n",
+        )
+        .unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "connected_migration_refuses_before_using_personal_git",
+            ])
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("MESH_MIGRATION_FIXTURE", "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TRACE", home.path().join("trace"))
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("SSH_AUTH_SOCK", home.path().join("personal-agent"))
+            .status()
+            .unwrap();
+        assert!(child.success());
+        assert!(!home.path().join("helper-ran").exists());
+        assert!(
+            !home.path().join("trace").exists(),
+            "unexpected legacy Git invocation"
+        );
+        return;
+    }
+    let dir = std::env::current_dir().unwrap();
+    let work = dir.join("work");
+    let lease = meshed_core::acquire_lock(&dir.join("runner.lock"))
+        .unwrap()
+        .unwrap();
+    let context = meshed_core::OperationContext {
+        operation_id: meshed_core::OperationId("preview".into()),
+        cancellation: CancellationToken::new(),
+    };
+    let validator = CoreValidator {
+        state_dir: &dir,
+        lease: &lease,
+        context: &context,
+    };
+    let repo = Repository {
+        source: work.to_str().unwrap().into(),
+        common_dir: work.join(".git").to_str().unwrap().into(),
+        branch: "main".into(),
+        commit_message: "chore: sync".into(),
+        groups: vec![],
+        command_timeout_seconds: 35,
+        ssh_auth_sock: None,
+        paused: true,
+        sync_mode: "legacy".into(),
+        targets: vec![],
+    };
+    for url in [
+        "https://example.invalid/x.git",
+        "ssh://git@example.invalid/x.git",
+        "git@example.invalid:x.git",
+    ] {
+        let input = serde_json::json!({"version":1,"repos":[{
+            "id":"notes","path":work,"branch":"main","commitMessage":"chore: sync",
+            "remotes":[{"name":"origin","url":dir.join("local.git")},{"name":"mirror","url":url}]
+        }]});
+        meshed_core::config::validate_config(input.clone()).unwrap();
+        assert!(matches!(
+            preview_v1(
+                &serde_json::to_vec(&input).unwrap(),
+                "notes",
+                &Registry::default(),
+                0,
+                &dir,
+                &lease,
+                &context
+            )
+            .await,
+            Err(RegistryError::Validation)
+        ));
+        let target = Target {
+            id: "mirror".into(),
+            url: url.into(),
+            enabled: true,
+            target_ref: "refs/heads/main".into(),
+            checkpoint_namespace: "refs/meshed/checkpoints".into(),
+        };
+        assert!(matches!(
+            validator.validate(&repo, &[target]).await,
+            Err(RegistryError::Validation)
+        ));
+    }
+}

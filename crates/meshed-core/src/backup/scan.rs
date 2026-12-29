@@ -308,7 +308,9 @@ fn safe_link(text: &[u8]) -> bool {
 // Keep each raw sibling alongside its folded key. Sorting makes all
 // collisions adjacent, even when they span private runs. No alias group
 // needs to fit in memory and we never descend into an ambiguous directory.
-fn siblings(dir: &File) -> io::Result<impl Iterator<Item = io::Result<(Vec<u8>, bool)>> + use<>> {
+pub(super) fn siblings(
+    dir: &File,
+) -> io::Result<impl Iterator<Item = io::Result<(Vec<u8>, bool)>> + use<>> {
     let mut listing = Directory::new(dir)?;
     let mut names = super::history::Distinct::default();
     while let Some(child) = listing.next()? {
@@ -339,13 +341,44 @@ fn siblings(dir: &File) -> io::Result<impl Iterator<Item = io::Result<(Vec<u8>, 
     }))
 }
 
+fn checked_link(parent: &File, child: &[u8], stamp: Stamp) -> io::Result<Vec<u8>> {
+    let bytes = link(parent, child)?;
+    if bytes.len() as u64 != stamp.size || !safe_link(&bytes) || stat(parent, child)? != stamp {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+pub(super) struct RestoreLeaf {
+    pub(super) identity: (u64, u64),
+    pub(super) target: Option<Vec<u8>>,
+    pub(super) directory: bool,
+}
+
+/// Read the entry itself, even when a relative target is dangling in staging.
+/// A rename during readlinkat invalidates both the target and its identity.
+pub(super) fn restore_leaf(parent: &File, child: &[u8]) -> io::Result<Option<RestoreLeaf>> {
+    let Some(stamp) = optional(stat(parent, child))? else {
+        return Ok(None);
+    };
+    if (!stamp.dir() && stamp.links != 1) || stamp.dev != parent.metadata()?.dev() {
+        return Err(invalid());
+    }
+    let target = match stamp.git_mode() {
+        0o120000 => Some(checked_link(parent, child, stamp)?),
+        0o100644 | 0o100755 | 0o040000 => None,
+        _ => return Err(invalid()),
+    };
+    Ok(Some(RestoreLeaf {
+        identity: (stamp.dev, stamp.ino),
+        directory: stamp.dir(),
+        target,
+    }))
+}
+
 fn copy_checked(parent: &File, child: &[u8], stamp: Stamp, to: &mut File) -> io::Result<()> {
     if stamp.git_mode() == 0o120000 {
-        let data = link(parent, child)?;
-        if data.len() as u64 != stamp.size || !safe_link(&data) {
-            return Err(invalid());
-        }
-        to.write_all(&data)?;
+        to.write_all(&checked_link(parent, child, stamp)?)?;
     } else {
         let mut file = open(parent, child, false)?;
         stamp.check(&file)?;
@@ -364,6 +397,20 @@ impl Entry {
     // A directory probe ending in "/" can match a wildcard even though
     // Git re-includes some children. Check those filenames against the
     // saved rules individually. Explicit exclusions always block a subtree.
+    /// Parent timestamps change when a sibling is installed. Parent identity
+    /// and the complete leaf stamp must remain stable throughout the batch.
+    pub(super) fn held_stamp(&self) -> io::Result<Option<Vec<u8>>> {
+        let Some(stamp) = self.stamp else {
+            return Ok(None);
+        };
+        let parents = self
+            .parents
+            .iter()
+            .map(|p| (p.dev, p.ino))
+            .collect::<Vec<_>>();
+        Ok(Some(serde_json::to_vec(&(self.reason, stamp, parents))?))
+    }
+
     pub(super) fn blocks_history(&self) -> bool {
         self.reason.excluded() && !(self.entered && self.reason == Reason::Ignored)
     }
@@ -385,6 +432,7 @@ impl Entry {
 }
 
 mod recovery;
+pub(super) use recovery::RetainedRules;
 
 pub struct Inventory {
     root: Stamp,
@@ -423,6 +471,13 @@ impl ProposedRules {
             io::copy(&mut file, &mut File::create(target)?)?;
         } else {
             fs::remove_file(target)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_eligible(&self, paths: &[Vec<u8>]) -> io::Result<()> {
+        if !Inventory::ignored_at(self.0.path(), paths)?.is_empty() {
+            return Err(invalid());
         }
         Ok(())
     }

@@ -7,6 +7,8 @@ pub mod legacy;
 pub mod locks;
 pub mod ownership;
 pub mod preflight;
+pub mod source;
+pub mod sync;
 pub mod targets;
 pub mod types;
 

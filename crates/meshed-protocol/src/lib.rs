@@ -371,7 +371,16 @@ pub fn decode_request(bytes: &[u8]) -> Result<RequestV1, ApiErrorV1> {
     ) {
         return Err(ApiErrorV1::UnsupportedCommand);
     }
-    serde_json::from_value(value).map_err(|_| ApiErrorV1::InvalidRequest)
+    let request: RequestV1 =
+        serde_json::from_value(value).map_err(|_| ApiErrorV1::InvalidRequest)?;
+    // Historical records remain decodable. Old clients cannot acknowledge incoming changes.
+    if matches!(
+        request.command,
+        CommandV1::Backup(backup::BackupCommand::Preview(backup::Change::Add { .. }))
+    ) {
+        return Err(ApiErrorV1::UnsupportedCommand);
+    }
+    Ok(request)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

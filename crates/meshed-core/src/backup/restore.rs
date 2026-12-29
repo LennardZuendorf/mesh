@@ -18,6 +18,8 @@ use std::{
     path::Path,
 };
 
+mod subtree;
+
 pub type RestoreError = io::Error;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -35,6 +37,8 @@ pub struct Progress {
 struct Fingerprint {
     mode: u32,
     sha256: [u8; 32],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -44,6 +48,8 @@ pub struct Edit {
     pub change: String,
     before: Option<Fingerprint>,
     after: Option<Fingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<Pin>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,7 +135,13 @@ fn outside(path: &Path) -> io::Result<(File, CString)> {
 
 /// Both operations preserve any competing write. A missing platform primitive
 /// never falls back to overwrite or a check followed by unlink.
-fn transfer(from: &File, old: &CStr, to: &File, new: &CStr, exchange: bool) -> io::Result<()> {
+pub(super) fn transfer(
+    from: &File,
+    old: &CStr,
+    to: &File,
+    new: &CStr,
+    exchange: bool,
+) -> io::Result<()> {
     // SAFETY: names live through the syscall. Both directories remain open.
     #[cfg(target_os = "macos")]
     let status = unsafe {
@@ -177,7 +189,11 @@ async fn write_object(
     dir: &File,
     child: &CStr,
 ) -> io::Result<()> {
+    if (obj.mode == 0o120000) != obj.link.is_some() {
+        return Err(invalid());
+    }
     if let Some(target) = &obj.link {
+        super::read::validate_link(target)?;
         let target = CString::new(target.as_slice()).map_err(|_| invalid())?;
         // SAFETY: the target is validated relative text; symlinkat refuses existing entries.
         if unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), child.as_ptr()) } != 0 {
@@ -289,15 +305,32 @@ fn digest(mut input: impl Read, mode: u32) -> io::Result<Fingerprint> {
     Ok(Fingerprint {
         mode,
         sha256: hash.finalize().into(),
+        members: Vec::new(),
     })
 }
 
-fn preimage(dir: &File, leaf: &CStr) -> io::Result<Option<Fingerprint>> {
-    let file = match open_at(dir, leaf, libc::O_RDONLY) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+fn preimage(
+    dir: &File,
+    leaf: &CStr,
+    expected: &Option<Fingerprint>,
+) -> io::Result<Option<Fingerprint>> {
+    let Some(entry) = super::scan::restore_leaf(dir, leaf.to_bytes())? else {
+        return Ok(None);
     };
+    if entry.directory {
+        let expected = expected
+            .as_ref()
+            .filter(|f| f.mode == subtree::DIRECTORY && !f.members.is_empty())
+            .ok_or_else(invalid)?;
+        return subtree::read(&directory(dir, leaf)?, &expected.members).map(Some);
+    }
+    if let Some(link) = entry.target {
+        return digest(link.as_slice(), 0o120000).map(Some);
+    }
+    let file = open_at(dir, leaf, libc::O_RDONLY)?;
+    if identity(&file)? != entry.identity {
+        return Err(invalid());
+    }
     let m = file.metadata()?;
     if !m.is_file() || m.nlink() != 1 || m.dev() != dir.metadata()?.dev() {
         return Err(invalid());
@@ -320,7 +353,7 @@ fn preimage(dir: &File, leaf: &CStr) -> io::Result<Option<Fingerprint>> {
 fn check_edit(root: &File, edit: &Edit) -> io::Result<()> {
     validate(&edit.path)?;
     match parent(root, &edit.path, false) {
-        Ok((dir, leaf)) if preimage(&dir, &leaf)? == edit.before => Ok(()),
+        Ok((dir, leaf)) if preimage(&dir, &leaf, &edit.before)? == edit.before => Ok(()),
         Err(e) if edit.before.is_none() && e.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err(invalid()),
     }
@@ -331,6 +364,24 @@ pub async fn preview_in_place(
     root: &File,
     inventory: &Inventory,
     path: Option<&[u8]>,
+) -> io::Result<RestorePlan> {
+    let mut plan = preview_guarded(tree, root, inventory, path, &Default::default(), false).await?;
+    let pins = plan.pins(root)?;
+    for (edit, pin) in plan.edits.iter_mut().zip(pins.0) {
+        edit.pin = Some(pin);
+    }
+    Ok(plan)
+}
+
+/// A sync leaves unrelated held files in place. The caller has already
+/// rejected changes to every held name, ancestor and descendant.
+pub(super) async fn preview_guarded(
+    tree: &VerifiedTree,
+    root: &File,
+    inventory: &Inventory,
+    path: Option<&[u8]>,
+    held: &std::collections::BTreeSet<Vec<u8>>,
+    sync: bool,
 ) -> io::Result<RestorePlan> {
     if !tree.restricted {
         return Err(invalid());
@@ -345,6 +396,7 @@ pub async fn preview_in_place(
         Err(e) => Some(Err(e)),
         Ok(entry)
             if !within(&entry.path, path)
+                || held.contains(&entry.path)
                 || entry.reason.excluded()
                 || entry.reason == Reason::Directory =>
         {
@@ -355,7 +407,11 @@ pub async fn preview_in_place(
     });
     let mut edits = vec![];
     let mut proposed = None;
-    for row in join_sorted(current, tree.files(path)) {
+    let files = tree.files(path).filter(|row| {
+        !row.as_ref()
+            .is_ok_and(|(key, _)| held.iter().any(|h| within(key, Some(h))))
+    });
+    for row in join_sorted(current, files) {
         let (key, entry, object) = row?;
         let before = match entry {
             Some(entry) => Some(digest(inventory.read_stable(root, &entry)?, entry.mode)?),
@@ -368,12 +424,13 @@ pub async fn preview_in_place(
         if before == after {
             continue;
         }
-        // In-place replacement of a link needs proof of its live referent.
-        // Leave those paths untouched until that proof is available.
-        if before
-            .iter()
-            .chain(after.iter())
-            .any(|x| x.mode == 0o120000)
+        // Only sync authorizes a link as a leaf. In-place restore keeps
+        // its existing restriction on changing links.
+        if !sync
+            && before
+                .iter()
+                .chain(after.iter())
+                .any(|x| x.mode == 0o120000)
         {
             return Err(invalid());
         }
@@ -404,9 +461,13 @@ pub async fn preview_in_place(
             change: change.into(),
             before,
             after,
+            pin: None,
         };
-        check_edit(root, &edit)?;
         edits.push(edit);
+    }
+    let edits = if sync { subtree::group(edits)? } else { edits };
+    for edit in &edits {
+        check_edit(root, edit)?;
     }
     if let Some(rules) = proposed {
         rules.verify(inventory)?;
@@ -446,7 +507,9 @@ impl RestorePlan {
             validate(&edit.path)?;
             let (dir, leaf) = parent(root, &edit.path, false)?;
             let staged = name(index.to_string().as_bytes())?;
-            if preimage(&dir, &leaf)? != edit.after || preimage(&undo, &staged)? != edit.before {
+            if preimage(&dir, &leaf, &edit.after)? != edit.after
+                || preimage(&undo, &staged, &edit.before)? != edit.before
+            {
                 return Err(invalid());
             }
         }
@@ -454,6 +517,331 @@ impl RestorePlan {
     }
 }
 
+/// Directory and outgoing inode identities at preview, in edit order.
+/// File contents and executable bits are already pinned by RestorePlan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Pins(Vec<Pin>);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Pin {
+    dir: Option<(u64, u64)>,
+    file: Option<EntryId>,
+}
+
+impl RestorePlan {
+    pub(super) fn pins(&self, root: &File) -> io::Result<Pins> {
+        if identity(root)? != self.root {
+            return Err(invalid());
+        }
+        let mut pins = Vec::new();
+        for edit in &self.edits {
+            check_edit(root, edit)?;
+            let pin = match parent(root, &edit.path, false) {
+                Ok((dir, leaf)) => Pin {
+                    dir: Some(identity(&dir)?),
+                    file: if edit.before.is_some() {
+                        Some(entry_id(&dir, &leaf, &edit.before)?.ok_or_else(invalid)?)
+                    } else {
+                        None
+                    },
+                },
+                Err(e) if edit.before.is_none() && e.kind() == io::ErrorKind::NotFound => Pin {
+                    dir: None,
+                    file: None,
+                },
+                Err(e) => return Err(e),
+            };
+            pins.push(pin);
+        }
+        Ok(Pins(pins))
+    }
+}
+
+// Persist the actual incoming inodes before any source edit. A competing
+// writer can recreate identical bytes at a prepared or installed name.
+type Identity = (u64, u64);
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stage {
+    directory: Identity,
+    files: Vec<Option<EntryId>>,
+}
+
+// Leaf IDs retain their original two-number serialization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum EntryId {
+    Leaf(Identity),
+    Tree([u8; 32]),
+}
+
+fn entry_id(
+    dir: &File,
+    leaf: &CStr,
+    expected: &Option<Fingerprint>,
+) -> io::Result<Option<EntryId>> {
+    let Some(entry) = super::scan::restore_leaf(dir, leaf.to_bytes())? else {
+        return Ok(None);
+    };
+    if entry.directory
+        && let Some(f) = expected
+            .as_ref()
+            .filter(|f| f.mode == subtree::DIRECTORY && !f.members.is_empty())
+    {
+        return subtree::tree_identity(&directory(dir, leaf)?, &f.members).map(Some);
+    }
+    Ok(Some(EntryId::Leaf(entry.identity)))
+}
+
+fn matches_entry(
+    dir: &File,
+    leaf: &CStr,
+    id: Option<EntryId>,
+    expected: &Option<Fingerprint>,
+) -> io::Result<bool> {
+    Ok(entry_id(dir, leaf, expected)? == id
+        && preimage(dir, leaf, expected)?.as_ref() == expected.as_ref()
+        && entry_id(dir, leaf, expected)? == id)
+}
+
+impl Stage {
+    fn record(plan: &RestorePlan, undo: &File, recovery: &Path) -> io::Result<Self> {
+        let mut files = Vec::new();
+        for (i, edit) in plan.edits.iter().enumerate() {
+            let incoming = name(format!("new-{i}").as_bytes())?;
+            let id = entry_id(undo, &incoming, &edit.after)?;
+            if id.is_some() != edit.after.is_some() {
+                return Err(invalid());
+            }
+            files.push(id);
+        }
+        let stage = Self {
+            directory: identity(undo)?,
+            files,
+        };
+        write_new_private_file(&recovery.join("staged"), &serde_json::to_vec(&stage)?)?;
+        Ok(stage)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Waiting,
+    Prepared,
+    Displaced,
+    Installed,
+}
+
+/// A parent created during application could not be pinned at preview.
+/// Persist its identity before installing the first new file there.
+fn new_parent(undo: &File, index: usize) -> io::Result<Option<Identity>> {
+    match open_at(
+        undo,
+        &name(format!("parent-{index}").as_bytes())?,
+        libc::O_RDONLY,
+    ) {
+        Ok(file) => Ok(Some(serde_json::from_reader(file)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn has_phase(dir: &File, index: usize, phase: &str) -> io::Result<bool> {
+    let key = name(format!("{index}-{phase}").as_bytes())?;
+    match open_at(dir, &key, libc::O_RDONLY) {
+        Ok(file) => {
+            let m = file.metadata()?;
+            if !m.is_file()
+                || m.nlink() != 1
+                || m.len() != 0
+                || m.uid() != unsafe { libc::geteuid() }
+            {
+                return Err(invalid());
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+impl RestorePlan {
+    /// Compare all three names before resuming the first incomplete step.
+    /// A rename can commit immediately before its progress record, so either
+    /// adjacent state is admissible only with the exact retained identities.
+    fn steps(
+        &self,
+        root: &File,
+        pins: &Pins,
+        stage: &Stage,
+        undo: &File,
+        operation: &File,
+    ) -> io::Result<Vec<Step>> {
+        let meta = undo.metadata()?;
+        if identity(root)? != self.root
+            || identity(undo)? != stage.directory
+            || meta.dev() != self.root.0
+            || meta.mode() & 0o077 != 0
+            || meta.uid() != unsafe { libc::geteuid() }
+            || self.edits.len() != pins.0.len()
+            || self.edits.len() != stage.files.len()
+            || !self.edits.windows(2).all(|p| p[0].path < p[1].path)
+        {
+            return Err(invalid());
+        }
+        let mut steps = Vec::new();
+        let mut pending = false;
+        for (i, edit) in self.edits.iter().enumerate() {
+            validate(&edit.path)?;
+            let prepared = has_phase(operation, i, "prepared")?;
+            let displaced = has_phase(operation, i, "displaced")?;
+            let applied = has_phase(operation, i, "applied")?;
+            let pin = &pins.0[i];
+            let after = stage.files[i];
+            let parent_id = match pin.dir {
+                Some(id) => Some(id),
+                None => new_parent(undo, i)?,
+            };
+            if has_phase(operation, i, "conflict")?
+                || (pending && prepared)
+                || (!prepared && (displaced || applied))
+                || (displaced && pin.file.is_none())
+                || pin.file.is_some() != edit.before.is_some()
+                || after.is_some() != edit.after.is_some()
+                || (pin.file.is_none() && after.is_none())
+            {
+                return Err(invalid());
+            }
+            let saved = name(i.to_string().as_bytes())?;
+            let incoming = name(format!("new-{i}").as_bytes())?;
+            let (before_live, missing, installed) = match parent(root, &edit.path, false) {
+                Ok((dir, leaf)) => {
+                    if parent_id.is_some_and(|expected| identity(&dir).ok() != Some(expected)) {
+                        return Err(invalid());
+                    }
+                    (
+                        matches_entry(&dir, &leaf, pin.file, &edit.before)?,
+                        entry_id(&dir, &leaf, &None)?.is_none(),
+                        matches_entry(&dir, &leaf, after, &edit.after)?,
+                    )
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        && parent_id.is_none()
+                        && pin.file.is_none() =>
+                {
+                    (true, true, false)
+                }
+                Err(e) => return Err(e),
+            };
+            let old_ok = matches_entry(undo, &saved, pin.file, &edit.before)?;
+            let staged = matches_entry(undo, &incoming, after, &edit.after)?;
+            let step = if !applied
+                && !displaced
+                && before_live
+                && staged
+                && entry_id(undo, &saved, &None)?.is_none()
+            {
+                if prepared {
+                    Step::Prepared
+                } else {
+                    Step::Waiting
+                }
+            } else if prepared
+                && !applied
+                && missing
+                && pin.file.is_some()
+                && old_ok
+                && staged
+                && after.is_some()
+            {
+                Step::Displaced
+            } else if prepared
+                && installed
+                && parent_id.is_some()
+                && old_ok
+                && entry_id(undo, &incoming, &None)?.is_none()
+                && (displaced || pin.file.is_none() || (!applied && after.is_none()))
+            {
+                Step::Installed
+            } else {
+                return Err(invalid());
+            };
+            pending |= !applied;
+            steps.push(step);
+        }
+        Ok(steps)
+    }
+
+    pub(super) fn resume_install(
+        &self,
+        root: &File,
+        inventory: &Inventory,
+        pins: &Pins,
+        recovery: &Path,
+        index_started: bool,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let (operation, slot) = outside(recovery)?;
+        let undo = directory(&operation, &slot)?;
+        let stage: Stage = serde_json::from_reader(open_at(&undo, c"staged", libc::O_RDONLY)?)?;
+        let steps = self.steps(root, pins, &stage, &undo, &operation)?;
+        if index_started && steps.iter().any(|s| *s != Step::Installed) {
+            return Err(invalid());
+        }
+        inventory.recheck(root)?;
+        check()?;
+        let mark = |progress: &Progress| {
+            if !has_phase(&operation, progress.index, &progress.phase)? {
+                write_new_private_file(
+                    &recovery
+                        .parent()
+                        .ok_or_else(invalid)?
+                        .join(format!("{}-{}", progress.index, progress.phase)),
+                    b"",
+                )?;
+            }
+            Ok(())
+        };
+        // Recreate any marker missing between a rename and its fsync.
+        for (index, step) in steps.iter().enumerate() {
+            if *step == Step::Installed {
+                if pins.0[index].file.is_some() {
+                    mark(&Progress {
+                        index,
+                        phase: "displaced".into(),
+                    })?;
+                }
+                mark(&Progress {
+                    index,
+                    phase: "applied".into(),
+                })?;
+            } else if *step == Step::Displaced {
+                mark(&Progress {
+                    index,
+                    phase: "displaced".into(),
+                })?;
+            }
+        }
+        check()?;
+        self.install(
+            root,
+            inventory,
+            recovery,
+            &undo,
+            check,
+            mark,
+            (pins, &steps, &stage),
+        )?;
+        if self
+            .steps(root, pins, &stage, &undo, &operation)?
+            .iter()
+            .any(|s| *s != Step::Installed)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
 pub async fn apply_in_place(
     tree: &VerifiedTree,
     root: &File,
@@ -461,7 +849,40 @@ pub async fn apply_in_place(
     plan: &RestorePlan,
     recovery: &Path,
     before_exchange: impl Fn() -> io::Result<()>,
-    mut journal: impl FnMut(&Progress) -> io::Result<()>,
+    journal: impl FnMut(&Progress) -> io::Result<()>,
+) -> io::Result<RestoreReport> {
+    let pins = plan.pins(root)?;
+    if plan
+        .edits
+        .iter()
+        .map(|e| e.pin.as_ref())
+        .ne(pins.0.iter().map(Some))
+    {
+        return Err(invalid());
+    }
+    apply_guarded(
+        tree,
+        root,
+        inventory,
+        plan,
+        recovery,
+        before_exchange,
+        journal,
+        &pins,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn apply_guarded(
+    tree: &VerifiedTree,
+    root: &File,
+    inventory: &Inventory,
+    plan: &RestorePlan,
+    recovery: &Path,
+    before_exchange: impl Fn() -> io::Result<()>,
+    journal: impl FnMut(&Progress) -> io::Result<()>,
+    pins: &Pins,
 ) -> io::Result<RestoreReport> {
     if !tree.restricted || identity(root)? != plan.root || tree.version().commit != plan.commit {
         return Err(invalid());
@@ -487,70 +908,199 @@ pub async fn apply_in_place(
     mkdir(&base, &slot)?;
     let undo = directory(&base, &slot)?;
     // Prepare and verify every new file before the first source change.
-    let edits = (0..plan.edits.len()).map(|i| Ok((plan.edits[i].path.clone(), i)));
-    for row in join_sorted(edits, tree.files(None)) {
+    let mut files = std::collections::BTreeMap::new();
+    for (i, edit) in plan.edits.iter().enumerate() {
+        if let Some(after) = &edit.after
+            && after.mode == subtree::DIRECTORY
+        {
+            mkdir(&undo, &name(format!("new-{i}").as_bytes())?)?;
+            for member in &after.members {
+                files.insert(
+                    [edit.path.as_slice(), b"/", member].concat(),
+                    (i, Some(member)),
+                );
+            }
+        } else {
+            files.insert(edit.path.clone(), (i, None));
+        }
+    }
+    for row in join_sorted(files.into_iter().map(Ok), tree.files(None)) {
         let (_, edit, object) = row?;
-        let Some(i) = edit else { continue };
-        let edit = &plan.edits[i];
-        if object.is_some() != edit.after.is_some() {
+        let Some((i, member)) = edit else { continue };
+        if object.is_some() != plan.edits[i].after.is_some() {
             return Err(invalid());
         }
         if let Some(obj) = object {
-            let staged = name(i.to_string().as_bytes())?;
-            write_object(tree, &obj, &undo, &staged).await?;
-            if preimage(&undo, &staged)? != edit.after {
-                return Err(invalid());
+            let staged = name(format!("new-{i}").as_bytes())?;
+            if let Some(member) = member {
+                let (base, leaf) = parent(&directory(&undo, &staged)?, member, true)?;
+                write_object(tree, &obj, &base, &leaf).await?;
+            } else {
+                write_object(tree, &obj, &undo, &staged).await?;
             }
         }
     }
-    inventory.recheck(root)?;
-    let mut applied_rules = None;
-    for (index, edit) in plan.edits.iter().enumerate() {
-        let record = |phase: &str| Progress {
-            index,
-            phase: phase.into(),
-        };
-        let staged = name(index.to_string().as_bytes())?;
-        check_edit(root, edit)?;
-        journal(&record("prepared"))?;
-        inventory.check_restore_path(root, &edit.path, applied_rules.as_ref())?;
-        // Use the reviewed staged bytes as the expected rule for subsequent
-        // edits. Never adopt an editor's replacement as part of this restore.
-        if edit.path.rsplit(|&b| b == b'/').next() == Some(b".gitignore") {
-            let rules = match &applied_rules {
-                Some(rules) => rules,
-                None => applied_rules.insert(inventory.proposed_rules()?),
-            };
-            let next = edit
-                .after
-                .as_ref()
-                .map(|_| open_at(&undo, &staged, libc::O_RDONLY))
-                .transpose()?;
-            rules.replace(&edit.path, next)?;
+    for (i, edit) in plan.edits.iter().enumerate() {
+        let staged = name(format!("new-{i}").as_bytes())?;
+        if preimage(&undo, &staged, &edit.after)? != edit.after {
+            return Err(invalid());
         }
-        before_exchange()?;
-        let (dir, leaf) = parent(root, &edit.path, edit.before.is_none())?;
-        match (edit.before.is_some(), edit.after.is_some()) {
-            (true, true) => transfer(&undo, &staged, &dir, &leaf, true)?,
-            (true, false) => transfer(&dir, &leaf, &undo, &staged, false)?,
-            (false, true) => transfer(&undo, &staged, &dir, &leaf, false)?,
-            _ => return Err(invalid()),
-        }
-        // A writer may have changed the old inode after the last read.
-        // Preserve the displacement even if either side is now unexpected.
-        if preimage(&undo, &staged).ok().as_ref() != Some(&edit.before)
-            || preimage(&dir, &leaf).ok().as_ref() != Some(&edit.after)
-            || identity(&parent(root, &edit.path, false)?.0)? != identity(&dir)?
-        {
-            journal(&record("conflict"))?;
-            return Err(io::Error::other(
-                "concurrent change retained in restore recovery",
-            ));
-        }
-        journal(&record("applied"))?;
     }
-    plan.verify_result(root, recovery)?;
-    Ok(RestoreReport {
-        files: plan.edits.len(),
-    })
+    inventory.recheck(root)?;
+    let stage = Stage::record(plan, &undo, recovery)?;
+    let steps = vec![Step::Waiting; plan.edits.len()];
+    plan.install(
+        root,
+        inventory,
+        recovery,
+        &undo,
+        before_exchange,
+        journal,
+        (pins, &steps, &stage),
+    )
+}
+
+impl RestorePlan {
+    #[allow(clippy::too_many_arguments)]
+    fn install(
+        &self,
+        root: &File,
+        inventory: &Inventory,
+        recovery: &Path,
+        undo: &File,
+        before_exchange: impl Fn() -> io::Result<()>,
+        mut journal: impl FnMut(&Progress) -> io::Result<()>,
+        (pins, steps, stage): (&Pins, &[Step], &Stage),
+    ) -> io::Result<RestoreReport> {
+        let mut applied_rules = if steps.iter().any(|s| *s != Step::Waiting) {
+            Some(inventory.proposed_rules()?)
+        } else {
+            None
+        };
+        for (index, edit) in self.edits.iter().enumerate() {
+            let step = steps[index];
+            if step == Step::Installed {
+                continue;
+            }
+            let record = |phase: &str| Progress {
+                index,
+                phase: phase.into(),
+            };
+            let staged = name(index.to_string().as_bytes())?;
+            let incoming = name(format!("new-{index}").as_bytes())?;
+            if step != Step::Displaced {
+                check_edit(root, edit)?;
+            }
+            if step == Step::Waiting {
+                journal(&record("prepared"))?;
+            }
+            inventory.check_restore_path(root, &edit.path, applied_rules.as_ref())?;
+            // Use the reviewed staged bytes as the expected rule for subsequent
+            // edits. Never adopt an editor's replacement as part of this restore.
+            if edit.path.rsplit(|&b| b == b'/').next() == Some(b".gitignore") {
+                let rules = match &applied_rules {
+                    Some(rules) => rules,
+                    None => applied_rules.insert(inventory.proposed_rules()?),
+                };
+                let next = edit
+                    .after
+                    .as_ref()
+                    .map(|_| open_at(undo, &incoming, libc::O_RDONLY))
+                    .transpose()?;
+                rules.replace(&edit.path, next)?;
+            }
+            let pin = pins.0.get(index).ok_or_else(invalid)?;
+            if edit.before.is_none() {
+                before_exchange()?; // Opening a missing parent may create it.
+            }
+            let (dir, leaf) = parent(root, &edit.path, edit.before.is_none())?;
+            let parent_id = identity(&dir)?;
+            match pin.dir.or(new_parent(undo, index)?) {
+                Some(expected) if parent_id != expected => return Err(invalid()),
+                Some(_) => (),
+                None => write_new_private_file(
+                    &recovery.join(format!("parent-{index}")),
+                    &serde_json::to_vec(&parent_id)?,
+                )?,
+            }
+            // A racing writer keeps its open inode in private recovery.
+            if let Some(expected) = pin.file
+                && step != Step::Displaced
+            {
+                if !matches_entry(&dir, &leaf, Some(expected), &edit.before)? {
+                    journal(&record("conflict"))?;
+                    return Err(invalid());
+                }
+                before_exchange()?;
+                // Recheck the whole directory after the last callback. A new
+                // private descendant must stay in the source, not move to undo.
+                if matches!(expected, EntryId::Tree(_))
+                    && !matches_entry(&dir, &leaf, Some(expected), &edit.before)?
+                {
+                    return Err(invalid());
+                }
+                transfer(&dir, &leaf, undo, &staged, false)?;
+                journal(&record("displaced"))?;
+            }
+            if edit.after.is_some() {
+                before_exchange()?;
+                if identity(&parent(root, &edit.path, false)?.0)? != parent_id
+                    || !matches_entry(undo, &incoming, stage.files[index], &edit.after)?
+                {
+                    return Err(invalid());
+                }
+            }
+            // Validate what actually moved before publishing anything. Never
+            // replace a name that an editor recreated during displacement.
+            if !matches_entry(undo, &staged, pin.file, &edit.before)? {
+                journal(&record("conflict"))?;
+                return Err(io::Error::other("displaced entry changed during restore"));
+            }
+            if edit.after.is_some() {
+                transfer(undo, &incoming, &dir, &leaf, false)?;
+            }
+            if !matches_entry(undo, &staged, pin.file, &edit.before)?
+                || !matches_entry(&dir, &leaf, stage.files[index], &edit.after)?
+                || identity(&parent(root, &edit.path, false)?.0)? != parent_id
+            {
+                journal(&record("conflict"))?;
+                return Err(io::Error::other(
+                    "concurrent change retained in restore recovery",
+                ));
+            }
+            journal(&record("applied"))?;
+        }
+        self.verify_in_place_result(root, recovery)?;
+        Ok(RestoreReport {
+            files: self.edits.len(),
+        })
+    }
+
+    /// During capture and receipt recovery, identical bytes at a replacement
+    /// inode are not evidence that this operation installed the current file.
+    pub fn verify_in_place_result(&self, root: &File, recovery: &Path) -> io::Result<()> {
+        self.verify_result(root, recovery)?;
+        // Legacy saved journals predate pins. Sync checks its own transaction pins.
+        if self.edits.iter().all(|edit| edit.pin.is_none()) {
+            return Ok(());
+        }
+        let (base, slot) = outside(recovery)?;
+        let undo = directory(&base, &slot)?;
+        let stage: Stage = serde_json::from_reader(open_at(&undo, c"staged", libc::O_RDONLY)?)?;
+        if stage.directory != identity(&undo)? || stage.files.len() != self.edits.len() {
+            return Err(invalid());
+        }
+        for (index, edit) in self.edits.iter().enumerate() {
+            let pin = edit.pin.as_ref().ok_or_else(invalid)?;
+            let (dir, leaf) = parent(root, &edit.path, false)?;
+            let saved = name(index.to_string().as_bytes())?;
+            if pin.dir.or(new_parent(&undo, index)?) != Some(identity(&dir)?)
+                || entry_id(&dir, &leaf, &edit.after)? != stage.files[index]
+                || entry_id(&undo, &saved, &edit.before)? != pin.file
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
 }

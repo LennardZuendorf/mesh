@@ -1,10 +1,11 @@
-//! folder-backup/11. Source and runner leases cover admission and publication.
-//! Only the per-binding permit survives a network await.
+//! Bidirectional cycles hold runner, source and per-binding permits. The #41
+//! compatibility path retains only its binding permit during remote waits.
+mod sync;
 use crate::{
     activation::{BindingPermit, BindingPermits},
     backup::{read_record, write_record},
     ownership::{Ownership, SourcePermit},
-    provider::Provider,
+    provider::{Provider, Transfer},
     provision::{Provisioner, record_path},
     registry::RegistryStore,
 };
@@ -12,7 +13,7 @@ use meshed_core::{
     LockGuard,
     backup::{
         history::{History, Save},
-        transport::{Transport, TransportError},
+        transport::{ExpectedRef, Transport, TransportError, TransportTarget},
     },
 };
 use meshed_protocol::{
@@ -25,6 +26,7 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+pub use sync::Inputs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,16 +83,7 @@ pub fn fingerprint(p: &Profile, b: &Binding) -> String {
 }
 
 pub fn read_attempt(state: &Path, id: &TargetId) -> Result<Option<Attempt>, BackupError> {
-    let row = read_record::<Attempt>(&record_path(state, "attempt", id)?)?;
-    if let Some(a) = &row
-        && (&a.target != id
-            || a.last
-                .as_ref()
-                .is_some_and(|r| r.source != a.source || &r.target != id))
-    {
-        return Err(BackupError::Unverified);
-    }
-    Ok(row)
+    Ok(sync::Journal::read(state, id)?.map(|record| record.attempt))
 }
 
 impl Attempt {
@@ -160,6 +153,7 @@ impl Attempt {
         self.reason = None;
         self.in_flight = None;
         self.failures = 0;
+        self.retry_at = None;
         self.last = Some(receipt.clone());
         receipt
     }
@@ -213,7 +207,7 @@ impl Delivery {
         let source = reg
             .sources
             .get(&b.source_id.0)
-            .filter(|s| !s.paused)
+            .filter(|s| !s.paused && s.mode == meshed_protocol::backup::SourceMode::Backup)
             .ok_or(BackupError::Stale)?;
         let permit = self
             .owner
@@ -320,7 +314,9 @@ impl Delivery {
             return Err(BackupError::IdentityMismatch);
         }
         let t = ready.into_transport();
-        let transport = Transport::new(&self.history_path(b));
+        let history = History::new(self.history_path(b));
+        let transfer = Transfer::publication(&self.owner.state, &history, &save.commit).await?;
+        let transport = &transfer.transport;
         let current = transport.read_device(&t).await.map_err(reason)?;
         let last = row.last.as_ref().map(|r| &r.commit);
         let pending = row.in_flight.as_ref();
@@ -347,21 +343,47 @@ impl Delivery {
             row.verified(b, &previous, remote_id);
         }
         if current.is_none() {
+            if row.in_flight.is_some() {
+                return Err(BackupError::Conflict);
+            }
             self.provider.check_empty(p, &b.location).await?;
         }
         row.phase = Phase::Pushing;
         row.in_flight = Some(save.commit.clone());
         self.publish(row).await?;
-        let pushed = transport.push(&t, &save.commit).await;
-        // An acknowledgment alone is never a receipt. A failed reply can
-        // still be resolved if our exact recorded in-flight tip is advertised.
-        let after = transport.read_device(&t).await.map_err(reason)?;
-        if after.as_ref() != Some(&save.commit) {
-            if after != current {
-                return Err(BackupError::Conflict);
-            }
-            return Err(pushed.err().map(reason).unwrap_or(BackupError::Unavailable));
-        }
+        let expected = current
+            .as_deref()
+            .map_or(ExpectedRef::Create, ExpectedRef::At);
+        push_and_verify(transport, &t, &save.commit, expected).await?;
         Ok(row.verified(b, save, remote_id))
     }
+}
+
+/// Read back independently even when the response was lost. A rejected
+/// guard cannot be turned into positive evidence by a racing writer.
+async fn push_and_verify(
+    transport: &Transport,
+    target: &TransportTarget,
+    commit: &str,
+    expected: ExpectedRef<'_>,
+) -> Result<(), BackupError> {
+    let pushed = transport.push_exact(target, commit, expected).await;
+    if matches!(
+        pushed,
+        Err(TransportError::Changed | TransportError::Invalid)
+    ) {
+        return Err(BackupError::Conflict);
+    }
+    let after = transport.read_device(target).await.map_err(reason)?;
+    if after.as_deref() == Some(commit) {
+        return Ok(());
+    }
+    let prior = match expected {
+        ExpectedRef::Create => None,
+        ExpectedRef::At(oid) => Some(oid),
+    };
+    if after.as_deref() != prior {
+        return Err(BackupError::Conflict);
+    }
+    Err(pushed.err().map(reason).unwrap_or(BackupError::Unavailable))
 }

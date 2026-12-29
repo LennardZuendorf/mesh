@@ -3,12 +3,18 @@ type: tech-topic
 parent: tech.md
 scope: operations
 covers: exclusion, recovery, privacy, conflict preservation
-updated: 2026-12-23
+updated: 2026-12-28
 ---
 
 # Mesh — Operations and recovery
 
 These contracts govern every writer and deployment boundary in the [technical root](tech.md). The Node CLI refuses unsafe state. Inspected recovery is a separately approved operator procedure, not an implemented automatic reclamation or conflict-resolution service.
+
+## Recover an earlier local save
+
+Run `mesh sync pending SOURCE --runtime "$RUNTIME" --json` on the enrolled device. The daemon lists up to 64 local saves, newest first. Pass `data.next` as `--cursor` for the next page. Each entry identifies the version, saved tree, base commit, registry revision, capture time and available evidence. A successful sync clears the active pending indicator and retains these versions. The list alone gives no proof of delivery.
+
+Select `data.saves[].version` and read a file with `mesh sync pending SOURCE --version "$VERSION" --path draft --runtime "$RUNTIME" --json`. Without a version, a path selects only the active pending save. Read `data.contents` as an array of bytes. For files longer than 65,536 bytes, repeat with the same version and `--byte-offset` set to the number of bytes already received, until reaching `data.length`. This works offline and leaves the working folder untouched. Current and retained exclusions still apply.
 
 ## Owned exclusion and recovery
 

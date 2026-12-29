@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: release
 covers: source verification, binary distribution, installation, scheduler handoff, live Git access, rollback
-updated: 2026-12-23
+updated: 2026-12-28
 ---
 
 # Mesh — Release and cutover
@@ -28,7 +28,7 @@ Distribution is not installation. Publishing or `brew install` changes no config
 
 Implementation approval precedes code. Obtain separate, explicit ship approval for a reviewed preview. Bind it to the candidate executable, installed inputs, configured roots and targets, scheduler change, and rollback. At apply time recheck those identities. A change to a configured destination or the Git credential policy needs its own reviewed scope and approval. Keep credentials, runtime state, rollback copies and private recovery helpers outside the published tree.
 
-Verify the exact branch of every required destination through the configured Git transport and credential path before changing the installed service. Check the scheme first. HTTPS uses the effective Git credential helper. SSH uses the configured agent where applicable, with the existing signing policy preserved. Connector access, cached refs and an idle scheduler provide separate observations. A failed required branch probe blocks the handoff and leaves the current installation and scheduler in place.
+Verify the exact branch of every required destination through the configured Git transport and credential path before changing the installed service. Check the scheme first. Verify the existing schedule through its configured route and every proposed enrollment through its isolated Mesh route. Preserve the local signer. Connector access, cached refs and an idle scheduler provide separate observations. A failed required branch probe blocks the handoff and leaves the current installation and scheduler in place.
 
 ### Scheduler handoff
 
@@ -49,9 +49,13 @@ An engine swap preserves the version 1 configuration, enrolled roots, branches, 
 
 Installing the daemon for enrolled folders leaves the version 1 job, its configuration and its repositories unchanged. Verify that no enrolled folder overlaps a configured repository. Observe a completed cycle of each writer and check their destinations independently. Rolling back stops the daemon and leaves folders, managed history and backups in place.
 
+Never automatically enable incoming writes for #41 storage. Require a reviewed preview of the source and Git directories, branch, pending work, expected history, permissions and recovery copy. Stop the prior writer under exclusion. Verify that only the approved owner can run. Exercise incoming changes on disposable copies before live approval.
+
 ### Repository handoff
 
 Moving a repository from the version 1 job to the daemon needs ship approval for that repository. Verify every configured remote first. After the handoff, confirm that the version 1 configuration no longer names it, observe a completed daemon cycle, and compare each live branch and its signature with the local tip. Hand over one repository and observe it before the next.
+
+Version 1 rejects an empty repository list. For the last entry require explicit scheduler shutdown approval. Under runner exclusion confirm job exit and archive the last valid configuration and job definition before withdrawing the active configuration. Never emit an empty list. Journal each step. After interruption keep one paused owner. To reverse, verify there is no later work at risk, pause the daemon source, restore the valid configuration and return ownership before enabling the job.
 
 ### Gateway
 
@@ -73,7 +77,7 @@ Record dated outcomes and limits in release evidence. Rollback preserves Git his
 | Surface | Release obligation |
 |---|---|
 | Sync engine and scheduling | Prove one writer, exact installed identity and a completed cycle with verified delivery. |
-| Daemon and folder backup, when implemented | Verify folder ownership, separation from version 1 and the device branch at every destination. |
+| Enrolled sources | Verify exclusive local ownership and incoming commits, merged PRs and exact read-back on every synchronized branch, using the same cases for either Git directory location. |
 | Gateway, when implemented | Verify the deployed image, access rules and routing from a real remote client. |
 | Desktop and MCP, when implemented | Verify the client talks to the intended installed service and leaves scheduler ownership with that service. |
 

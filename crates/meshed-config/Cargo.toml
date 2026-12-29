@@ -1,0 +1,10 @@
+[package]
+name = "meshed-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+url.workspace = true

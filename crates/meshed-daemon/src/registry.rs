@@ -30,6 +30,9 @@ pub struct Registry {
     pub sources: BTreeMap<String, SourceRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, Binding>,
+    /// IDs survive a rebind. A map's lexical keys cannot encode user order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sync_order: BTreeMap<String, Vec<meshed_protocol::TargetId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_sha256: Option<[u8; 32]>,
 }
@@ -42,6 +45,7 @@ impl Default for Registry {
             profiles: BTreeMap::new(),
             sources: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            sync_order: BTreeMap::new(),
             v2_sha256: None,
         }
     }
@@ -164,7 +168,7 @@ impl Registry {
         let strict: meshed_protocol::StrictValue =
             serde_json::from_slice(bytes).map_err(|_| RegistryError::Invalid)?;
         if strict.0.get("version").and_then(|v| v.as_u64()) == Some(2)
-            && ["profiles", "sources", "bindings", "v2_sha256"]
+            && ["profiles", "sources", "bindings", "sync_order", "v2_sha256"]
                 .iter()
                 .any(|name| strict.0.get(*name).is_some())
         {
@@ -213,6 +217,11 @@ impl Registry {
             Self::check_targets(&repo.targets)?;
         }
         self.check_backups()?;
+        for (id, order) in &self.sync_order {
+            if !self.valid_order(id, order) {
+                return Err(RegistryError::Invalid);
+            }
+        }
         self.check_status_capacity()?;
         Ok(())
     }
@@ -783,5 +792,171 @@ impl RegistryStore {
     {
         let tx = self.locked_read()?;
         inspect(tx.registry.clone()).await
+    }
+}
+
+// Keep the durable v2/v3 images and their receipt fingerprints byte compatible.
+// The adapter decodes them into one source set without rewriting the store,
+// probing a repository or acquiring credentials.
+impl Registry {
+    fn valid_order(&self, source: &str, order: &[meshed_protocol::TargetId]) -> bool {
+        self.sources.contains_key(source)
+            && !order.is_empty()
+            && order.len()
+                == self
+                    .bindings
+                    .values()
+                    .filter(|b| b.source_id.0 == source)
+                    .count()
+            && order.iter().collect::<HashSet<_>>().len() == order.len()
+            && order.iter().all(|id| {
+                self.bindings
+                    .get(&id.0)
+                    .is_some_and(|b| b.source_id.0 == source)
+            })
+    }
+
+    pub fn set_sync_order(
+        &mut self,
+        source: &str,
+        order: Vec<meshed_protocol::TargetId>,
+    ) -> Result<(), meshed_protocol::backup::BackupError> {
+        if !self.valid_order(source, &order) {
+            return Err(meshed_protocol::backup::BackupError::Invalid);
+        }
+        self.sync_order.insert(source.into(), order);
+        Ok(())
+    }
+
+    pub fn normalized_sources(
+        &self,
+    ) -> Result<BTreeMap<String, meshed_core::source::Source>, RegistryError> {
+        use meshed_core::source::{Binding, ProfileRef, Role, Source, Storage};
+        use meshed_protocol::backup::{Role as WireRole, SourceMode, Transport};
+        use sha2::{Digest, Sha256};
+        self.check()?;
+        let mut all = BTreeMap::new();
+        for (id, repo) in &self.repositories {
+            let bindings = repo
+                .targets
+                .iter()
+                .map(|t| Binding {
+                    id: meshed_core::TargetId(t.id.clone()),
+                    revision: self.revision,
+                    profile: None,
+                    role: None,
+                    enabled: t.enabled,
+                    url: t.url.clone(),
+                    target_ref: t.target_ref.clone(),
+                    checkpoint_namespace: Some(t.checkpoint_namespace.clone()),
+                    remote_id: None,
+                    byte_limit: None,
+                    consent_digest: None,
+                })
+                .collect();
+            all.insert(
+                id.clone(),
+                Source {
+                    id: id.clone(),
+                    revision: self.revision,
+                    root: repo.source.clone().into(),
+                    storage: Storage::Existing {
+                        common_dir: Some(repo.common_dir.clone().into()),
+                    },
+                    branch: repo.branch.clone(),
+                    groups: repo
+                        .groups
+                        .iter()
+                        .map(|g| (g.path.clone(), g.commit_message.clone()))
+                        .collect(),
+                    exclusions: vec![],
+                    paused: repo.paused,
+                    inbound_reviewed: false,
+                    bindings,
+                },
+            );
+        }
+        for (id, folder) in &self.sources {
+            let mut bindings = Vec::new();
+            for b in self
+                .bindings
+                .values()
+                .filter(|b| b.source_id == folder.source_id)
+            {
+                let profile = self
+                    .profiles
+                    .get(&b.profile_id.0)
+                    .ok_or(RegistryError::Invalid)?;
+                let generation = match &profile.transport {
+                    Transport::Isolated { grant } => Some(grant.generation),
+                    Transport::Local => Some(profile.revision.0),
+                    _ => None,
+                };
+                let bytes = serde_json::to_vec(&(&b.owner, &b.access))
+                    .map_err(|_| RegistryError::Invalid)?;
+                bindings.push(Binding {
+                    id: meshed_core::TargetId(b.binding_id.0.clone()),
+                    revision: b.revision.0,
+                    profile: Some(ProfileRef {
+                        id: b.profile_id.0.clone(),
+                        revision: b.profile_revision.0,
+                        generation,
+                    }),
+                    role: Some(match b.role {
+                        WireRole::Primary => Role::Primary,
+                        WireRole::Copy => Role::Copy,
+                    }),
+                    enabled: true,
+                    url: b.location.url.clone(),
+                    target_ref: b.device_ref.clone(),
+                    checkpoint_namespace: None,
+                    remote_id: b.remote_id,
+                    byte_limit: Some(profile.effective_byte_limit()),
+                    consent_digest: Some(Sha256::digest(bytes).into()),
+                });
+            }
+            // Earlier images had only the map's deterministic traversal.
+            if let Some(order) = self.sync_order.get(id) {
+                bindings.sort_by_key(|binding| order.iter().position(|t| t.0 == binding.id.0));
+            }
+            let source = Source {
+                id: id.clone(),
+                revision: self.revision,
+                root: folder.path.clone().into(),
+                storage: Storage::Private {
+                    existing_common_dir: folder.common_dir.as_ref().map(Into::into),
+                },
+                branch: meshed_core::backup::history::DEVICE_REF
+                    .trim_start_matches("refs/heads/")
+                    .into(),
+                groups: vec![],
+                exclusions: folder
+                    .exclusions
+                    .iter()
+                    .map(|p| p.decode().map_err(|_| RegistryError::Invalid))
+                    .collect::<Result<_, _>>()?,
+                paused: folder.paused || folder.mode != SourceMode::Sync,
+                inbound_reviewed: folder.mode == SourceMode::Sync,
+                bindings,
+            };
+            if all.insert(id.clone(), source).is_some() {
+                return Err(RegistryError::Invalid);
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn sync_targets(
+        &self,
+        id: &meshed_protocol::RootId,
+    ) -> Result<Vec<meshed_protocol::TargetId>, RegistryError> {
+        let sources = self.normalized_sources()?;
+        let source = sources.get(&id.0).ok_or(RegistryError::Invalid)?;
+        Ok(source
+            .sync_targets()
+            .map_err(|_| RegistryError::Validation)?
+            .into_iter()
+            .map(|t| meshed_protocol::TargetId(t.0))
+            .collect())
     }
 }

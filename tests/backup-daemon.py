@@ -221,6 +221,8 @@ def interruptions(f):
         source = preview["sources"][0]["source_id"]
         binding = preview["bindings"][0]
         ref = binding["device_ref"]
+        assert ref == "refs/heads/main"
+        assert preview["sources"][0]["mode"] == "sync"
         history = f.state / ("history-" + source)
         receipt = f.state / ("attempt-" + binding["binding_id"] + ".json")
 
@@ -247,7 +249,7 @@ def interruptions(f):
     assert f.tip(remote, ref) == first
 
     with hold_reply(remote) as received:
-        with interrupt_writer(f, "push", holds_runner=False):
+        with interrupt_writer(f, "push", holds_runner=True):
             until(lambda: received.exists() and received.stat().st_size, 30)
             saved = f.git(history, "rev-parse", "HEAD").decode()
             assert f.git(history, "rev-parse", "HEAD^").decode() == first
@@ -255,11 +257,16 @@ def interruptions(f):
             assert f.git(remote, "ls-tree", "--format=%(objectname)", saved).splitlines() == [
                 blob.encode()] * len(paths)
             print("ok capture_restart", source, first, saved, flush=True)
-            synced = f.sync("during backup push")
+            # A complete cycle now retains runner exclusion through delivery.
+            before = f.refs()
+            assert f.run(*f.legacy) == b"Global sync lock occupied; skipped\n"
+            assert f.refs() == before
             attempt = json.loads(receipt.read_bytes())
             assert attempt["phase"] == "pushing" and attempt["in_flight"] == saved
             assert attempt["last"]["commit"] == first
-            print("ok two_writers_disjoint", source, saved, synced.decode(), flush=True)
+            assert (f.state / "runner.lock").is_file()
+    synced = f.sync("after interrupted push")
+    print("ok two_writers_disjoint", source, saved, synced.decode(), flush=True)
 
     with f.serve("writer"):
         until(lambda: verified() == saved, 30)
@@ -267,6 +274,13 @@ def interruptions(f):
         assert received.read_text().splitlines() == [f"{first} {saved} {ref}"]
         assert f.git(history, "rev-list", "--count", "HEAD") == b"2"
         print("ok push_restart", source, saved, flush=True)
+
+    def read_live(path):
+        # A restore moves the old inode into recovery before publishing the new one.
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
 
     child = None
     try:
@@ -278,7 +292,7 @@ def interruptions(f):
             child = subprocess.Popen([f.cli, *apply, "--runtime", f.runtime, "--json"],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, **f.options)
-            await_cut(lambda: paths[0].read_text() == "before" or child.poll() is not None)
+            await_cut(lambda: read_live(paths[0]) == b"before" or child.poll() is not None)
             assert child.poll() is None, child.communicate()
         output, errors = child.communicate(timeout=10)
     finally:
@@ -289,10 +303,15 @@ def interruptions(f):
     op = f.receipt("interrupted")["operation_id"]
     journal = f.state / ("restore-" + op + ".json")
     recovery = f.state / ("restore-" + op + ".files")
-    assert json.loads(journal.read_bytes())["phase"] in ("prepared", "applied", "saving")
+    assert json.loads(journal.read_bytes())["phase"] in ("prepared", "displaced", "applied", "saving")
     assert paths[0].read_text() == "before" and (recovery / "0").read_text() == "after"
     paths[0].write_text("edited after interruption")
-    contents = [p.read_bytes() for p in paths]
+    contents = [read_live(p) for p in paths]
+    assert contents.count(None) <= 1
+    for index, content in enumerate(contents):
+        if content is None:
+            assert (recovery / str(index)).read_bytes() == b"after"
+            assert (recovery / f"new-{index}").read_bytes() == b"before"
     with f.serve("writer"):
         result = f.query(*apply, kind="operation", exit_code=5)
         assert result["operation_id"] == op and result["state"] == "blocked", result
@@ -300,7 +319,7 @@ def interruptions(f):
         row, = f.command("status", "show")["repositories"]
         assert row["state"] == "blocked" and row["backup"]["problem"] == "conflict", row
         assert row["destinations"][0]["reason"] == "inspection required", row
-        assert contents == [p.read_bytes() for p in paths]
+        assert contents == [read_live(p) for p in paths]
         assert (recovery / "0").read_text() == "after"
         assert f.git(history, "rev-parse", "HEAD").decode() == saved == f.tip(remote, ref)
         assert f.git(history, "show", first + ":" + paths[0].name) == b"before"
@@ -309,12 +328,16 @@ def interruptions(f):
 
 
 def creation(f):
-    """Interrupt a GitHub POST after acceptance, before Mesh has a response."""
+    """An old host context cannot authorize creation for a new sync.
+
+    The provider's interrupted POST and no-retry checks are exercised in
+    crates/meshed-daemon/tests/backup_create_interrupt.rs.
+    """
     context = f.root / "home/.config/gh"
     context.mkdir(parents=True, mode=0o700)
     gh = f.root / "gh"
     gh.write_text("""#!/usr/bin/python3
-import json, os, sys, time
+import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 assert args[0] == "api" and args[args.index("--hostname")+1] == "example.test"
@@ -323,52 +346,35 @@ endpoint, = [v for v in args if v.startswith('/')]
 context = Path(os.environ["GH_CONFIG_DIR"])
 with (context / "ledger").open("a") as out:
     print(method, endpoint, file=out)
-if method == "POST":
-    assert endpoint == "/user/repos"
-    body = json.load(sys.stdin)
-    assert body["private"] is True and body["auto_init"] is False
-    (context / "accepted").write_text(body["name"])
-    for _ in range(600):
-        if (context / "release").exists():
-            break
-        time.sleep(0.05)
-    (context / "released").touch()
-    sys.exit(1)
-if endpoint == "/user":
-    print("HTTP/2.0 200 OK\\r\\n\\r\\n" + json.dumps({"login":"alex","id":1}))
-else:
-    assert endpoint.startswith("/repos/alex/mesh-")
-    print("HTTP/2.0 404 Missing\\r\\n\\r\\n{}")
-    sys.exit(1)
+assert method == "GET" and endpoint == "/user"
+print("HTTP/2.0 200 OK\\r\\n\\r\\n" + json.dumps({"login":"alex","id":1}))
 """)
     gh.chmod(0o700)
     f.daemon += ["--github-cli", gh]
     notes = f.root / "Notes"
     notes.mkdir()
     (notes / "draft").write_text("local only")
-    accepted = context / "accepted"
-    try:
-        with interrupt_writer(f, "create", holds_runner=False):
-            dest = f.command("destination", "preview", "home", "--owner", "alex",
-                             "--host", "example.test")
-            f.confirm("destination", dest, "configure")
-            plan = f.command("backup", "preview", notes, "--primary", "home")
-            binding = plan["bindings"][0]["binding_id"]
-            f.confirm("backup", plan, "enable")
-            until(lambda: accepted.exists() and accepted.read_text() == "mesh-" + binding, 30)
-            intent = f.state / ("provision-" + binding + ".json")
-            assert json.loads(intent.read_bytes())["phase"] == "creating"
-    finally:
-        (context / "release").touch()
-    until((context / "released").exists)
-    requests = (context / "ledger").read_text().splitlines()
-    assert requests.count("POST /user/repos") == 1
+    ledger = context / "ledger"
     with f.serve("writer"):
-        until(lambda: json.loads(intent.read_bytes())["phase"] == "needs_review", 30)
-        assert json.loads(intent.read_bytes())["remote_id"] is None
-        assert (context / "ledger").read_text().splitlines() == requests
+        dest = f.command("destination", "preview", "home", "--owner", "alex",
+                         "--host", "example.test", "--context", str(context))
+        f.confirm("destination", dest, "configure")
+        before = f.registry.read_bytes()
+        requests = ledger.read_text().splitlines()
+        assert requests and set(requests) == {"GET /user"}
+        denied = f.query("backup", "preview", notes, "--primary", "home",
+                         kind="error", exit_code=5)
+        assert denied["code"] == "sign_in_required", denied
+        assert before == f.registry.read_bytes()
+        assert not list(f.state.glob("provision-*.json"))
+    with f.serve("writer"):
+        assert not f.command("sync", "list")["sources"]
+        assert before == f.registry.read_bytes()
+        assert ledger.read_text().splitlines() == requests
+        assert not list(f.state.glob("history-*"))
+        assert not list(f.state.glob("provision-*.json"))
         assert (notes / "draft").read_text() == "local only"
-    print("ok creation_restart_needs_review", binding, flush=True)
+    print("ok host_credential_cannot_create_storage", flush=True)
 
 
 @contextlib.contextmanager
@@ -445,7 +451,7 @@ def exercise(f):
         primary_ref, copy_ref = primary["device_ref"], copy["device_ref"]
 
         assert primary["binding_id"] != copy["binding_id"]
-        assert primary_ref == copy_ref == "refs/heads/mesh-device"
+        assert primary_ref == copy_ref == "refs/heads/main"
 
         def equal():
             first, second = tip(stores[0], primary_ref), tip(stores[1], copy_ref)
@@ -453,39 +459,67 @@ def exercise(f):
 
         first = until(equal, 30)
         for store in stores[:2]:
-            assert f.git(store, "for-each-ref", "--format=%(refname)", "refs/heads") == b"refs/heads/mesh-device"
+            assert f.git(store, "for-each-ref", "--format=%(refname)", "refs/heads") == b"refs/heads/main"
         assert f.git(stores[0], "ls-tree", "--name-only", first).splitlines() == [b".gitignore", b"draft"]
         assert not (notes / ".git").exists()
-        other = cli("backup", "preview", repo, "--primary", f"disk={stores[2]}", "--reviewed-access")
-        confirm("backup", other, "second")
-        assert source != other["sources"][0]["source_id"]
+        # Existing repositories need a separate ownership transfer. Even a
+        # rejected preview must preserve the staged and unstaged versions.
+        before = f.registry.read_bytes()
+        denied = f.query("backup", "preview", repo, "--primary", f"disk={stores[2]}",
+                         "--reviewed-access", kind="error", exit_code=5)
+        assert denied["code"] == "conflict", denied
+        assert f.registry.read_bytes() == before and not tip(stores[2], "refs/heads")
+        assert original == [p.read_bytes() for p in git_paths]
+        assert f.git(repo, "show", ":tracked") == b"staged"
+        assert (repo / "tracked").read_text() == "working"
+
+        # Distinct eligible folders with the same basename retain independent
+        # identities and storage, even while one of them is offline.
+        project_notes = f.root / "standalone" / "Notes"
+        project_notes.mkdir(parents=True)
+        (project_notes / "tracked").write_text("working")
+        other = cli("sync", "preview", project_notes, "--primary", f"disk={stores[2]}",
+                    "--reviewed-access")
+        confirm("sync", other, "second")
+        project_id = other["sources"][0]["source_id"]
+        assert source != project_id
         project = until(lambda: tip(stores[2], other["bindings"][0]["device_ref"]), 30)
         assert f.git(stores[2], "show", project + ":tracked") == b"working"
-        assert original == [p.read_bytes() for p in git_paths]
-        project_id = other["sources"][0]["source_id"]
+        f.wait_for_rescan(source, first)
+        f.wait_for_rescan(project_id, project)
+
+        history = f.state / ("history-" + source)
+        pending = f.state / ("sync-" + source + ".json")
+
+        def notes_row():
+            return next(row for row in cli("status", "show")["repositories"] if row["id"] == source)
+
+        def offline_save(expected):
+            tree = json.loads(pending.read_bytes())["pending"]
+            if not tree or f.git(history, "show", tree + ":draft") != expected:
+                return None
+            row = notes_row()
+            if not row["backup"]["pending"] or row["backup"].get("sync") != "pending":
+                return None
+            assert row["backup"]["version"] == first and row["state"] != "synchronized", row
+            assert f.git(history, "rev-parse", "HEAD").decode() == first
+            assert f.git(history, "cat-file", "-t", tree) == b"tree"
+            assert f.git(history, "rev-parse", "refs/mesh/pending/" + tree).decode() == tree
+            return tree
+
         offline = f.root / "offline.git"
         stores[0].rename(offline)
         (notes / "draft").write_text("second")
-        newer = until(lambda: (v := tip(stores[1], copy_ref)) and v != first and v, 30)
-        assert f.git(stores[1], "show", newer + ":draft") == b"second"
-        assert tip(offline, primary_ref) == first
-        until(lambda: '"partial"' in json.dumps(cli("status", "show")), 20)
+        second = until(lambda: offline_save(b"second"), 30)
+        # One failed required fetch blocks the local commit and all sends.
+        check_heads(first, tip(offline, primary_ref), tip(stores[1], copy_ref))
         archive_offline = f.root / "archive-offline.git"
         stores[1].rename(archive_offline)
         (notes / "draft").write_text("saved offline")
-
-        def offline_save():
-            path = f.state / ("save-" + source + ".json")
-            latest = json.loads(path.read_bytes())["commit"]
-            return latest if latest not in (first, newer) else None
-
-        local = until(offline_save, 30)
-        assert tip(offline, primary_ref) == first
-        assert tip(archive_offline, copy_ref) == newer
-        assert f.git(f.state / ("history-" + source), "show", local + ":draft") == b"saved offline"
-        def notes_row():
-            return next(row for row in cli("status", "show")["repositories"] if row["id"] == source)
-        until(lambda: notes_row()["backup"]["version"] == local, 30)
+        local = until(lambda: offline_save(b"saved offline"), 30)
+        assert local != second and f.git(history, "show", second + ":draft") == b"second"
+        check_heads(first, tip(offline, primary_ref), tip(archive_offline, copy_ref))
+        assert f.git(history, "ls-tree", "--name-only", local).splitlines() == [b".gitignore", b"draft"]
         print("ok both_offline", local, flush=True)
 
     # The observer can only use persisted evidence. Keep it visible as stale.
@@ -495,8 +529,8 @@ def exercise(f):
         with f.serve("observer"):
             observed = notes_row()
             assert observed["state"] == "unavailable" and observed["stale"], observed
-            assert observed["backup"]["version"] == local
-            assert {d["last_verified_version"] for d in observed["destinations"]} == {first, newer}
+            assert observed["backup"]["version"] == first
+            assert {d["last_verified_version"] for d in observed["destinations"]} == {first}
     finally:
         f.daemon = writer
     print("ok observer_backup_restart", local, flush=True)
@@ -505,23 +539,25 @@ def exercise(f):
     absent = f.root / "disconnected"
     notes.rename(absent)
     with f.serve("writer"):
-        assert cli("backup", "history", source)["version"]["commit"] == local
+        assert cli("backup", "history", source)["version"]["commit"] == first
+        snapshot = cli("sync", "pending", source, "--path", "draft", "--byte-offset", "0")
+        assert snapshot["tree"] == local and bytes(snapshot["contents"]) == b"saved offline"
+        assert snapshot["length"] == len(b"saved offline")
         recovered = f.root / "local-recovery"
-        cli("backup", "restore", source, "--version", local, "--to", recovered, "--key", "offline-extract")
-        assert (recovered / "draft").read_text() == "saved offline"
+        cli("backup", "restore", source, "--version", first, "--to", recovered, "--key", "offline-extract")
+        assert (recovered / "draft").read_bytes() == b"first\x00version"
         assert not (recovered / "skip").exists() and not notes.exists()
-        assert tip(offline, primary_ref) == first
-        assert tip(archive_offline, copy_ref) == newer
+        check_heads(first, tip(offline, primary_ref), tip(archive_offline, copy_ref))
     absent.rename(notes)
     print("ok restore_without_source_or_destinations", local, flush=True)
 
-    # Add an already backed-up working tree to the authoritative v1 configuration.
+    # An enrolled folder cannot be claimed by an edited v1 configuration.
     # Both processes must reject it even with the backup writer initially stopped.
     config = f.config.read_bytes()
     overlap = json.loads(config)
-    overlap["repos"][0]["path"] = str(repo)
+    overlap["repos"][0]["path"] = str(project_notes)
     f.config.write_text(json.dumps(overlap))
-    (repo / "tracked").write_text("unsaved")
+    (project_notes / "tracked").write_text("unsaved")
     previous = f.refs()
     failed = subprocess.run(f.legacy, stdin=subprocess.DEVNULL, capture_output=True,
                             timeout=45, **f.options)
@@ -534,7 +570,8 @@ def exercise(f):
                        for row in cli("status", "show")["repositories"])
         until(blocked, 30)
     assert previous == f.refs() and original == [p.read_bytes() for p in git_paths]
-    assert (repo / "tracked").read_text() == "unsaved"
+    assert (project_notes / "tracked").read_text() == "unsaved"
+    assert (repo / "tracked").read_text() == "working" and f.git(repo, "show", ":tracked") == b"staged"
     assert f.git(repo, "rev-parse", "HEAD") == initial_head
     assert not (repo / ".git/FETCH_HEAD").exists()
     assert f.git(f.state / ("history-" + project_id), "rev-parse", "HEAD").decode() == project
@@ -542,19 +579,21 @@ def exercise(f):
     print("ok backup_first", project_id, project, flush=True)
     f.config.write_bytes(config)
     with f.serve("writer"):
-        f.wait_for_rescan(source, local)
-        assert cli("backup", "history", source)["version"]["commit"] == local
+        until(lambda: offline_save(b"saved offline") == local, 30)
+        assert cli("backup", "history", source)["version"]["commit"] == first
         archive_offline.rename(stores[1])
         offline.rename(stores[0])
-        newer = local
 
     with f.serve("writer"):
         def rescanned():
             rows = cli("status", "show")["repositories"]
             return len(rows) == 2 and all(r["backup"]["version"] and not r["backup"]["pending"] for r in rows)
 
+        newer = until(lambda: (v := equal()) and v != first and v, 45)
         until(rescanned, 30)
-        until(lambda: equal() == newer, 30)
+        assert f.git(history, "rev-parse", newer + "^").decode() == first
+        assert f.git(history, "rev-parse", newer + "^{tree}").decode() == local
+        assert not json.loads(pending.read_bytes())["pending"]
         check_heads(newer, tip(stores[0], primary_ref), tip(stores[1], copy_ref))
         print("ok outage_sleep_restart", newer, flush=True)
         cli("backup", "history", source)
@@ -638,6 +677,626 @@ def exercise(f):
     print("ok restore_from_copy", flush=True)
 
 
+def unborn(f):
+    notes = f.root / "empty"
+    notes.mkdir()
+    target = f.root / "empty.git"
+    f.git(f.root, "init", "--bare", "-b", "main", target)
+    target.chmod(0o700)
+    cli = f.command
+    with f.serve("writer"):
+        f.confirm("destination", cli("destination", "preview", "disk", "--local",
+                                     "--byte-limit", "8"), "profile")
+        preview = cli("backup", "preview", notes, "--primary", f"disk={target}",
+                      "--exclude", "excluded", "--reviewed-access")
+        assert preview["sources"][0]["mode"] == "sync"
+        source = preview["sources"][0]["source_id"]
+        f.confirm("sync", preview, "enable")
+        def waiting():
+            row, = cli("status", "show")["repositories"]
+            backup = row["backup"]
+            if row["phase"] != "idle" or backup["version"]:
+                return False
+            if path == "held":
+                return backup.get("sync") == "pending" and backup.get("pending_save", {}).get("held") == 1
+            return backup.get("sync") == "idle" and not backup["pending"] and not backup.get("pending_save")
+        for path in (None, "excluded", "held"):
+            if path:
+                (notes / path).write_bytes(b"0123456789")
+                cli("sync", "refresh", source)
+            until(waiting, 45)
+            assert not f.tip(target, "refs/heads")
+            assert not f.tip(f.state / ("history-" + source), "refs/heads")
+        previous = cli("sync", "pending", source)["pending"]
+    offline = f.root / "offline.git"
+    target.rename(offline)
+    (notes / "eligible").write_text("first")
+
+    def first_capture():
+        row, = cli("status", "show")["repositories"]
+        backup = row["backup"]
+        current = backup.get("pending_save")
+        if not current or row["phase"] != "idle" or backup.get("sync") != "pending":
+            return None
+        if current["version"] == previous:
+            return None
+        read = cli("sync", "pending", source, "--version", current["version"], "--path", "eligible")
+        assert bytes(read["contents"]) == b"first"
+        assert not backup["version"] and not backup["saved_at"]
+        assert current["saved_at"] and current["held"] == 1, current
+        return current
+
+    with f.serve("writer"):
+        captured = until(first_capture, 45)
+    with f.serve("writer"):
+        assert until(first_capture, 45) == captured
+    print("ok pending_before_first_commit_after_restart", flush=True)
+    offline.rename(target)
+    with f.serve("writer"):
+        commit = until(lambda: f.tip(target, "refs/heads/main"), 45)
+        assert f.git(target, "ls-tree", "--name-only", commit) == b"eligible"
+    print("ok unborn_until_first_eligible_file", flush=True)
+
+
+def overlapping_import(f):
+    folder, peer, bare = [f.root / n for n in ("drafts", "peer", "base.git")]
+    folder.mkdir()
+    f.git(f.root, "init", "-b", "main", peer)
+    f.git(peer, "config", "user.name", "Peer")
+    f.git(peer, "config", "user.email", "peer@example.test")
+    for path in ("note", "dir", "script"):
+        (peer / path).write_bytes(b"remote")
+    (peer / "script").chmod(0o700)
+    f.git(peer, "add", ".")
+    f.git(peer, "commit", "-m", "remote base")
+    f.git(f.root, "clone", "--bare", peer, bare)
+    bare.chmod(0o700)
+    (folder / "note").write_bytes(b"mine")
+    (folder / "dir").mkdir()
+    (folder / "dir/file").write_bytes(b"child")
+    (folder / "script").write_bytes(b"remote")
+    cli = f.command
+    def waiting(kind):
+        # All sources share the runner. Wait for the startup scans to release
+        # it before requesting a review and its protected file contents.
+        phase = "remote_history" if kind == "approve_remote_history" else kind
+        def read():
+            rows = cli("status", "show")["repositories"]
+            if any(row["phase"] != "idle" for row in rows):
+                return None
+            if not any(row["id"] == sid and row["backup"].get("sync") == phase for row in rows):
+                return None
+            data = cli("sync", "review", sid)
+            return data if data.get("kind") == kind else None
+        return until(read, 45)
+    with f.serve("writer"):
+        f.confirm("destination", cli("destination", "preview", "disk", "--local"), "disk")
+        start = cli("sync", "preview", folder, "--primary", f"disk={bare}", "--reviewed-access")
+        sid = start["sources"][0]["source_id"]
+        f.confirm("sync", start, "begin")
+        first = waiting("approve_remote_history")
+        reused = f.query("sync", "decide", sid, "--key", "begin", "--preview", first["preview_id"],
+                         kind="error", exit_code=5)
+        assert reused["code"] == "key_conflict"
+        assert cli("sync", "decide", sid, "--key", "allow", "--preview", first["preview_id"])["accepted"]
+        overlap = waiting("import")
+        assert not (folder / "script").stat().st_mode & 0o111
+        assert cli("sync", "review", sid, "--path", "dir")["entries"]["local"]["kind"] == "directory"
+        assert cli("sync", "review", sid, "--path", "script")["entries"]["incoming"]["executable"]
+        assert (folder / "note").read_bytes() == b"mine"
+    for path in ("dir", "note", "script"):
+        (folder / path).rename(f.root / ("kept-" + path))
+    with f.serve("writer"):
+        def edited():
+            row, = cli("status", "show")["repositories"]
+            return row["backup"].get("sync") == "remote_history" and row["phase"] == "idle"
+        until(edited, 60)
+        proposal = waiting("approve_remote_history")
+        assert proposal["import_required"] and proposal["result_tree"]
+        assert proposal["preview_id"] != overlap["preview_id"]
+        assert not list(folder.iterdir())
+        assert bytes(cli("sync", "review", sid, "--path", "note")["contents"]["result"]) == b"remote"
+        assert cli("sync", "decide", sid, "--preview", proposal["preview_id"], "--key", "accept-edited")["accepted"]
+        until(lambda: (folder / "script").exists(), 60)
+        f.wait_for_rescan(sid, f.tip(bare, "refs/heads/main"))
+        assert (folder / "note").read_bytes() == b"remote"
+        assert (folder / "script").stat().st_mode & 0o111
+        assert (f.root / "kept-dir/file").read_bytes() == b"child"
+    print("ok overlap_requires_fresh_import", flush=True)
+
+    # Reusing the first folder's accepted key after a restart must never
+    # authorize even a valid preview for a different source.
+    second, remote = f.root / "second", f.root / "second.git"
+    second.mkdir()
+    f.git(f.root, "clone", "--bare", peer, remote)
+    remote.chmod(0o700)
+    with f.serve("writer"):
+        start = cli("sync", "preview", second, "--primary", f"disk={remote}", "--reviewed-access")
+        sid = start["sources"][0]["source_id"]
+        reused = f.query("sync", "enable", "--preview", start["preview_id"],
+                         "--revision", str(start["revision"]), "--access", "--history",
+                         "--key", "allow", kind="error", exit_code=5)
+        assert reused["code"] == "key_conflict"
+        f.confirm("sync", start, "begin-second")
+        token = waiting("approve_remote_history")["preview_id"]
+        choose = ["sync", "decide", sid, "--preview", token, "--key"]
+        f.query(*choose, "allow", kind="error", exit_code=5)
+        assert waiting("approve_remote_history")["preview_id"] == token
+        assert not list(second.iterdir())
+        assert cli(*choose, "allow-second")["accepted"]
+        until(lambda: (second / "note").exists(), 60)
+        f.wait_for_rescan(sid, f.tip(remote, "refs/heads/main"))
+    (second / "note").write_bytes(b"edited")
+    (peer / "note").write_bytes(b"changed")
+    f.git(peer, "commit", "-am", "second conflict")
+    f.git(peer, "push", remote, "HEAD:refs/heads/main")
+    with f.serve("writer"):
+        import hashlib
+        conflict = waiting("conflict")
+        proposal = f.root / "proposal"
+        proposal.write_bytes(b"proposed")
+        file = f.root / "resolution.json"
+        file.write_text(json.dumps([{"path": conflict["paths"][0], "result": {
+            "file": {"file": str(proposal), "sha256": hashlib.sha256(proposal.read_bytes()).hexdigest(),
+                     "executable": False}}}]))
+        history = f.state / ("history-" + sid)
+        propose = ["sync", "propose", sid, "--preview", conflict["preview_id"],
+                   "--resolutions", file, "--key"]
+        assert not f.tip(history, "refs/mesh/proposals")
+        f.query(*propose, "allow", kind="error", exit_code=5)
+        assert not f.tip(history, "refs/mesh/proposals")
+        assert cli(*propose, "second-proposal")["proposed"]
+        assert f.tip(history, "refs/mesh/proposals")
+    print("ok decision_key_scoped_across_sources", flush=True)
+
+
+def renewed_destination(f):
+    """Expose the committed and pending versions separately, even on renewal."""
+    folder, peer, primary, copy = [f.root / n for n in ("drafts", "peer", "base.git", "new.git")]
+    folder.mkdir()
+    (folder / "note").write_bytes(b"committed")
+    for remote in (primary, copy):
+        f.git(f.root, "init", "--bare", "-b", "main", remote)
+        remote.chmod(0o700)
+    cli = f.command
+    branch = "refs/heads/main"
+
+    def review(kind):
+        def read():
+            row, = cli("status", "show")["repositories"]
+            if row["phase"] != "idle" or row["backup"].get("sync") != kind:
+                return None
+            return cli("sync", "review", sid)
+        return until(read, 60)
+
+    def revise(profile):
+        change = cli("destination", "preview", profile, "--local", "--label", profile + " revised")
+        f.confirm("destination", change, "revise-" + profile)
+
+    with f.serve("writer"):
+        for profile in ("disk", "spare"):
+            f.confirm("destination", cli("destination", "preview", profile, "--local"), profile)
+        start = cli("sync", "preview", folder, "--primary", f"disk={primary}", "--reviewed-access")
+        sid = start["sources"][0]["source_id"]
+        f.confirm("sync", start, "begin")
+        committed = until(lambda: f.tip(primary, branch), 45)
+        f.wait_for_rescan(sid, committed)
+        f.confirm("sync", cli("sync", "pause", sid), "pause")
+        targets = cli("sync", "rebind", sid, "--primary", f"disk={primary}",
+                      "--copy", f"spare={copy}", "--reviewed-access")
+        f.confirm("sync", targets, "add-copy")
+        revise("disk")
+
+    f.git(f.root, "clone", primary, peer)
+    f.git(peer, "config", "user.name", "Peer")
+    f.git(peer, "config", "user.email", "peer@example.test")
+    (peer / "note").write_bytes(b"remote")
+    f.git(peer, "commit", "-am", "change while paused")
+    f.git(peer, "push", "origin", "main")
+    remote = f.tip(primary, branch)
+    (folder / "note").write_bytes(b"pending")
+    with f.serve("writer"):
+        f.confirm("sync", cli("sync", "resume", sid), "resume")
+        history = review("remote_history")
+        assert history["kind"] == "approve_remote_history"
+        assert history["tips"] == [remote] and committed != remote
+        assert {e["tip"] for e in history["history"]} == {remote, committed}
+        assert set(history["path_sources"][0]) == {"pending", remote, committed}
+        token = history["preview_id"]
+        for tip, expected in [(committed, b"committed"), (remote, b"remote")]:
+            details = cli("sync", "review", sid, "--path", "note", "--preview", token, "--tip", tip)
+            assert bytes(details["contents"]["local"]) == b"pending"
+            assert bytes(details["contents"]["incoming"]) == expected
+        f.query("sync", "review", sid, "--path", "note", "--preview", token,
+                "--tip", history["pending_tree"], kind="error", exit_code=5)
+        assert cli("sync", "decide", sid, "--preview", token, "--key", "allow-history")["accepted"]
+        initial = review("conflict")
+        assert initial["base"] == committed and initial["incoming"] == remote
+        assert not f.tip(copy, branch)
+        print("ok review_distinct_committed_pending_and_remote", flush=True)
+
+        edits = f.root / "edits.json"
+        edits.write_text(json.dumps([{"path": initial["paths"][0], "result": {
+            "write": {"contents": list(b"combined"), "executable": False}}}]))
+        assert cli("sync", "propose", sid, "--preview", initial["preview_id"],
+                   "--key", "combine", "--resolutions", edits)["proposed"]
+        proposed = cli("sync", "review", sid, "--path", "note")
+        # A local profile revision rotates the same binding fingerprint used for
+        # credential changes, with no external service or secret in the fixture.
+        revise("spare")
+        renewed = review("remote_history")
+        assert renewed["preview_id"] != proposed["preview_id"]
+        assert renewed["kind"] == "approve_remote_history"
+        assert renewed["destinations"][1]["observed_tip"] is None
+        assert not renewed["destinations"][1]["creation_approval_required"]
+        assert not f.tip(copy, branch) and f.tip(primary, branch) == remote
+        assert cli("sync", "decide", sid, "--preview", renewed["preview_id"],
+                   "--key", "allow-renewal")["accepted"]
+        reopened = review("conflict")
+        assert reopened["preview_id"] != proposed["preview_id"]
+        assert reopened["local"] == initial["local"] and reopened["incoming"] == remote
+        assert not reopened.get("queued_tips"), "renewal alone did not advance either destination"
+        assert not f.tip(copy, branch) and f.tip(primary, branch) == remote
+
+    with f.serve("writer"):
+        current = review("conflict")
+        assert current["preview_id"] == reopened["preview_id"]
+        assert not current.get("queued_tips")
+        details = cli("sync", "review", sid, "--preview", current["preview_id"], "--path", "note")
+        assert bytes(details["contents"]["proposed"]) == b"combined"
+        assert bytes(details["contents"]["local"]) == b"pending"
+        assert bytes(details["contents"]["incoming"]) == b"remote"
+        f.query("sync", "decide", sid, "--preview", current["preview_id"],
+                "--key", "obsolete", "--proposal", proposed["proposal"], kind="error", exit_code=5)
+        assert cli("sync", "decide", sid, "--preview", current["preview_id"],
+                   "--key", "finish", "--proposal", details["proposal"])["accepted"]
+        merged = until(lambda: f.tip(copy, branch), 60)
+        f.wait_for_rescan(sid, merged)
+        assert f.tip(primary, branch) == merged
+        assert f.git(copy, "rev-parse", merged + "^1").decode() == initial["local"]
+        assert f.git(copy, "rev-parse", merged + "^2").decode() == remote
+        assert f.git(copy, "show", merged + ":note") == (folder / "note").read_bytes() == b"combined"
+    print("ok renewed_empty_copy_preserves_conflict", flush=True)
+
+
+def bidirectional(f):
+    """The other writer uses only ordinary Git, including while Mesh is down."""
+    notes = f.root / "shared"
+    notes.mkdir()
+    (notes / "note").write_text("first\n")
+    (notes / ".gitignore").write_text("private\n")
+    (notes / "private").write_bytes(b"untouched")
+    primary, copy = (f.root / name for name in ("left.git", "right.git"))
+    for dest in (primary, copy):
+        f.git(f.root, "init", "--bare", "-b", "main", dest)
+        dest.chmod(0o700)
+    cli = f.command
+    with f.serve("writer"):
+        f.confirm("destination", cli("destination", "preview", "disk", "--local"), "profile")
+        preview = cli("sync", "preview", notes, "--primary", f"disk={primary}",
+                      "--copy", f"disk={copy}", "--reviewed-access")
+        assert any("incoming" in s.lower() for s in preview["effects"])
+        source = preview["sources"][0]["source_id"]
+        branch = preview["bindings"][0]["device_ref"]
+        assert not f.tip(primary, branch)
+        f.confirm("sync", preview, "enable")
+        def converged():
+            left = f.tip(primary, branch)
+            return left if left and left == f.tip(copy, branch) else None
+        first = until(converged, 40)
+    clone = f.root / "other"
+    f.git(f.root, "clone", "-b", branch.removeprefix("refs/heads/"), copy, clone)
+    f.git(clone, "config", "user.name", "Other")
+    f.git(clone, "config", "user.email", "other@example.test")
+    (clone / "incoming").write_text("hello\n")
+    (clone / "shortcut").symlink_to("./note")
+    f.git(clone, "add", "incoming", "shortcut")
+    f.git(clone, "commit", "-m", "remote-only edit")
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    incoming = f.git(clone, "rev-parse", "HEAD").decode()
+    assert first != incoming
+    with f.serve("writer"):
+        until(lambda: converged() == incoming, 45)
+        assert (notes / "incoming").read_text() == "hello\n"
+        assert os.readlink(notes / "shortcut") == "./note"
+        assert f.git(primary, "show", incoming + ":shortcut") == b"./note"
+        assert not (notes / ".git").exists()
+        assert (notes / "private").read_bytes() == b"untouched"
+        assert f.git(primary, "ls-tree", "--name-only", incoming, "private") == b""
+        f.wait_for_rescan(source, incoming)
+    with f.serve("writer"):
+        f.wait_for_rescan(source, incoming)
+        assert converged() == incoming
+    print("ok other_clone_bidirectional", flush=True)
+    # A clean fast-forward deletion needs explicit approval, even after restart.
+    f.git(clone, "rm", "incoming", "shortcut")
+    f.git(clone, "commit", "-m", "remote deletion")
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    deleted = f.git(clone, "rev-parse", "HEAD").decode()
+
+    def review(kind):
+        def pending():
+            answer = cli("sync", "review", source)
+            return answer if answer.get("kind") == kind else None
+        return until(pending, 45)
+
+    with f.serve("writer"):
+        proposed = review("deletion")
+        def status_pending():
+            row, = cli("status", "show")["repositories"]
+            return row["backup"].get("sync") == "deletion" and row["state"] == "blocked"
+        until(status_pending)
+        assert (notes / "incoming").exists() and f.tip(primary, branch) == incoming
+        refusal = ["sync", "decide", source, "--preview", proposed["preview_id"],
+                   "--key", "declined", "--decline"]
+        assert not cli(*refusal)["accepted"]
+        assert not cli(*refusal)["accepted"]
+    with f.serve("writer"):
+        declined = review("deletion")
+        assert declined["declined"] and (notes / "incoming").exists()
+        assert os.readlink(notes / "shortcut") == "./note"
+        decision = ["sync", "decide", source, "--preview", declined["preview_id"],
+                    "--key", "delete-file"]
+        assert cli(*decision)["accepted"]
+        until(lambda: converged() == deleted, 45)
+        assert not (notes / "incoming").exists()
+        assert not os.path.lexists(notes / "shortcut")
+        assert (notes / "note").read_text() == "first\n"
+        assert cli(*decision)["accepted"]
+    # Both sides edit the same file while the daemon is stopped.
+    (notes / "note").write_text("mine\n")
+    (clone / "note").write_text("theirs\n")
+    f.git(clone, "commit", "-am", "concurrent edit")
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    remote = f.git(clone, "rev-parse", "HEAD").decode()
+    with f.serve("writer"):
+        conflict = review("conflict")
+        sides = cli("sync", "review", source, "--path", "note")["contents"]
+        assert bytes(sides["base"]) == b"first\n"
+        assert bytes(sides["local"]) == b"mine\n"
+        assert bytes(sides["incoming"]) == b"theirs\n"
+        assert (notes / "note").read_text() == "mine\n"
+        assert f.tip(primary, branch) == deleted
+    with f.serve("writer"):
+        resumed = review("conflict")
+        assert resumed["preview_id"] == conflict["preview_id"]
+        file = f.root / "resolutions.json"
+        import hashlib
+        proposal = f.root / "combined"
+        proposal.write_bytes(b"combined\n" + b"\0" * 300000)
+        file.write_text(json.dumps([{"path": resumed["paths"][0], "result": {
+            "file": {"file": str(proposal), "sha256": hashlib.sha256(proposal.read_bytes()).hexdigest(),
+                     "executable": False}}}]))
+        propose = ["sync", "propose", source, "--preview", resumed["preview_id"],
+                   "--key", "propose-result", "--resolutions", file]
+        assert cli(*propose)["proposed"]
+        proposed = cli("sync", "review", source, "--path", "note")
+        assert bytes(proposed["contents"]["proposed"]) == proposal.read_bytes()[:65536]
+        assert proposed["preview_id"] != resumed["preview_id"]
+        # Replacing a proposal invalidates continuation reads of the old version.
+        proposal.write_bytes(b"edited\n" + b"\x01" * 300000)
+        edit = json.loads(file.read_text())
+        edit[0]["result"]["file"]["sha256"] = hashlib.sha256(proposal.read_bytes()).hexdigest()
+        file.write_text(json.dumps(edit))
+        propose[4], propose[6] = proposed["preview_id"], "replace-proposal"
+        updated = cli(*propose)
+        assert cli(*propose) == updated
+        assert updated["preview_id"] != proposed["preview_id"]
+        f.query("sync", "review", source, "--path", "note", "--preview", proposed["preview_id"],
+                "--byte-offset", "65536", kind="error", exit_code=5)
+        fresh = cli("sync", "review", source, "--path", "note", "--preview", updated["preview_id"],
+                    "--byte-offset", "65536")
+        assert bytes(fresh["contents"]["proposed"]) == proposal.read_bytes()[65536:131072]
+        assert (notes / "note").read_text() == "mine\n"
+        # Replacing a file with identical bytes still invalidates consent.
+    replacement = f.root / "replacement"
+    replacement.write_text("mine\n")
+    replacement.replace(notes / "note")
+    record_path = f.state / ("sync-" + source + ".json")
+    prior = record_path.read_bytes()
+    with f.serve("writer"):
+        until(lambda: record_path.read_bytes() != prior, 45)
+        previous = resumed
+        until(lambda: cli("status", "show")["repositories"][0]["backup"].get("sync") == "conflict"
+              and cli("status", "show")["repositories"][0]["phase"] == "idle", 45)
+        resumed = review("conflict")
+        assert resumed["preview_id"] != previous["preview_id"]
+        stale = cli("sync", "review", source, "--path", "note")
+        assert bytes(stale["stale_proposal"]["contents"]) == proposal.read_bytes()[:65536]
+        assert "proposal" not in stale
+        saved = cli("sync", "review", source, "--archived")["archives"][0]
+        read = cli("sync", "review", source, "--archived", "--preview", saved["version"],
+                   "--path", "note", "--byte-offset", "65536")
+        assert bytes(read["contents"]) == proposal.read_bytes()[65536:131072]
+        assert read["incoming"] == remote
+        propose[4] = resumed["preview_id"]
+        propose[6] = "new-proposal"
+        assert cli(*propose)["proposed"]
+        proposed = cli("sync", "review", source, "--path", "note")
+        answer = ["sync", "decide", source, "--preview", proposed["preview_id"],
+                  "--key", "manual-result", "--proposal", proposed["proposal"]]
+        assert cli(*answer)["accepted"]
+        merged = until(converged, 45)
+        assert f.git(primary, "rev-parse", merged + "^2").decode() == remote
+        assert f.git(primary, "rev-parse", merged + "^1").decode() == resumed["local"]
+        assert f.git(primary, "show", merged + ":note") == proposal.read_bytes()
+        assert (notes / "note").read_bytes() == proposal.read_bytes()
+        assert cli(*answer)["accepted"] and converged() == merged
+    print("ok deletion_and_conflict_recovery", flush=True)
+
+    # A descendant that happens to agree with the local bytes cannot erase
+    # the original conflict or silently accept the proposed resolution.
+    f.git(clone, "pull", "--ff-only", "origin", branch)
+    (notes / "note").write_bytes(b"same")
+    (clone / "note").write_bytes(b"different")
+    f.git(clone, "commit", "-am", "second conflict")
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    disputed = f.git(clone, "rev-parse", "HEAD").decode()
+    with f.serve("writer"):
+        original = review("conflict")
+        assert original["incoming"] == disputed
+        extra = f.root / "replacement.git"
+        f.git(f.root, "init", "--bare", "-b", "main", extra)
+        extra.chmod(0o700)
+        for previous in ([], ["--copy", f"disk={copy}"]):
+            error = f.query("sync", "rebind", source, "--primary", f"disk={primary}", *previous,
+                            "--copy", f"disk={extra}", "--reviewed-access", kind="error", exit_code=5)
+            assert error["code"] == "conflict", error
+        file.write_text(json.dumps([{"path": original["paths"][0], "result": {
+            "write": {"contents": list(b"same"), "executable": False}}}]))
+        assert cli("sync", "propose", source, "--preview", original["preview_id"],
+                   "--key", "keep-local-proposal", "--resolutions", file)["proposed"]
+        assert f.tip(primary, branch) == merged and f.tip(copy, branch) == disputed
+    (clone / "note").write_bytes(b"same")
+    f.git(clone, "commit", "-am", "later change agrees with local edit")
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    descendant = f.git(clone, "rev-parse", "HEAD").decode()
+    prior = record_path.read_bytes()
+    with f.serve("writer"):
+        def refreshed_conflict():
+            # The socket is available before the startup fetch releases its lease.
+            assert f.tip(primary, branch) == merged, "unresolved conflict was published"
+            assert f.tip(copy, branch) == descendant
+            if (f.state / "runner.lock").exists() or record_path.read_bytes() == prior:
+                return None
+            data = cli("sync", "review", source)
+            if (data.get("kind") == "conflict" and descendant in data.get("queued_tips", [])
+                    and data["preview_id"] != original["preview_id"]):
+                return data
+
+        queued = until(refreshed_conflict, 45)
+        assert queued["incoming"] == disputed and queued["local"] == original["local"]
+        refreshed = cli("sync", "review", source, "--preview", queued["preview_id"],
+                        "--path", "note")
+        assert bytes(refreshed["contents"]["incoming"]) == b"different"
+        assert bytes(refreshed["contents"]["local"]) == b"same"
+        assert bytes(refreshed["contents"]["proposed"]) == b"same"
+        assert cli("sync", "decide", source, "--preview", queued["preview_id"],
+                   "--key", "confirm-queued", "--proposal", refreshed["proposal"])["accepted"]
+        resolved = until(converged, 60)
+        f.wait_for_rescan(source, resolved)
+        for dest in (primary, copy):
+            assert f.git(dest, "rev-parse", resolved + "^1^1").decode() == original["local"]
+            assert f.git(dest, "rev-parse", resolved + "^1^2").decode() == disputed
+            assert f.git(dest, "rev-parse", resolved + "^2").decode() == descendant
+            assert f.git(dest, "show", resolved + ":note") == b"same"
+        assert (notes / "note").read_bytes() == b"same"
+    print("ok conflict_retained_across_descendant", flush=True)
+
+    # Simulate a merged PR on the secondary while the local folder also changes.
+    f.git(clone, "pull", "--ff-only", "origin", branch)
+    f.git(clone, "checkout", "-b", "topic")
+    (clone / "from-topic").write_bytes(b"merged remotely")
+    f.git(clone, "add", "from-topic")
+    f.git(clone, "commit", "-m", "topic edit")
+    topic = f.git(clone, "rev-parse", "HEAD").decode()
+    f.git(clone, "checkout", "main")
+    f.git(clone, "merge", "--no-ff", "-m", "merge topic into main", "topic")
+    pr = f.git(clone, "rev-parse", "HEAD").decode()
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    (notes / "offline-edit").write_bytes(b"edited locally")
+    assert f.tip(primary, branch) == resolved and f.tip(copy, branch) == pr
+    with f.serve("writer"):
+        combined = until(converged, 60)
+        f.wait_for_rescan(source, combined)
+        for dest in (primary, copy):
+            assert f.git(dest, "rev-parse", combined + "^1^1").decode() == resolved
+            assert f.git(dest, "rev-parse", combined + "^2").decode() == pr
+            assert f.git(dest, "rev-parse", pr + "^1").decode() == resolved
+            assert f.git(dest, "rev-parse", pr + "^2").decode() == topic
+            assert f.git(dest, "show", combined + "^1:offline-edit") == b"edited locally"
+            assert f.git(dest, "show", combined + ":offline-edit") == b"edited locally"
+            assert f.git(dest, "show", combined + ":from-topic") == b"merged remotely"
+        assert (notes / "offline-edit").read_bytes() == b"edited locally"
+        assert (notes / "from-topic").read_bytes() == b"merged remotely"
+        assert (notes / "private").read_bytes() == b"untouched"
+    print("ok secondary_merged_pr_and_offline_edit", flush=True)
+
+    # A populated branch is inspected before initial materialization.
+    large = b"right\x00" * 25000
+    f.git(clone, "pull", "--ff-only", "origin", branch)
+    (clone / "large").write_bytes(large)
+    for i in range(260):
+        (clone / f"part-{i:03d}").write_text("data")
+    f.git(clone, "add", ".")
+    f.git(clone, "commit", "-m", "shared files")
+    # The enrollment preview pages through the current tree. The later
+    # history review must also disclose paths removed before enrollment.
+    f.git(clone, "rm", "--", "part-000")
+    f.git(clone, "commit", "-m", "remove old files")
+    f.git(clone, "push", "origin", f"HEAD:{branch}")
+    # Separate registry for another device. Do not reuse the writer's ownership.
+    newroot = f.root / "subscriber"
+    newroot.mkdir(mode=0o700)
+    reader = BackupFixture(newroot, f.cli, f.daemon[0], f.legacy[0])
+    other = newroot / "plain"
+    other.mkdir()
+    with reader.serve("writer"):
+        cmd = reader.command
+        reader.confirm("destination", cmd("destination", "preview", "disk", "--local"), "disk")
+        empty = f.root / "empty.git"
+        f.git(f.root, "init", "--bare", "-b", "main", empty)
+        empty.chmod(0o700)
+        start = cmd("sync", "preview", other, "--primary", f"disk={empty}",
+                    "--copy", f"disk={copy}", "--reviewed-access")
+        # The connected preview discloses every incoming file before the
+        # source is registered. Applying history has a separate review below.
+        expected = f.tip(copy, branch)
+        assert any(expected in line and branch in line for line in start["effects"])
+        paths = []
+        cursor = []
+        while True:
+            details = cmd("sync", "details", "--preview", start["preview_id"], *cursor)
+            for entry in details["entries"]:
+                if "add" in entry["reason"] and branch in entry["reason"]:
+                    paths.append(entry["path"]["utf8"]["path"])
+            page_cursor = details.get("next")
+            if not page_cursor:
+                break
+            cursor = ["--revision", str(page_cursor["revision"]), "--offset", str(page_cursor["offset"])]
+        assert "large" in paths and "part-000" not in paths
+        assert {f"part-{i:03d}" for i in range(1, 260)} <= set(paths)
+        assert not list(other.iterdir()) and not f.tip(empty, branch)
+        # Move the branch after preview. Re-open enrollment on the new tip.
+        # The files gone from that tip still need history approval.
+        f.git(clone, "rm", "--", "part-*")
+        f.git(clone, "commit", "-m", "retire remaining parts")
+        f.git(clone, "push", "origin", f"HEAD:{branch}")
+        refreshed = cmd("sync", "preview", other, "--primary", f"disk={empty}",
+                        "--copy", f"disk={copy}", "--reviewed-access")
+        assert expected != f.tip(copy, branch)
+        assert any(f.tip(copy, branch) in line for line in refreshed["effects"])
+        start = refreshed
+        reader.confirm("sync", start, "enroll")
+        sid = start["sources"][0]["source_id"]
+        def first_page():
+            data = cmd("sync", "review", sid)
+            return data if data.get("kind") == "approve_remote_history" else None
+        page = until(first_page, 60)
+        assert not list(other.iterdir()) and page["history"][0]["paths"] > len(paths)
+        token = page["preview_id"]
+        first_binding, second_binding = page["destinations"]
+        assert first_binding["branch"] == second_binding["branch"] == branch
+        assert first_binding["observed_tip"] is None
+        assert second_binding["observed_tip"] == f.tip(copy, branch)
+        assert page["next_offset"] == 256
+        reader.query("sync", "decide", sid, "--key", "early", "--preview", token,
+                     kind="error", exit_code=5)
+        last = cmd("sync", "review", sid, "--preview", token, "--offset", "256")
+        assert "next_offset" not in last and last["total"] == page["total"]
+        part = cmd("sync", "review", sid, "--preview", token, "--path", "large")
+        assert bytes(part["contents"]["incoming"]) == large[:65536]
+        end = cmd("sync", "review", sid, "--preview", token, "--path", "large",
+                  "--byte-offset", str(part["next_byte_offset"]))
+        assert bytes(end["contents"]["incoming"]) == large[65536:131072]
+        assert cmd("sync", "decide", sid, "--key", "adopt", "--preview", token)["accepted"]
+        until(lambda: (other / "large").exists(), 90)
+        reader.wait_for_rescan(sid, f.tip(copy, branch))
+        assert f.tip(empty, branch) == f.tip(copy, branch)
+        assert (other / "large").read_bytes() == large
+    print("ok populated_branch_review", flush=True)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable assertions")
@@ -657,6 +1316,6 @@ if __name__ == "__main__":
     paths = [p.resolve(strict=True) for p in (args.mesh, args.daemon, args.meshed)]
     assert len(set(paths)) == 3 and all(p.is_file() and os.access(p, os.X_OK) for p in paths)
     print("Running rendered job arguments in disposable processes without launchd.", flush=True)
-    for case in [creation, interruptions, exercise]:
+    for case in [creation, interruptions, exercise, unborn, bidirectional, overlapping_import, renewed_destination]:
         with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as tmp:
             case(BackupFixture(Path(tmp), *paths))

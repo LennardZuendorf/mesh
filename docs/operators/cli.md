@@ -28,17 +28,41 @@ Use the registered repository ID after the action, even when your current direct
 
 A failed destination can retain an earlier verification. Compare the latest result, verification timestamp, stale flag and whether the destination is enabled. A successful status query can report partial or blocked delivery. Watch requires a daemon that confirms replay. It waits for confirmation before reporting a fresh snapshot. With an older daemon, use `mesh status show`. Watch writes one complete snapshot per update. It marks cached rows stale on disconnect or a sequence gap and starts again from a fresh snapshot. A restart can reuse a previous sequence. Ctrl-C stops only the client.
 
-## Back up files
+## Sync files
 
-Use an existing backup-enabled daemon and its authenticated client. The setup commands below describe a reviewed deployment. Keep first live enrollment and setup behind the release approval.
+Use the authenticated CLI and daemon from the same development build.
+See the [disposable local example](../../README.md#folder-backup) before
+testing any network profiles. Live setup and enrollment need separate approval.
 
 ### Choose a destination once
 
-Preview a destination called `home` for the chosen GitHub owner. Mesh checks the current GitHub CLI account. For another account, point `--context` at its existing GitHub CLI configuration directory. Never pass a password or token. Mesh stores a reference to the account.
+For GitHub, run `mesh destination setup home --runtime "$RUNTIME"`. Review the App installation or the dedicated container login, owner and requested permissions. Creation needs `--create`. Use `--save-grant` with a new absolute file path to keep the verified public references for recovery.
+
+For an App, store the dedicated signer in
+`WRITER_STATE/identities/PROFILE/GENERATION/app.pem`. Use the directory from
+`--writer-state`, private directories (0700) and an owner-only file (0600).
+For SSH, place the dedicated `ssh.key` and independently verified
+`known_hosts` file in the same profile directory. The grant pins their
+SHA-256 digests. Keep the originals for recovery outside the synced folder.
+
+For container login, make a reviewed image available locally by digest.
+It must run as 10001:10001 with `/usr/bin/gh` and start a private Secret
+Service on `/run/mesh/bus`. Mesh connects to `/var/run/docker.sock` with
+the Docker Desktop or Kiri client on macOS, or `/usr/bin/docker` on Linux.
+It never pulls the image during login. A stopped container requires a
+fresh login and review. Plaintext credential storage blocks setup.
+
+For advanced import supply a reference to a Mesh-managed identity using `--grant-file`. This file
+contains public identifiers, a positive generation and creation permission.
+Keep keys and tokens out of it. An App grant uses `github_https` with an
+`app` authority. A dedicated container uses a `container` authority. SSH
+selects a dedicated key and pinned known-hosts file. Standard HTTPS selects
+a repository-specific credential. A replacement needs a new generation
+and a fresh account and access review.
 
 ```sh
 mesh destination list --runtime "$RUNTIME"
-mesh destination preview home --label "Personal GitHub" --owner alex --runtime "$RUNTIME"
+mesh destination preview home --label "Personal GitHub" --owner alex --grant-file "$GRANT" --runtime "$RUNTIME"
 ```
 
 Check the account, owner, host and file limit. The default limit is 104857600 bytes per file. Use `--byte-limit` to change it. For each preview, set `ID` and `REV` to its preview ID and registry revision. In JSON, these are `data.preview_id` and `data.revision`. Choose a new non-secret retry key for each distinct change.
@@ -49,44 +73,45 @@ mesh destination apply --preview "$ID" --revision "$REV" --key "$PROFILE_KEY" --
 
 Reuse the destination ID to preview an edit. Check the affected sources before applying. An account mismatch or revoked sign-in stops delivery to the affected location. Restore the original sign-in and context. A different account requires a fresh review.
 
-### Check the source and enable backup
+### Check the source and enable sync
 
 ```sh
-mesh backup preview "$HOME/Documents/Notes" --primary home --exclude cache --runtime "$RUNTIME"
-mesh backup details --preview "$ID" --runtime "$RUNTIME"
+mesh sync preview "$HOME/Documents/Notes" --primary home --exclude cache --runtime "$RUNTIME"
+mesh sync details --preview "$ID" --runtime "$RUNTIME"
 ```
 
-Use the **new** preview ID in the details command. Each path starts with its source ID (`source_id` in JSON). Match it to the full folder path in the preview, especially when two folders have the same name. If the response includes `next`, pass its `--revision` and `--offset` together for the next page.
+Use the **new** preview ID in the details command. Each path starts with its source ID (`source_id` in JSON). Match it to the full folder path in the preview, especially when two folders have the same name. For every populated branch, check the tip and each incoming change, including deletions and overlaps. If a tip changes before activation, start a new preview. If the response includes `next`, pass its `--revision` and `--offset` together for the next page.
 
 Check the full proposed private location, readers and any limits. Authorized readers and the provider can read files. An incomplete list means other readers may also have access. Remote access through Mesh starts off.
 
-Use the same command for an existing repository. File backup reads working files, including uncommitted changes. Mesh keeps its own history outside the source and leaves the source's Git setup and staging area alone. It never pulls remote changes into the source. Two-way sync requires separate enrollment.
+Review [incoming histories, conflicts and deletions](folder-backup.md#review-incoming-changes)
+when prompted. Keep existing Git repositories with their current owner until handoff.
 
 Repeat `--exclude` with paths relative to the source. Exclude nested repositories explicitly. Mesh also skips Git metadata and ignored paths. It preserves working file bytes, names, executable flags and safe link text. It omits empty directories, ownership, timestamps and extended attributes. Held files retain their last saved bytes, if any.
 
 To edit, preview again. To cancel, stop here. Previews expire after five minutes and can become stale sooner. Once you have reviewed the access policy, confirm with the ID and revision from the source preview.
 
 ```sh
-mesh backup enable --preview "$ID" --revision "$REV" --key "$SOURCE_KEY" --access --runtime "$RUNTIME"
-mesh backup list --runtime "$RUNTIME"
-mesh backup status "$SOURCE" --runtime "$RUNTIME"
-mesh backup issues "$SOURCE" --runtime "$RUNTIME"
+mesh sync enable --preview "$ID" --revision "$REV" --key "$SOURCE_KEY" --access --runtime "$RUNTIME"
+mesh sync list --runtime "$RUNTIME"
+mesh sync status "$SOURCE" --runtime "$RUNTIME"
+mesh sync issues "$SOURCE" --runtime "$RUNTIME"
 ```
 
-Use the source ID from `backup list` as `SOURCE`, or omit it to see all backups. An accepted operation means the configuration was saved. Check the local version and each destination separately. Offline changes can be saved locally while a location is unavailable. Verification requires a matching remote version. A failed delivery can still show an earlier verification.
+Use the source ID from `sync list` as `SOURCE`, or omit it to see all backups. An accepted operation means the configuration was saved. Check the local version and each destination separately. Offline changes can be saved locally while a location is unavailable. Verification requires a matching remote version. A failed delivery can still show an earlier verification.
 
 ### Change exclusions
 
 If a nested repository appears in an enrolled folder, exclude its relative path to resume saves. Include every explicit exclusion you want to keep. This example keeps `cache` and adds `tools/repo`.
 
 ```sh
-mesh backup exclusions "$SOURCE" --exclude cache --exclude tools/repo --runtime "$RUNTIME"
+mesh sync exclusions "$SOURCE" --exclude cache --exclude tools/repo --runtime "$RUNTIME"
 ```
 
 Inspect the proposed paths and counts. Use the new preview ID and revision to confirm, or stop to leave the existing rules in place.
 
 ```sh
-mesh backup enable --preview "$ID" --revision "$REV" --key update-exclusions --runtime "$RUNTIME"
+mesh sync enable --preview "$ID" --revision "$REV" --key update-exclusions --runtime "$RUNTIME"
 ```
 
 To preview removing every explicit exclusion, use `--clear` in place of all `--exclude` arguments. Removing an exclusion can include previously private files in the next save. Git metadata and ignored paths stay excluded. Adding an exclusion preserves earlier versions and copies already delivered.
@@ -96,10 +121,10 @@ To preview removing every explicit exclusion, use `--clear` in place of all `--e
 Repeat source setup for a second folder, even one with the same name. The same GitHub profile proposes separate storage for each source. To use another GitHub profile as a copy, first save that profile. Then preview the complete set of locations.
 
 ```sh
-mesh backup rebind "$SOURCE" --primary home --copy archive --runtime "$RUNTIME"
+mesh sync rebind "$SOURCE" --primary home --copy archive --runtime "$RUNTIME"
 ```
 
-Each source has one primary. Repeat `--copy` for additional locations. Change the roles explicitly to switch the primary. The strictest limit applies to every new local save. A new copy receives **all retained history**, including deleted files and paths excluded today. Review the range, size and historical paths with `backup details`. If you accept this exposure, include `--history` alongside `--access` on the confirmation. Otherwise leave the change unconfirmed.
+Each source has one primary. Repeat `--copy` for additional locations. Change the roles explicitly to switch the primary. The strictest limit applies to every new local save. A new copy receives **all retained history**, including deleted files and paths excluded today. Review the range, size and historical paths with `sync details`. If you accept this exposure, include `--history` alongside `--access` on the confirmation. Otherwise leave the change unconfirmed.
 
 If the primary and a copy use the same profile, specify the exact location
 for each one, for example `--primary disk=/absolute/path/one.git --copy disk=/absolute/path/two.git`.
@@ -108,18 +133,18 @@ A profile name alone cannot identify which one to keep.
 For another Git server or a local disk, preview a separate profile. These examples show three alternatives.
 
 ```sh
-mesh destination preview archive --host "$HOST" --owner "$OWNER" --account "$ACCOUNT" --runtime "$RUNTIME"
-mesh destination preview ssh-copy --host "$HOST" --owner "$OWNER" --account "$ACCOUNT" --ssh-agent "$SOCKET" --runtime "$RUNTIME"
+mesh destination preview archive --host "$HOST" --owner "$OWNER" --account "$ACCOUNT" --grant-file "$HTTPS_GRANT" --runtime "$RUNTIME"
+mesh destination preview ssh-copy --host "$HOST" --owner "$OWNER" --account "$ACCOUNT" --grant-file "$SSH_GRANT" --runtime "$RUNTIME"
 mesh destination preview disk --local --runtime "$RUNTIME"
 ```
 
-HTTPS uses the existing Git credential helper for the selected account (`osxkeychain` on macOS, `libsecret` on Linux). Mesh refuses anonymous access. SSH uses the specified agent. Choose an existing empty location per source. Supply it with the role, for example `--copy disk=/absolute/path/to/empty.git`. Use `--reviewed-access` on the preview only after independently checking the owner and access policy. Git cannot verify a complete reader list. Local storage and its parent must be private.
+Choose a separate storage location per source. Supply it with the role, for example `--copy disk=/absolute/path/to/empty.git`. Use `--reviewed-access` on the preview only after independently checking the owner and access policy. Git cannot verify a complete reader list. Local storage and its parent must be private.
 
-For local storage, use an empty bare repository in Git's default SHA-1 object format. Mesh checks the format and the directory identity before use. If GitHub creation was interrupted, follow the [recovery steps](folder-backup.md#check-the-result) before selecting the exact URL.
+For local storage, use a private bare repository in Git's default SHA-1 object format. Mesh checks the format and the directory identity before use. If GitHub creation was interrupted, follow the [recovery steps](folder-backup.md#check-the-result) before selecting the exact URL.
 
 ### Pause, resume or detach
 
-`mesh backup pause "$SOURCE" --runtime "$RUNTIME"`, `resume` and `detach` each produce a preview. Use `backup enable` with that preview, its revision and a fresh key to confirm the displayed change. Detaching preserves stored history. It does not erase previously uploaded files.
+`mesh sync pause "$SOURCE" --runtime "$RUNTIME"`, `resume` and `detach` each produce a preview. Use `backup enable` with that preview, its revision and a fresh key to confirm the displayed change. Detaching preserves stored history. It does not erase previously uploaded files.
 
 ## Open the read-only dashboard
 
@@ -142,7 +167,7 @@ Resize the terminal to switch layouts. Set `NO_COLOR=1` for monochrome. For pipe
 
 ## Preview a configuration change
 
-These commands require an admin or writer daemon. They can contact the configured Git endpoints for read-only validation. They do not publish changes or verify write permission.
+These commands require an admin or writer daemon. They validate only destinations with absolute local paths. SSH and HTTPS previews require a reviewed destination grant, which these legacy commands cannot supply. A single network URL blocks the whole preview before Git runs. You can still check a version 1 configuration offline with `--check` or `--dry-run`. Previews do not publish changes or verify write permission.
 
 ```sh
 mesh repo enroll preview notes --config ./repos.json --runtime "$RUNTIME" --json

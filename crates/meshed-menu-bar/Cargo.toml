@@ -9,7 +9,6 @@ license.workspace = true
 scheduled-logs = []
 
 [dependencies]
-meshed-core = { path = "../meshed-core" }
 meshed-client = { path = "../meshed-client" }
 meshed-protocol = { path = "../meshed-protocol" }
 tokio.workspace = true
@@ -31,4 +30,5 @@ block2 = "0.6"
 tauri-build = { version = "=2.7.3", default-features = false }
 
 [dev-dependencies]
+meshed-config = { path = "../meshed-config" }
 tempfile.workspace = true

@@ -106,7 +106,7 @@ pub async fn open(service: &Activation, reg: &Registry, selection: &Selection) -
 
 // Only a genuinely absent component permits offline reads. Even a dangling
 // symlink at the root or in a parent is a replacement, not a missing source.
-fn missing(path: &Path) -> Result<bool> {
+pub(crate) fn missing(path: &Path) -> Result<bool> {
     let mut prefix = std::path::PathBuf::new();
     for component in path.components() {
         prefix.push(component);
@@ -267,8 +267,29 @@ pub(crate) async fn files(service: &Activation, command: FileCommand) -> Result<
     let reg = service.enrollment.registry()?;
     let (selection, cursor) = match &command {
         FileCommand::Issues { source, cursor } => {
-            if !reg.sources.contains_key(&source.0) {
-                return Err(BackupError::Invalid);
+            let record = reg.sources.get(&source.0).ok_or(BackupError::Invalid)?;
+            let pending = || {
+                if record.mode != SourceMode::Sync {
+                    return Ok(None);
+                }
+                let (phase, save) = crate::sync_cycle::status(owner, source, reg.revision)?;
+                if phase != SyncStatus::Idle && save.is_none() {
+                    return Err(BackupError::Unavailable);
+                }
+                Ok(save)
+            };
+            if let Some(active) = pending()? {
+                let page = crate::sync_cycle::pending_issues(
+                    &owner.state,
+                    source,
+                    reg.revision,
+                    &active.version,
+                    cursor.as_deref(),
+                )?;
+                if pending()? != Some(active) || service.enrollment.registry()? != reg {
+                    return Err(BackupError::Stale);
+                }
+                return Ok(page);
             }
             let latest =
                 || crate::backup::read_save(&owner.state, source)?.ok_or(BackupError::Unavailable);
@@ -278,6 +299,7 @@ pub(crate) async fn files(service: &Activation, command: FileCommand) -> Result<
             if history.tip().await.map_err(|_| BackupError::Io)?.as_ref()
                 != Some(&summary.save.commit)
                 || latest()?.snapshot != summary.snapshot
+                || pending()?.is_some()
                 || service.enrollment.registry()? != reg
             {
                 return Err(BackupError::Stale);

@@ -3,7 +3,7 @@
 use meshed_core::{
     LockGuard,
     config::read_regular_bounded,
-    ownership::{Claim, Claims, common_dir, load_claims, overlaps, publish_claims},
+    ownership::{Claim, Claims, common_dir, git_location, load_claims, overlaps, publish_claims},
     validate_config,
 };
 use meshed_protocol::backup::BackupError;
@@ -31,7 +31,18 @@ pub struct Ownership {
 pub struct SourcePermit {
     pub root: File,
     _common: Option<File>,
+    git: Option<meshed_core::source::GitLocation>,
+    metadata: Vec<(PathBuf, File)>,
+    owner: Ownership,
+    epoch: Option<WorkerEpoch>,
+    routes: Vec<(String, String)>,
     claim: Claim,
+}
+
+#[derive(PartialEq, Eq)]
+struct WorkerEpoch {
+    revision: Option<u64>,
+    v1: Option<[u8; 32]>,
 }
 
 fn blocked() -> io::Error {
@@ -105,7 +116,29 @@ impl SourcePermit {
         self._common.as_ref()
     }
     pub fn recheck(&self) -> io::Result<()> {
+        self.owner.check_paths(
+            &self.claim.root,
+            self.claim.common_dir.as_deref(),
+            false,
+            &self.routes,
+        )?;
+        if let Some(epoch) = &self.epoch
+            && self.owner.worker_epoch(&self.claim)? != *epoch
+        {
+            return Err(blocked());
+        }
         let now = identify(&self.claim.source_id, &self.claim.root)?;
+        if self.git != git_location(&now.root)? {
+            return Err(blocked());
+        }
+        for (path, pin) in &self.metadata {
+            let actual = fs::symlink_metadata(path)?;
+            let expected = pin.metadata()?;
+            if !actual.is_dir() || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino())
+            {
+                return Err(blocked());
+            }
+        }
         let m = self.root.metadata()?;
         if (m.dev(), m.ino()) != (now.dev, now.ino) || now.common_dir != self.claim.common_dir {
             return Err(blocked());
@@ -141,6 +174,40 @@ fn destination_path(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Err(blocked())
+}
+
+fn route_key(url: &str) -> io::Result<String> {
+    let path = Path::new(url);
+    if path.is_absolute() {
+        return destination_path(path)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| blocked());
+    }
+    Ok(crate::backup::storage_key(url))
+}
+
+// Only an enrolled writer reserves a route. A paused migration preview in
+// repositories must never take authority away from the original scheduler.
+fn routes(
+    registry: &crate::registry::Registry,
+    claim: &Claim,
+) -> io::Result<Vec<(String, String)>> {
+    if !registry
+        .sources
+        .get(&claim.source_id)
+        .is_some_and(|s| s.claim() == *claim)
+    {
+        return Err(blocked());
+    }
+    let sources = registry.normalized_sources().map_err(|_| blocked())?;
+    let source = sources.get(&claim.source_id).ok_or_else(blocked)?;
+    source
+        .bindings
+        .iter()
+        .filter(|b| b.enabled)
+        .map(|b| Ok((route_key(&b.url)?, b.target_ref.clone())))
+        .collect()
 }
 
 impl Ownership {
@@ -239,11 +306,11 @@ impl Ownership {
     }
 
     pub(crate) fn check_legacy(&self, claim: &Claim) -> io::Result<()> {
-        self.check_paths(&claim.root, claim.common_dir.as_deref(), false)
+        self.check_paths(&claim.root, claim.common_dir.as_deref(), false, &[])
     }
 
     pub(crate) fn check_output_path(&self, path: &Path) -> io::Result<()> {
-        self.check_paths(path, None, true)
+        self.check_paths(path, None, true, &[])
     }
 
     fn check_paths(
@@ -251,6 +318,7 @@ impl Ownership {
         root: &Path,
         common: Option<&Path>,
         include_destinations: bool,
+        routes: &[(String, String)],
     ) -> io::Result<()> {
         let conflicts =
             |path: &Path| overlaps(root, path) || common.is_some_and(|c| overlaps(c, path));
@@ -269,6 +337,16 @@ impl Ownership {
                     || common_dir(&active)?.as_deref().is_some_and(conflicts)
                 {
                     return Err(blocked());
+                }
+                if !routes.is_empty() {
+                    let source =
+                        meshed_core::source::Source::from_v1(&repo).map_err(|_| blocked())?;
+                    for target in source.bindings {
+                        let pair = (route_key(&target.url)?, target.target_ref);
+                        if routes.contains(&pair) {
+                            return Err(blocked());
+                        }
+                    }
                 }
                 // A disconnected destination cannot be checked for extraction,
                 // but must not prevent ordinary offline capture.
@@ -289,7 +367,67 @@ impl Ownership {
 
     pub fn admit(&self, runner: &LockGuard, claim: &Claim) -> io::Result<SourcePermit> {
         self.check_runner(runner)?;
-        self.inspect(claim)
+        let mut permit = self.inspect(claim)?;
+        permit.epoch = Some(self.worker_epoch(claim)?);
+        if self.v1.is_some() && self.registry.try_exists()? {
+            let registry = crate::registry::RegistryStore::new(self.registry.clone())
+                .load()
+                .map_err(|_| blocked())?;
+            permit.routes = routes(&registry, claim)?;
+        }
+        if !crate::registry::safe_id(&claim.source_id) {
+            return Err(blocked());
+        }
+        let history = self.state.join(format!("history-{}", claim.source_id));
+        match fs::symlink_metadata(&history) {
+            Ok(_) => permit.metadata.push((history.clone(), held_dir(&history)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        permit.recheck()?;
+        Ok(permit)
+    }
+
+    // Only the activation transaction may span a claims change. It checks the
+    // exact before/reserved/after images while retaining the runner.
+    pub(crate) fn admit_transition(
+        &self,
+        runner: &LockGuard,
+        claim: &Claim,
+        after: &crate::registry::Registry,
+    ) -> io::Result<SourcePermit> {
+        self.check_runner(runner)?;
+        let mut permit = self.inspect(claim)?;
+        if self.v1.is_some() {
+            permit.routes = routes(after, claim)?;
+            permit.recheck()?;
+        }
+        Ok(permit)
+    }
+
+    fn worker_epoch(&self, claim: &Claim) -> io::Result<WorkerEpoch> {
+        use sha2::{Digest, Sha256};
+        if self.halted.load(Ordering::Acquire) {
+            return Err(blocked());
+        }
+        let revision = match load_claims(&self.state)? {
+            None => None,
+            Some(stored)
+                if stored.registry == self.registry
+                    && stored.private_paths == self.private
+                    && stored.claims.contains(claim) =>
+            {
+                Some(stored.revision)
+            }
+            _ => return Err(blocked()),
+        };
+        let v1 = self
+            .v1
+            .as_ref()
+            .map(|path| read_regular_bounded(path, 1024 * 1024))
+            .transpose()?
+            .map(|bytes| Sha256::digest(bytes).into());
+        Ok(WorkerEpoch { revision, v1 })
     }
 
     pub(crate) fn inspect(&self, claim: &Claim) -> io::Result<SourcePermit> {
@@ -300,9 +438,23 @@ impl Ownership {
             return Err(blocked());
         }
         let common = claim.common_dir.as_deref().map(held_dir).transpose()?;
+        let git = git_location(&claim.root)?;
+        let mut metadata = vec![];
+        if let Some(location) = &git {
+            for path in [&location.git_dir, &location.objects] {
+                if path != &location.common_dir {
+                    metadata.push((path.clone(), held_dir(path)?));
+                }
+            }
+        }
         let permit = SourcePermit {
             root,
             _common: common,
+            git,
+            metadata,
+            owner: self.clone(),
+            epoch: None,
+            routes: Vec::new(),
             claim: claim.clone(),
         };
         permit.recheck()?;

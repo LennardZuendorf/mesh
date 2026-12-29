@@ -1,3 +1,5 @@
+pub mod scheduled;
+
 use meshed_protocol::{
     ClientFrameV1, CommandResultV1, CommandV1, FrameError, RequestId, RequestV1, ResponseV1,
     Revision, SecretBytes, ServerFrameV1, StatusEventV1, StatusSnapshotV1, VERSION, read_frame,

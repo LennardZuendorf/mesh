@@ -32,6 +32,7 @@ pub mod enrollment;
 
 pub mod delivery;
 
+mod sync_cycle;
 pub mod watch;
 
 pub mod history;

@@ -19,8 +19,8 @@ make_dist() { # <dir> <version>
     name=mesh-$2-$triple.tar.gz
     mkdir -p "$1/stage"
     printf '%s\n' "$triple" >"$1/stage/mesh"
-    touch "$1/stage/README.md" "$1/stage/meshed" "$1/stage/meshed-daemon"
-    tar -czf "$1/$name" -C "$1/stage" mesh meshed "${3:-meshed-daemon}"
+    touch "$1/stage/README.md" "$1/stage/meshed" "$1/stage/meshed-daemon" "$1/stage/mesh-identity"
+    tar -czf "$1/$name" -C "$1/stage" mesh meshed "${3:-meshed-daemon}" "${4:-mesh-identity}"
     printf '%s  %s\n' "$(sum "$1/$name")" "$name" >>"$1/SHA256SUMS"
   done
 }
@@ -41,6 +41,7 @@ if grep -q 'homepage "https://github.com/LennardZuendorf/mesh"' "$formula"; then
 if grep -q 'bin.install "mesh"' "$formula" && grep -q '/mesh --version' "$formula"; then pass installs-mesh; else fail installs-mesh "missing mesh or version test"; fi
 if grep -q 'bin.install "meshed"' "$formula"; then pass installs-meshed; else fail installs-meshed "no bin.install"; fi
 if grep -q 'bin.install "meshed-daemon"' "$formula" && grep -q '/meshed-daemon --version' "$formula"; then pass installs-daemon; else fail installs-daemon "missing daemon or version test"; fi
+if grep -q 'bin.install "mesh-identity"' "$formula" && grep -q '/mesh-identity --version' "$formula"; then pass installs-identity; else fail installs-identity "missing helper or version test"; fi
 if grep -q '^  license "Apache-2.0"$' "$formula"; then pass license; else fail license "no Apache-2.0 license line"; fi
 if grep -q -- '--check' "$formula" && grep -q -- '--version' "$formula"; then pass safe-test; else fail safe-test "test must use --version and --check"; fi
 # brew style exempts URLs from Layout/LineLength; every other line must fit.
@@ -61,6 +62,9 @@ refuses() { # <name> <dist-dir> <expected message>
 
 make_dist "$scratch/old" 1.2.3 README.md
 refuses missing-daemon "$scratch/old" 'missing meshed-daemon'
+
+make_dist "$scratch/old-helper" 1.2.3 meshed-daemon README.md
+refuses missing-helper "$scratch/old-helper" 'missing mesh-identity'
 
 make_dist "$scratch/bad-hash" 1.2.3
 printf 'changed\n' >"$scratch/bad-hash/mesh-1.2.3-x86_64-apple-darwin.tar.gz"

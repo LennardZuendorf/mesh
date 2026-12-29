@@ -114,7 +114,7 @@ Use cyan `primary` for primary actions, focus and activity. Use magenta `seconda
 | Paused | paused | Pause icon and explicit label |
 | Unavailable | muted | Disconnected icon and explicit label |
 
-Conflicts to review and files that are not backed up are separate notices beside the state. Use the warning role with an icon, a count and a label. A folder can be synchronized and still have conflicts to review.
+Conflicts to review and files that are not backed up are separate notices beside the state. Use the warning role with an icon, a count and a label. Unresolved conflicts block synchronization. Previously resolved conflicts can remain available for review.
 
 Clients render the daemon's authoritative state. Cached success, a skip or an attractive green accent cannot override unavailable or incomplete verification. Apply foreground roles on opaque surfaces; any new fill/foreground pair needs its own contrast check.
 
@@ -161,15 +161,17 @@ The theme never changes authorization, status precedence, preview/apply semantic
 
 Use **Mesh** for the product and **Data Mesh** for the folders, repositories, versions and access a person manages. Use **backup** for saving and recovering copies. Name the local tool interface **File MCP** and the remote gateway **File Bridge**. Show access as a separate permission from storage.
 
-The CLI starts with a named destination and account. Use **Back up files** for a folder or repository and offer **Two-way Git sync** only for repositories. Show what will be created and who can read it before **Enable backup**. Make exclusions, unknown access and actions to reconnect an account explicit. Keep Git details available on request.
+Offer **Enable sync** for every folder. Show where Mesh keeps its Git metadata, the exact destinations and branches, who can read or change files and which permissions remain unknown. Explain that committed edits and deletions from another clone can reach this folder and the other destinations. Show exclusions and incoming changes before confirmation. Use file names and versions in the summary, with branch and commit details available on request. Require a new preview for existing backups before applying incoming changes.
 
-The terminal and macOS clients read the same daemon state. Distinguish **Saved locally** from **Verified** at a named location. Show pending local changes, each backup destination with its last verified time, remote access, conflicts to review and files that are not backed up separately. Show stale state and the reason for a failure in text. The first view fits the most important state and last verified time, with details one action away.
+The terminal and macOS clients read one daemon snapshot. Distinguish **Saved locally**, **Waiting for changes**, **Needs review** and **Verified** at a named location. Show pending edits, incoming work, the last verified version at each destination, remote access and held files separately. Explain stale evidence and failures in text. The first view fits the most important state and last verified time, with details one action away.
+
+The CLI shows both versions and the common base of each conflict. The user can edit a proposed result, inspect its diff, confirm it and resume sync. Show what remains unresolved after a restart. For a pending incoming deletion, show the affected paths and the source of the change. The CLI can approve or decline it independently of any conflict. Neither the menu nor the TUI can authorize deletions or finalize a merge.
 
 The Rust TUI follows the user's terminal palette and keeps every state readable with colors disabled. The menu bar uses a simplified template icon, an accessible status name and compact native labels. Closing either client leaves the service running.
 
 ### GitHub setup wizard
 
-Offer **GitHub App**, **GitHub CLI account** and **Dedicated SSH key**. Explain the bot option and the identity that will appear on GitHub. Show the owner, repository access, setup permissions, ongoing permissions, affected sources and exact destination before confirmation. Separate identity authorization from enabling backup. Make cancel, retry and reconnect available without losing a saved version. Never display a secret in status or diagnostics.
+Offer **GitHub App**, **GitHub CLI in a container** and **Dedicated SSH key**. Explain the bot option and the identity that will appear on GitHub. Show the owner, repository access, setup permissions, ongoing permissions, affected sources and exact destination before confirmation. Separate identity authorization from enabling sync. Make cancel, retry and reconnect available without losing a saved version. Never display a secret in status or diagnostics.
 
 Label **Saved locally**, **Waiting for access** and **Verified** independently. Name the affected location and the next action. Present a local Mesh commit label separately from the account or app that sent it. Preserve an accessible keyboard path and equivalent noninteractive review using non-secret references.
 

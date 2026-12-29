@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 pub struct Activation {
     pub enrollment: Enrollment,
     pub permits: BindingPermits,
+    pub(crate) refresh: Mutex<HashSet<RootId>>,
     pub(crate) restores: crate::restore::RestoreCache,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -128,6 +129,19 @@ impl Publication {
         {
             return Err(BackupError::Invalid);
         }
+        for (id, scope) in &self.scopes {
+            if scope.replacement.is_some()
+                && (!self.confirmation.access
+                    || !self.before.sources.contains_key(id)
+                    || self
+                        .after
+                        .sources
+                        .get(id)
+                        .is_none_or(|s| s.mode != meshed_protocol::backup::SourceMode::Sync))
+            {
+                return Err(BackupError::Invalid);
+            }
+        }
         let mut added = self
             .after
             .sources
@@ -186,6 +200,7 @@ impl Activation {
             enrollment: Enrollment::new(owner, provider),
             permits: BindingPermits::default(),
             restores: Default::default(),
+            refresh: Default::default(),
         }
     }
     pub(crate) async fn admit(
@@ -201,6 +216,16 @@ impl Activation {
             && !(recovery && (observed == plan.after || Some(&observed) == plan.paused.as_ref()))
         {
             return Err(BackupError::Stale);
+        }
+        if observed == plan.before {
+            for id in &plan.affected {
+                if plan.before.sources.contains_key(&id.0)
+                    && plan.after.sources.contains_key(&id.0)
+                    && plan.before.sync_order.get(&id.0) != plan.after.sync_order.get(&id.0)
+                {
+                    crate::sync_cycle::check_rebind(owner, id)?;
+                }
+            }
         }
         let detached = plan.after.sources.len() < plan.before.sources.len();
         if !recovery || (detached && observed == plan.before) {
@@ -257,7 +282,7 @@ impl Activation {
         for (id, scope) in &plan.scopes {
             let source = plan.after.sources.get(id).ok_or(BackupError::Invalid)?;
             let permit = owner
-                .admit(&runner, &source.claim())
+                .admit_transition(&runner, &source.claim(), &plan.after)
                 .map_err(|_| BackupError::Conflict)?;
             let path = owner.state.join(format!("history-{id}"));
             let new = !plan.before.sources.contains_key(id);
@@ -280,18 +305,42 @@ impl Activation {
                 {
                     return Err(BackupError::Stale);
                 }
+                if observed != plan.after
+                    && let Some(incoming) = &scope.incoming
+                {
+                    incoming.recheck_tips(&self.enrollment, &plan.after).await?;
+                }
                 sources.push(permit);
             } else {
-                let (now, permit, _) = scan_scope(
+                let (mut now, permit, inventory) = scan_scope(
                     source,
                     permit,
                     policy(&plan.after, source)?,
                     &history,
                     &plan.after,
+                    scope.replacement.is_some(),
                 )
                 .await?;
+                if let Some(mut incoming) = scope.incoming.clone() {
+                    incoming
+                        .inspect(
+                            &self.enrollment,
+                            &plan.after,
+                            &now,
+                            &permit,
+                            &inventory,
+                            None,
+                        )
+                        .await?;
+                    now.incoming = Some(incoming);
+                }
                 if &now != scope {
                     return Err(BackupError::Stale);
+                }
+                if scope.rules.is_some() {
+                    history
+                        .stage_rules(&inventory)
+                        .map_err(|_| BackupError::Io)?;
                 }
                 sources.push(permit);
             }
@@ -343,6 +392,32 @@ impl Activation {
         if current != p.before && current != p.after && Some(&current) != p.paused.as_ref() {
             return Err(BackupError::Stale);
         }
+        // A confirmed upgrade is the only transition from a #41 history
+        // without an index. Never recreate a lost index on an active source.
+        if current == p.before {
+            use meshed_protocol::backup::SourceMode;
+            for (id, scope) in &p.scopes {
+                if p.before
+                    .sources
+                    .get(id)
+                    .is_some_and(|s| s.mode == SourceMode::Backup)
+                    && p.after
+                        .sources
+                        .get(id)
+                        .is_some_and(|s| s.mode == SourceMode::Sync)
+                {
+                    if !p.confirmation.access || (scope.tip.is_some() && !p.confirmation.history) {
+                        return Err(BackupError::AccessDenied);
+                    }
+                    History::new(owner.state.join(format!("history-{id}")))
+                        .initialize_backup_index(scope.tip.as_deref(), || {
+                            check().map_err(|_| std::io::Error::other("lost upgrade exclusion"))
+                        })
+                        .await
+                        .map_err(|_| BackupError::Unverified)?;
+                }
+            }
+        }
         let detached = p.after.sources.len() < p.before.sources.len();
         if !detached {
             owner
@@ -393,6 +468,31 @@ impl Activation {
         }
         if self.enrollment.registry()? != p.after {
             return Err(BackupError::Stale);
+        }
+        // The replacement is journalled in the publication. Install it only
+        // after the registry revision it belongs to is durable. A restart
+        // retries the same exact path list before admitting another cycle.
+        for (id, scope) in &p.scopes {
+            if let Some(change) = &scope.replacement {
+                check()?;
+                History::new(owner.state.join(format!("history-{id}")))
+                    .replace_exclusions(p.after.revision, change.previous, &change.paths)
+                    .map_err(|_| BackupError::Unverified)?;
+                if !p.after.sources.get(id).ok_or(BackupError::Invalid)?.paused {
+                    self.refresh
+                        .lock()
+                        .map_err(|_| BackupError::Unavailable)?
+                        .insert(RootId(id.clone()));
+                }
+            }
+            if let Some(digest) = scope.rules {
+                check()?;
+                let source = p.after.sources.get(id).ok_or(BackupError::Invalid)?;
+                let mut rules = policy(&p.after, source)?;
+                History::new(owner.state.join(format!("history-{id}")))
+                    .activate_rules(digest, &mut rules)
+                    .map_err(|_| BackupError::Unverified)?;
+            }
         }
         if detached {
             owner

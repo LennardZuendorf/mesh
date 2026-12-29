@@ -11,7 +11,10 @@ use meshed_daemon::{
     registry::RegistryStore,
     watch::{CaptureQueue, ScanCause},
 };
-use meshed_protocol::{RootId, backup::BackupError};
+use meshed_protocol::{
+    AggregateStateV1, DeliveryResultV1, RepositoryPhaseV1, RepositoryStatusV1, RootId,
+    backup::{BackupError, Change, Role, SyncStatus},
+};
 use std::{fs, sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
@@ -19,11 +22,30 @@ use tokio::{
 };
 
 async fn active() -> (Fixture, RootId, Arc<CaptureQueue>, Actor) {
-    active_with(|_, _| {}).await
+    enrolled(|f| f.add("a")).await
 }
 
-async fn active_with(
-    edit: impl FnOnce(&Fixture, &mut meshed_protocol::backup::Change),
+// Actor-driven tests require incoming consent. The standalone capture queue
+// above exercises the earlier local-only format without a delivery worker.
+async fn active_sync(copy: bool) -> (Fixture, RootId, Arc<Actor>) {
+    let (f, id, _, actor) = enrolled(|f| {
+        let mut destinations = vec![f.destination("a", Role::Primary)];
+        if copy {
+            destinations.push(f.destination("copy", Role::Copy));
+        }
+        Change::Synchronize {
+            label: "Notes".into(),
+            path: f.path("a/Notes").to_str().unwrap().into(),
+            exclusions: vec![],
+            destinations,
+        }
+    })
+    .await;
+    (f, id, Arc::new(actor))
+}
+
+async fn enrolled(
+    change: impl FnOnce(&Fixture) -> Change,
 ) -> (Fixture, RootId, Arc<CaptureQueue>, Actor) {
     let f = Fixture::new();
     fs::write(f.path("a/Notes/file"), b"first").unwrap();
@@ -38,8 +60,7 @@ async fn active_with(
         command: CommandV1::Backup(command),
         idempotency_key: key,
     };
-    let mut add = f.add("a");
-    edit(&f, &mut add);
+    let add = change(&f);
     let preview = actor
         .request(f.ctx.clone(), request(BackupCommand::Preview(add), None))
         .await
@@ -81,8 +102,7 @@ fn subscription_reports_live_capture_and_push_before_verification() {
         .max_blocking_threads(1)
         .enable_all()
         .build().unwrap().block_on(async {
-            let (f, _, _, actor) = active().await;
-            let actor = Arc::new(actor);
+            let (f, _, actor) = active_sync(false).await;
             let hook = f.path("storage/a/hooks/post-receive");
             fs::write(&hook, "#!/bin/sh\ncat > received\nn=0\nuntil test -f release; do n=$((n+1)); test \"$n\" -lt 400 || exit 1; sleep 0.05; done\n").unwrap();
             fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
@@ -128,8 +148,7 @@ fn subscription_reports_live_capture_and_push_before_verification() {
 
 #[tokio::test]
 async fn journal_failure_cannot_serve_last_verified_status() {
-    let (f, _, _, actor) = active().await;
-    let actor = Arc::new(actor);
+    let (f, _, actor) = active_sync(false).await;
     let status = || {
         actor.request(
             f.ctx.clone(),
@@ -171,84 +190,119 @@ async fn journal_failure_cannot_serve_last_verified_status() {
     );
 }
 
-#[tokio::test]
-async fn broken_destination_record_is_local_to_its_binding_in_either_order() {
-    use meshed_protocol::{
-        AggregateStateV1, DeliveryResultV1,
-        backup::{Change, Role},
-    };
-    use std::os::unix::fs::PermissionsExt;
-    for damaged in [0, 1] {
-        let (f, _, _, actor) = active_with(|f, add| {
-            let Change::Add { destinations, .. } = add else {
+// Restart the scanner for each step. Make changes to the simulated storage
+// only after the previous worker has relinquished both leases.
+async fn scan_until(
+    f: &Fixture,
+    actor: &Arc<Actor>,
+    ready: impl Fn(&RepositoryStatusV1) -> bool,
+) -> RepositoryStatusV1 {
+    let (stop, rx) = watch::channel(false);
+    let worker = tokio::spawn(actor.clone().run_backups(rx));
+    let row = timeout(Duration::from_secs(30), async {
+        loop {
+            let result = actor
+                .request(
+                    f.ctx.clone(),
+                    RequestV1 {
+                        version: VERSION,
+                        request_id: RequestId("read-status".into()),
+                        command: CommandV1::Status,
+                        idempotency_key: None,
+                    },
+                )
+                .await
+                .result
+                .unwrap();
+            let CommandResultV1::Status(snapshot) = result else {
                 panic!()
             };
-            destinations.push(f.destination("copy", Role::Copy));
+            let row = &snapshot.repositories[0];
+            if row.phase == RepositoryPhaseV1::Idle && ready(row) {
+                break row.clone();
+            }
+            assert!(
+                !worker.is_finished(),
+                "scanner exited before publishing status"
+            );
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("scanner did not publish the expected result");
+    stop.send(true).unwrap();
+    timeout(Duration::from_secs(10), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    row
+}
+
+#[tokio::test]
+async fn broken_destination_record_is_local_to_its_binding_in_either_order() {
+    for damaged in [0, 1] {
+        let (f, id, actor) = active_sync(true).await;
+        let reg = f.service.registry().unwrap();
+        let order = reg.sync_targets(&id).unwrap();
+        let bad = &reg.bindings[&order[damaged].0];
+        let good = &reg.bindings[&order[1 - damaged].0];
+        let initial = scan_until(&f, &actor, |row| {
+            row.state == AggregateStateV1::Synchronized
         })
         .await;
-        let reg = f.service.registry().unwrap();
-        let bindings: Vec<_> = reg.bindings.values().collect();
-        let bad = bindings[damaged];
-        let good = bindings[1 - damaged];
+        let committed = initial.backup.unwrap();
+        let commit = committed.commit.unwrap();
+        assert!(committed.pending_save.is_none());
         let record = f.path(&format!("state/attempt-{}.json", bad.binding_id.0));
         fs::write(&record, b"{").unwrap();
-        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
-        let actor = Arc::new(actor);
-        let (stop, rx) = watch::channel(false);
-        let worker = tokio::spawn(actor.clone().run_backups(rx));
-        timeout(Duration::from_secs(15), async {
-            loop {
-                let status = actor
-                    .request(
-                        f.ctx.clone(),
-                        RequestV1 {
-                            version: VERSION,
-                            request_id: RequestId("read-status".into()),
-                            command: CommandV1::Status,
-                            idempotency_key: None,
-                        },
-                    )
-                    .await;
-                let CommandResultV1::Status(snapshot) = status.result.unwrap() else {
-                    panic!()
-                };
-                let row = &snapshot.repositories[0];
-                if row.state == AggregateStateV1::Partial {
-                    let local = row.backup.as_ref().unwrap();
-                    assert!(local.problem.is_none());
-                    let dest = |b: &meshed_protocol::backup::Binding| {
-                        row.destinations
-                            .iter()
-                            .find(|d| d.target_id == b.binding_id)
-                            .unwrap()
-                    };
-                    assert_eq!(dest(bad).latest_result, DeliveryResultV1::Blocked);
-                    assert!(dest(bad).reason.is_some());
-                    assert!(dest(bad).last_verified_sha.is_none());
-                    assert_eq!(dest(good).latest_result, DeliveryResultV1::Delivered);
-                    assert_eq!(dest(good).last_verified_sha, local.commit);
-                    assert_eq!(
-                        git(
-                            std::path::Path::new(&good.location.url),
-                            &["rev-parse", &good.device_ref]
-                        ),
-                        *local.commit.as_ref().unwrap()
-                    );
-                    break;
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
+        fs::write(f.path("a/Notes/file"), b"second").unwrap();
+        fs::write(f.path("a/Notes/too-large"), [0; 1025]).unwrap();
+        let row = scan_until(&f, &actor, |row| {
+            let local = row.backup.as_ref().unwrap();
+            local.problem == Some(BackupError::Invalid) && local.pending_save.is_some()
         })
-        .await
-        .expect("healthy destination did not verify");
-        stop.send(true).unwrap();
-        timeout(Duration::from_secs(10), worker)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        .await;
+        assert_eq!(row.state, AggregateStateV1::Blocked);
+        let local = row.backup.as_ref().unwrap();
+        assert_eq!(local.sync, Some(SyncStatus::Pending));
+        assert!(local.pending);
+        assert_eq!(local.commit.as_ref(), Some(&commit));
+        assert_eq!(local.saved_at, committed.saved_at);
+        assert_eq!(local.held, 0);
+        let capture = local.pending_save.as_ref().unwrap();
+        assert_eq!(capture.held, Some(1));
+        assert_ne!(capture.version, commit);
+        let dest = |b: &meshed_protocol::backup::Binding| {
+            row.destinations
+                .iter()
+                .find(|d| d.target_id == b.binding_id)
+                .unwrap()
+        };
+        assert_eq!(dest(bad).latest_result, DeliveryResultV1::Blocked);
+        assert!(dest(bad).reason.is_some());
+        assert!(dest(bad).last_verified_sha.is_none());
+        assert_eq!(dest(good).latest_result, DeliveryResultV1::Delivered);
+        assert_eq!(dest(good).last_verified_sha.as_ref(), Some(&commit));
+        // A corrupt required input blocks every new commit and send, while
+        // the unaffected destination retains its own prior verified receipt.
         assert_eq!(fs::read(record).unwrap(), b"{");
-        assert!(git(std::path::Path::new(&bad.location.url), &["for-each-ref"]).is_empty());
+        assert_eq!(
+            git(
+                &f.path(&format!("state/history-{}", id.0)),
+                &["rev-parse", "HEAD"]
+            ),
+            commit
+        );
+        for b in [bad, good] {
+            assert_eq!(
+                git(
+                    std::path::Path::new(&b.location.url),
+                    &["rev-parse", &b.device_ref]
+                ),
+                commit
+            );
+        }
     }
 }
 
@@ -712,73 +766,98 @@ async fn missing_source_recovers_only_to_new_output_with_latest_exclusions() {
 }
 
 #[tokio::test]
-async fn failed_scan_does_not_block_delivery_of_the_last_offline_save() {
-    let (f, id, queue, actor) = active().await;
-    let binding = f
-        .service
-        .registry()
-        .unwrap()
-        .bindings
-        .into_values()
-        .next()
-        .unwrap();
+async fn failed_scan_preserves_pending_bytes_and_blocks_publication_until_revalidated() {
+    let (f, id, actor) = active_sync(false).await;
     let remote = f.path("storage/a");
     let offline = f.path("disconnected");
+    let history = f.path(&format!("state/history-{}", id.0));
+    let pending = || {
+        let path = f.path(&format!("state/sync-{}.json", id.0));
+        let record: serde_json::Value = read_record(&path).unwrap().unwrap();
+        record["pending"].as_str().unwrap().to_string()
+    };
+    fs::write(f.path("a/Notes/too-large"), [0; 1025]).unwrap();
     fs::rename(&remote, &offline).unwrap();
-    let saved = queue.run_one(&id).await.unwrap();
+    let row = scan_until(&f, &actor, |row| {
+        let local = row.backup.as_ref().unwrap();
+        local.sync == Some(SyncStatus::Pending) && local.problem.is_some()
+    })
+    .await;
+    let local = row.backup.unwrap();
+    assert!(local.commit.is_none() && local.saved_at.is_none());
+    assert_eq!(local.held, 0);
+    let first = local.pending_save.unwrap();
+    assert_eq!(first.held, Some(1));
+    assert!(first.saved_at.unwrap() > 0);
+    let version = &first.version;
+    let evidence: serde_json::Value =
+        read_record(&f.path(&format!("state/sync-save-{version}.json")))
+            .unwrap()
+            .unwrap();
+    assert_eq!(first.saved_at, evidence["saved_at"].as_u64());
+    let saved = pending();
+    assert_eq!(evidence["tree"], saved);
+    drop(actor);
+    let actor = Arc::new(
+        Actor::new(
+            // Rebuild status from capture evidence, without the prior snapshot.
+            StatusJournal::create(
+                &f.path("runtime/restarted-status.json"),
+                initial_snapshot(&f.service.registry().unwrap()),
+                128,
+                16,
+            )
+            .unwrap(),
+            OperationStore::open(&f.path("runtime/operations.json")).unwrap(),
+        )
+        .with_backup(Arc::new(Activation::new(
+            f.service.owner.clone(),
+            f.service.provider.clone(),
+        ))),
+    );
+    let restarted = scan_until(&f, &actor, |row| {
+        let local = row.backup.as_ref().unwrap();
+        local.sync == Some(SyncStatus::Pending) && local.problem.is_some()
+    })
+    .await;
+    assert_eq!(
+        restarted.backup.unwrap().pending_save.as_ref(),
+        Some(&first)
+    );
+    assert_eq!(git(&history, &["show", &format!("{saved}:file")]), "first");
     fs::write(f.path("a/Notes/file"), "later edit").unwrap();
     fs::create_dir_all(f.path("a/Notes/nested/.git")).unwrap();
-    assert_eq!(
-        queue.run_one(&id).await.unwrap_err(),
-        BackupError::UnsafePath
-    );
     fs::rename(&offline, &remote).unwrap();
-
-    let actor = Arc::new(actor);
-    let (stop, rx) = watch::channel(false);
-    let worker = tokio::spawn(actor.clone().run_backups(rx));
-    timeout(Duration::from_secs(12), async {
-        loop {
-            let result = actor
-                .request(
-                    f.ctx.clone(),
-                    RequestV1 {
-                        version: VERSION,
-                        request_id: RequestId("read-status".into()),
-                        command: CommandV1::Status,
-                        idempotency_key: None,
-                    },
-                )
-                .await
-                .result
-                .unwrap();
-            let CommandResultV1::Status(snapshot) = result else {
-                panic!()
-            };
-            let row = &snapshot.repositories[0];
-            if row.destinations[0].last_verified_sha.as_ref() == Some(&saved.commit) {
-                assert_eq!(
-                    row.backup.as_ref().unwrap().problem,
-                    Some(BackupError::UnsafePath)
-                );
-                assert_eq!(row.state, meshed_protocol::AggregateStateV1::Blocked);
-                break;
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
+    let blocked = scan_until(&f, &actor, |row| {
+        row.backup.as_ref().unwrap().problem == Some(BackupError::UnsafePath)
     })
-    .await
-    .expect("saved version was never delivered");
-    stop.send(true).unwrap();
-    worker.await.unwrap().unwrap();
+    .await;
+    assert_eq!(blocked.state, AggregateStateV1::Blocked);
+    let local = blocked.backup.unwrap();
+    assert!(local.pending && local.commit.is_none() && local.saved_at.is_none());
+    assert_eq!(local.pending_save, Some(first));
+    assert!(blocked.destinations[0].last_verified_sha.is_none());
+    assert_eq!(pending(), saved);
+    assert!(History::new(&history).tip().await.unwrap().is_none());
+    assert!(git(&remote, &["for-each-ref"]).is_empty());
+
+    fs::rename(f.path("a/Notes/nested"), f.path("outside")).unwrap();
+    fs::remove_file(f.path("a/Notes/too-large")).unwrap();
+    let healthy = scan_until(&f, &actor, |row| {
+        row.state == AggregateStateV1::Synchronized
+    })
+    .await;
+    let local = healthy.backup.unwrap();
+    assert!(local.pending_save.is_none());
+    let current = local.commit.unwrap();
     assert_eq!(
-        git(&remote, &["rev-parse", &binding.device_ref]),
-        saved.commit
+        healthy.destinations[0].last_verified_sha.as_ref(),
+        Some(&current)
     );
-    assert_eq!(
-        git(&remote, &["show", &format!("{}:file", saved.commit)]),
-        "first"
-    );
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), current);
+    assert_eq!(git(&remote, &["show", "main:file"]), "later edit");
+    assert_eq!(git(&remote, &["rev-list", "--count", "main"]), "1");
+    assert_eq!(git(&history, &["show", &format!("{saved}:file")]), "first");
 }
 
 #[tokio::test]
@@ -829,4 +908,25 @@ async fn output_receipts_replay_the_same_version_and_never_repeat_publication() 
         Err(ApiErrorV1::IdempotencyConflict)
     );
     assert!(!f.path("other").exists());
+}
+
+#[tokio::test]
+async fn empty_completed_sync_has_no_pending_save_or_publication() {
+    let (f, id, actor) = active_sync(false).await;
+    fs::remove_file(f.path("a/Notes/file")).unwrap();
+    let marker = f.path(&format!("state/sync-{}.json", id.0));
+    let row = scan_until(&f, &actor, |row| {
+        let local = row.backup.as_ref().unwrap();
+        marker.is_file() && !local.pending && local.sync == Some(SyncStatus::Idle)
+    })
+    .await;
+    let local = row.backup.unwrap();
+    assert!(local.commit.is_none());
+    assert!(local.pending_save.is_none());
+    assert!(local.problem.is_none());
+    assert_eq!(
+        row.destinations[0].latest_result,
+        DeliveryResultV1::NotAttempted
+    );
+    assert!(git(&f.path("storage/a"), &["for-each-ref"]).is_empty());
 }

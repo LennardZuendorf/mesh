@@ -1,6 +1,7 @@
-use super::Held;
+use super::{Held, Inventory};
 use crate::backup::read::Cursor;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, BufWriter, Write},
@@ -13,10 +14,70 @@ use std::{
 #[serde(try_from = "Vec<Held>")]
 pub struct HeldList {
     rows: Option<Arc<File>>,
+    evidence: Option<[u8; 32]>,
     count: usize,
 }
 
 impl HeldList {
+    /// Legacy saved reports carry paths and reasons only. Such reports may
+    /// be displayed, but a live capture must supply any non-empty proof.
+    pub(super) fn bind(mut self, inventory: &Inventory) -> io::Result<Self> {
+        self.evidence = self.digest(inventory)?;
+        Ok(self)
+    }
+
+    fn digest(&self, inventory: &Inventory) -> io::Result<Option<[u8; 32]>> {
+        if self.is_empty() {
+            return Ok(Some([0; 32]));
+        }
+        let mut digest = Sha256::new();
+        let mut entries = inventory.entries();
+        for row in self.iter() {
+            let row = row?;
+            let entry = loop {
+                let entry = entries.next().ok_or_else(super::invalid)??;
+                if entry.path >= row.path {
+                    break entry;
+                }
+            };
+            if entry.path != row.path {
+                return Err(super::invalid());
+            }
+            let Some(stamp) = entry.held_stamp()? else {
+                return Ok(None);
+            };
+            digest.update(serde_json::to_vec(&row)?);
+            digest.update(stamp);
+        }
+        Ok(Some(digest.finalize().into()))
+    }
+
+    pub(super) fn pin(&self) -> io::Result<[u8; 32]> {
+        if self.is_empty() {
+            Ok([0; 32])
+        } else {
+            self.evidence.ok_or_else(super::invalid)
+        }
+    }
+
+    pub(super) fn verify_live(
+        &self,
+        root: &File,
+        policy: &crate::backup::scan::ScanPolicy,
+    ) -> io::Result<()> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        self.verify(&crate::backup::scan::scan(root, policy)?)
+    }
+
+    pub fn verify(&self, inventory: &Inventory) -> io::Result<()> {
+        if self.digest(inventory)? != Some(self.pin()?) {
+            return Err(super::invalid());
+        }
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }
@@ -85,6 +146,7 @@ impl HeldWriter {
 
     pub(super) fn finish(self) -> io::Result<HeldList> {
         Ok(HeldList {
+            evidence: None,
             rows: self
                 .rows
                 .map(BufWriter::into_inner)

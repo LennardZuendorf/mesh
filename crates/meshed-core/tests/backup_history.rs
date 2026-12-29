@@ -584,3 +584,57 @@ async fn entered_ignored_directory_still_requires_a_complete_listing() {
     assert!(f.history.capture(&root, &inventory).await.is_err());
     assert!(f.history.tip().await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn backup_index_migration_rechecks_tip_and_never_replaces_an_existing_index() {
+    let f = Fixture::new().await;
+    fs::write(f.source.join("file"), b"first").unwrap();
+    let first = f.save(100).await;
+    let index = f.storage.join("index");
+    let previous = fs::read(&index).unwrap();
+    fs::write(f.source.join("file"), b"second").unwrap();
+    let second = f.save(100).await;
+    fs::rename(&index, f.storage.join("original-index")).unwrap();
+    let reviewed = Some(second.commit.as_str());
+    assert!(
+        f.history
+            .initialize_backup_index(Some(&first.commit), || Ok(()))
+            .await
+            .is_err()
+    );
+    assert!(!index.exists());
+    assert!(
+        f.history
+            .initialize_backup_index(reviewed, || Err(std::io::Error::other("lost lease")))
+            .await
+            .is_err()
+    );
+    assert!(!index.exists());
+    assert!(
+        f.history
+            .initialize_backup_index(reviewed, || fs::write(&index, &previous))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.history
+            .initialize_backup_index(reviewed, || Ok(()))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(&index).unwrap(), previous);
+    fs::rename(&index, f.storage.join("unrelated-index")).unwrap();
+    fs::write(f.source.join("file"), b"working edits").unwrap();
+    for _ in 0..2 {
+        f.history
+            .initialize_backup_index(reviewed, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(
+            git(&f.storage, &["write-tree"]),
+            format!("{}\n", second.tree).as_bytes()
+        );
+        assert_eq!(f.history.tip().await.unwrap().as_deref(), reviewed);
+        assert_eq!(fs::read(f.source.join("file")).unwrap(), b"working edits");
+    }
+}

@@ -73,9 +73,9 @@ enum Resource {
     /// Choose locations and accounts for your Data Mesh
     #[command(subcommand)]
     Destination(crate::backup::Destinations),
-    /// Save, compare and restore versions of your files
-    #[command(subcommand)]
-    Backup(crate::backup::Backups),
+    /// Reconcile both directions, inspect incoming changes and restore history
+    #[command(subcommand, alias = "backup")]
+    Sync(crate::backup::Backups),
     /// Show delivery status or watch live updates
     #[command(subcommand)]
     Status(Status),
@@ -383,7 +383,7 @@ pub fn parse_entry(args: &[OsString]) -> Result<Entry, UsageError> {
     let invalid = |_: &'static str| usage_error(name, tail, ErrorKind::ValueValidation);
     let (connection, action) = match cli.resource {
         Resource::Destination(d) => d.into_action().map_err(invalid)?,
-        Resource::Backup(b) => b.into_action().map_err(invalid)?,
+        Resource::Sync(b) => b.into_action().map_err(invalid)?,
         Resource::Tui { runtime } => return Ok(Entry::Tui(runtime)),
         Resource::Status(Status::Show(c)) => (c, Action::StatusShow),
         Resource::Status(Status::Watch(c)) => (c, Action::StatusWatch),
@@ -532,26 +532,33 @@ mod tests {
             actual,
             [
                 "meshed destination list",
+                "meshed destination setup",
                 "meshed destination preview",
                 "meshed destination apply",
-                "meshed backup list",
-                "meshed backup preview",
-                "meshed backup rebind",
-                "meshed backup exclusions",
-                "meshed backup pause",
-                "meshed backup resume",
-                "meshed backup detach",
-                "meshed backup details",
-                "meshed backup enable",
-                "meshed backup status",
-                "meshed backup issues",
-                "meshed backup history",
-                "meshed backup compare",
-                "meshed backup restore",
-                "meshed backup restore-apply",
-                "meshed backup recovery export",
-                "meshed backup recovery inspect",
-                "meshed backup recovery extract",
+                "meshed sync list",
+                "meshed sync preview",
+                "meshed sync upgrade",
+                "meshed sync refresh",
+                "meshed sync review",
+                "meshed sync pending",
+                "meshed sync propose",
+                "meshed sync decide",
+                "meshed sync rebind",
+                "meshed sync exclusions",
+                "meshed sync pause",
+                "meshed sync resume",
+                "meshed sync detach",
+                "meshed sync details",
+                "meshed sync enable",
+                "meshed sync status",
+                "meshed sync issues",
+                "meshed sync history",
+                "meshed sync compare",
+                "meshed sync restore",
+                "meshed sync restore-apply",
+                "meshed sync recovery export",
+                "meshed sync recovery inspect",
+                "meshed sync recovery extract",
                 "meshed status show",
                 "meshed status watch",
                 "meshed repo list",

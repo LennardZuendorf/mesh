@@ -595,3 +595,46 @@ async fn standalone_deadline_during_extraction_releases_every_runner_without_pub
         assert!(meshed_core::acquire_lock(&lock).unwrap().is_some());
     }
 }
+
+#[tokio::test]
+async fn recordless_recovery_requires_its_own_grant_and_private_signer() {
+    use meshed_protocol::backup::BackupError;
+    let f = Fixture::new();
+    let output = f.path("never-extracted");
+    let file = f.path("grant.json");
+    fs::write(&file,serde_json::to_vec(&json!({"generation":2,"git":{"ssh":{"key_id":"a".repeat(64),"host_key":"b".repeat(64)}},"create":false})).unwrap()).unwrap();
+    let mut args: Vec<OsString> = vec![
+        "--branch".into(),
+        "refs/heads/main".into(),
+        "--account".into(),
+        "backup".into(),
+        "--location".into(),
+        "backup@archive.example:notes.git".into(),
+        "--allow-unknown".into(),
+        "--extract".into(),
+        output.as_os_str().to_owned(),
+        "--no-local-writer".into(),
+    ];
+    assert_eq!(
+        standalone_in(args.clone().into_iter(), &f.path("a")).await,
+        Err(BackupError::SignInRequired)
+    );
+    args.extend([
+        "--grant-file".into(),
+        file.into_os_string(),
+        "--profile".into(),
+        "archive".into(),
+        "--identity-root".into(),
+        f.path("state").into_os_string(),
+    ]);
+    assert_eq!(
+        standalone_in(args.clone().into_iter(), &f.path("a")).await,
+        Err(BackupError::SignInRequired)
+    );
+    args.extend(["--ssh-agent".into(), "/fixture/agent".into()]);
+    assert_eq!(
+        standalone_in(args.into_iter(), &f.path("a")).await,
+        Err(BackupError::Invalid)
+    );
+    assert!(!output.exists());
+}

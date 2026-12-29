@@ -122,7 +122,7 @@ pub fn alias_key(path: &[u8]) -> Vec<u8> {
     key
 }
 
-pub(super) fn validate(path: &[u8]) -> io::Result<()> {
+pub(crate) fn validate(path: &[u8]) -> io::Result<()> {
     if path.len() > 4096 || path.contains(&0) {
         return Err(invalid());
     }
@@ -235,16 +235,6 @@ impl HistoryReader {
             &["merge-base", "--is-ancestor", &pin.commit, &pin.tip],
         )
         .await?;
-        if !self
-            .git(
-                &self.path,
-                &["rev-list", "--max-count=1", "--min-parents=2", &pin.tip],
-            )
-            .await?
-            .is_empty()
-        {
-            return Err(invalid());
-        }
         let (tree, time) = if pin.commit == pin.tip {
             (tree, time)
         } else {
@@ -535,6 +525,7 @@ impl VerifiedTree {
             .tree_rows_at(
                 &[
                     "diff-tree",
+                    "--diff-merges=first-parent",
                     "--root",
                     "--no-commit-id",
                     "--name-only",
@@ -631,11 +622,15 @@ impl VerifiedTree {
             block(path)?;
         }
         let mut page = Vec::new();
+        let retained = History::new(&self.reader.path).exclusions()?;
         {
             let mut files = self.files(None);
             loop {
                 for row in files.by_ref().take(512) {
                     page.push(row?.0);
+                }
+                for path in retained.protected(&page)? {
+                    block(&path)?;
                 }
                 for path in inventory.ignored_paths(&page)? {
                     block(&path)?;
@@ -664,9 +659,14 @@ impl VerifiedTree {
     /// Materialize only the requested blob in temporary private storage. Git's
     /// unpack-file writes exact bytes without attributes or a source checkout.
     pub(super) async fn blob(&self, object: &Object) -> io::Result<File> {
-        let scratch = tempfile::tempdir_in(&self.reader.path)?;
+        self.reader.unpack(object).await
+    }
+}
+
+impl HistoryReader {
+    pub(super) async fn unpack(&self, object: &Object) -> io::Result<File> {
+        let scratch = tempfile::tempdir_in(&self.path)?;
         let name = self
-            .reader
             .git(scratch.path(), &["unpack-file", &object.id])
             .await?;
         let name = text(&name)?.strip_suffix('\n').ok_or_else(invalid)?;
@@ -682,7 +682,6 @@ impl VerifiedTree {
             return Err(invalid());
         }
         let digest = self
-            .reader
             .git(scratch.path(), &["hash-object", "--no-filters", "--", name])
             .await?;
         if text(&digest)?.trim_end() != object.id {
@@ -690,7 +689,9 @@ impl VerifiedTree {
         }
         Ok(file)
     }
+}
 
+impl VerifiedTree {
     async fn binary(&self, obj: Option<&Object>) -> io::Result<bool> {
         let Some(obj) = obj else { return Ok(false) };
         let mut data = Vec::new();

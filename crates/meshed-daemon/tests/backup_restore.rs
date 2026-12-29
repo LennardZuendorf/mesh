@@ -315,7 +315,11 @@ async fn late_editor_blocks_new_writes_and_retains_inspection_receipt() {
     // On the single-threaded executor the final Git capture yields after
     // the exchange, allowing the editor to write before verification.
     let edit = async {
-        while fs::read(&file).unwrap() != b"original" {
+        while match fs::read(&file) {
+            Ok(bytes) => bytes != b"original",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => panic!("{e}"),
+        } {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         fs::write(&file, "edited").unwrap();
@@ -419,6 +423,8 @@ async fn restart_proves_saved_restore_without_repeating_it() {
         "tip",
         "undo",
         "file",
+        "undo-inode",
+        "file-inode",
         "save",
         "inline",
         "none",
@@ -455,6 +461,15 @@ async fn restart_proves_saved_restore_without_repeating_it() {
             "legacy" => receipt["records"][0]["restore_pin"] = Value::Null,
             "tip" => {
                 fs::rename(&history, f.path("unavailable")).unwrap();
+            }
+            "undo-inode" | "file-inode" => {
+                let path = if fault == "undo-inode" {
+                    &undo
+                } else {
+                    &source
+                };
+                fs::rename(path, f.path("aside")).unwrap();
+                fs::copy(f.path("aside"), path).unwrap();
             }
             "undo" => fs::write(&undo, "editor").unwrap(),
             "file" => fs::write(&source, "later").unwrap(),
@@ -508,6 +523,14 @@ async fn restart_proves_saved_restore_without_repeating_it() {
         }
         if fault == "undo" {
             fs::write(&undo, "pending").unwrap();
+        }
+        if matches!(fault, "undo-inode" | "file-inode") {
+            let path = if fault == "undo-inode" {
+                &undo
+            } else {
+                &source
+            };
+            fs::rename(f.path("aside"), path).unwrap();
         }
     }
 }
@@ -1185,4 +1208,18 @@ async fn history_and_compare_cursors_stay_on_the_verified_copy_and_registry_revi
         BackupError::IdentityMismatch
     );
     assert!(page(false, Some(1), None).await.is_ok());
+}
+
+#[tokio::test]
+async fn in_place_restore_rejects_an_identical_replacement_after_review() {
+    let (f, service, s) = active(false).await;
+    let c = review(&f, &service, s).await;
+    let note = f.path("a/Notes/note");
+    fs::rename(&note, f.path("original-note")).unwrap();
+    fs::write(&note, "pending").unwrap();
+    assert!(matches!(
+        service.prepare_restore(&f.ctx, &c).await,
+        Err(BackupError::Stale)
+    ));
+    assert_eq!(fs::read(&note).unwrap(), b"pending");
 }

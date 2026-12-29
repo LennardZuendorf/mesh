@@ -372,3 +372,53 @@ async fn writer_claim_survives_registry_replacement_and_excludes_shared_state() 
     let _next = second.claim_writer(&path, &state).unwrap();
     assert_eq!(store.load().unwrap().revision, 2);
 }
+
+#[test]
+fn historical_daemon_preserves_disabled_targets_and_order_without_guessing_an_identity() {
+    let mut input = fixture();
+    let mut disabled = input["repositories"]["repo"]["targets"][0].clone();
+    disabled["id"] = json!("origin");
+    disabled["enabled"] = json!(false);
+    disabled["url"] = json!("/tmp/second");
+    input["repositories"]["repo"]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(disabled);
+    let registry = Registry::parse(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let all = registry.normalized_sources().unwrap();
+    let repo = &all["repo"];
+    assert_eq!(repo.bindings.len(), 2);
+    for (binding, target) in repo
+        .bindings
+        .iter()
+        .zip(&registry.repositories["repo"].targets)
+    {
+        assert_eq!(binding.id.0, target.id);
+        assert_eq!(binding.target_ref, target.target_ref);
+        assert_eq!(binding.url, target.url);
+        assert_eq!(binding.enabled, target.enabled);
+        assert_eq!(
+            binding.checkpoint_namespace.as_ref(),
+            Some(&target.checkpoint_namespace)
+        );
+        assert!(binding.role.is_none() && binding.profile.is_none());
+    }
+    assert!(repo.sync_targets().is_err());
+}
+
+#[test]
+fn v1_normalizes_without_accessing_the_worktree_or_guessing_primary() {
+    let config=meshed_core::validate_config(json!({"version":1,"repos":[{"id":"notes","path":"/tmp/notes", "branch":"main","commitMessage":"chore: sync","remotes":[{"name":"mirror","url":"/tmp/second"},{"name":"origin","url":"/tmp/first"}]}]})).unwrap();
+    let source = meshed_core::source::Source::from_v1(&config.repos[0]).unwrap();
+    assert_eq!(source.bindings[0].url, "/tmp/first");
+    assert_eq!(source.bindings[1].url, "/tmp/second");
+    for b in &source.bindings {
+        assert!(b.role.is_none() && b.profile.is_none());
+        assert_eq!(
+            b.checkpoint_namespace.as_deref(),
+            Some("refs/meshed/checkpoints")
+        );
+        assert_eq!(b.target_ref, "refs/heads/main");
+    }
+    assert!(source.sync_targets().is_err());
+}

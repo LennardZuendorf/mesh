@@ -20,9 +20,17 @@ use std::{
 };
 use tokio::time::Instant;
 
+mod wizard;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Input {
+    Command(Box<CommandV1>),
+    Setup(Box<wizard::GithubSetup>),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BackupAction {
-    command: Box<CommandV1>,
+    input: Input,
     pub key: Option<String>,
     timeout: u64,
     selected: Option<String>,
@@ -30,7 +38,7 @@ pub(crate) struct BackupAction {
 
 pub(crate) fn action(command: BackupCommand, key: Option<String>, timeout: u64) -> Action {
     Action::Backup(BackupAction {
-        command: Box::new(CommandV1::Backup(command)),
+        input: Input::Command(Box::new(CommandV1::Backup(command))),
         key,
         timeout,
         selected: None,
@@ -71,9 +79,24 @@ pub(crate) struct Confirm {
 pub(crate) enum Destinations {
     /// Show saved destinations and accounts
     List(Options),
-    /// Review a reusable destination. Use the same ID to review an edit
+    /// Set up a GitHub App or a dedicated container login and review its permissions
     #[command(
-        after_help = r#"Example: mesh destination preview home --owner alex --runtime "$RUNTIME""#
+        after_help = r#"Example: mesh destination setup home --runtime "$RUNTIME"
+Guided setup uses GitHub.com and reads public IDs only.
+For an App, supply --owner, --method app, --app-id, --installation-id and --signer-id.
+For container gh, supply --owner, --method container and either --image or --session-id and --account-id.
+Setup verifies identity and returns a preview. Use destination apply to approve it.
+Advanced import uses mesh destination preview NAME --owner OWNER --grant-file FILE --runtime "$RUNTIME"."#
+    )]
+    Setup {
+        #[command(flatten)]
+        setup: wizard::GithubSetup,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Review local storage or import an advanced grant file. Use the same ID to review an edit
+    #[command(
+        after_help = r#"Example: mesh destination preview home --owner alex --grant-file grant.json --runtime "$RUNTIME""#
     )]
     Preview {
         /// Destination ID (lowercase letters, digits, hyphens or underscores)
@@ -87,13 +110,16 @@ pub(crate) enum Destinations {
         /// Defaults to github.com, or localhost for --local. Generic hosts can include a port
         #[arg(long, conflicts_with = "local")]
         host: Option<String>,
-        /// Existing GitHub CLI configuration directory
+        /// JSON with non-secret Mesh grant references for App, container gh, SSH or HTTPS
+        #[arg(long, conflicts_with_all=["local","context","ssh_agent"])]
+        grant_file: Option<PathBuf>,
+        /// Legacy context. Use destination setup or --grant-file for new sync destinations
         #[arg(long, conflicts_with_all=["local","account"])]
         context: Option<String>,
-        /// Existing SSH agent socket. Select --account for a generic Git host
+        /// Legacy agent. New SSH destinations require a dedicated --grant-file
         #[arg(long, conflicts_with = "local")]
         ssh_agent: Option<String>,
-        /// Generic Git account. Uses the system HTTPS credential helper unless --ssh-agent is set
+        /// Generic Git account for a dedicated HTTPS or SSH grant
         #[arg(long, requires = "host")]
         account: Option<String>,
         /// Use explicitly selected local storage under the current account
@@ -111,10 +137,10 @@ pub(crate) enum Destinations {
 
 #[derive(Args)]
 pub(crate) struct Targets {
-    /// Reusable destination ID or ID=EMPTY_LOCATION
+    /// Reusable destination ID or ID=LOCATION
     #[arg(long)]
     primary: String,
-    /// Additional ID or ID=EMPTY_LOCATION. Repeat for independent copies
+    /// Additional ID or ID=LOCATION. Repeat in reconciliation order
     #[arg(long)]
     copy: Vec<String>,
     /// Confirm prior review of owner and policy for explicitly selected storage
@@ -126,7 +152,7 @@ pub(crate) struct Targets {
 
 #[derive(Args)]
 pub(crate) struct Selection {
-    /// Source ID from mesh backup list
+    /// Source ID from mesh sync list
     #[arg(value_parser=repository_id)]
     source: String,
     #[command(flatten)]
@@ -137,9 +163,9 @@ pub(crate) struct Selection {
 pub(crate) enum Backups {
     /// List file sources and IDs
     List(Options),
-    /// Review file backup without creating storage or changing the folder
+    /// Review access and incoming changes without creating storage or changing the folder
     #[command(
-        after_help = r#"Example: mesh backup preview "$HOME/Notes" --primary home --exclude cache --runtime "$RUNTIME""#
+        after_help = r#"Example: mesh sync preview "$HOME/Notes" --primary home --exclude cache --runtime "$RUNTIME""#
     )]
     Preview {
         path: PathBuf,
@@ -150,6 +176,75 @@ pub(crate) enum Backups {
         exclude: Vec<PathBuf>,
         #[command(flatten)]
         targets: Targets,
+    },
+    /// Review incoming edits and deletions before upgrading an existing file backup
+    Upgrade(Selection),
+    /// Poll all configured branches, including when no local files changed
+    Refresh(Selection),
+    /// Inspect unresolved changes. Select a path to retrieve the base and both sides
+    Review {
+        #[command(flatten)]
+        selection: Selection,
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Review ID required to continue a page or byte range
+        #[arg(long)]
+        preview: Option<String>,
+        #[arg(long, requires = "preview")]
+        offset: Option<usize>,
+        #[arg(long, requires_all=["preview","path"])]
+        byte_offset: Option<u64>,
+        /// List stale proposals, or read one with --preview VERSION --path PATH
+        #[arg(long, conflicts_with = "tip")]
+        archived: bool,
+        /// Select an incoming tip when inspecting multiple histories
+        #[arg(long, requires = "path")]
+        tip: Option<String>,
+    },
+    /// List local saves or read a file from a saved version, even offline
+    #[command(after_help = r#"Example: mesh sync pending notes --runtime "$RUNTIME"
+Read a saved file with mesh sync pending notes --version "$VERSION" --path draft --runtime "$RUNTIME".
+Omit --version to inspect the active pending save. Use the returned version for subsequent byte ranges.
+For a held path, retained bytes come from the prior commit. Run mesh sync issues notes --runtime "$RUNTIME" to check held paths."#)]
+    Pending {
+        #[command(flatten)]
+        selection: Selection,
+        /// Continue a previous listing using its next cursor
+        #[arg(long, conflicts_with = "path")]
+        cursor: Option<String>,
+        /// Read this relative file instead of listing saves
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Exact version ID from the listing
+        #[arg(long, requires = "path")]
+        version: Option<String>,
+        /// Resume at this byte with the same version
+        #[arg(long, requires = "path")]
+        byte_offset: Option<u64>,
+    },
+    /// Stage a JSON array of resolutions for later inspection and confirmation
+    Propose {
+        #[command(flatten)]
+        selection: Selection,
+        #[arg(long)]
+        preview: String,
+        #[arg(long,value_parser=retry_key)]
+        key: String,
+        #[arg(long)]
+        resolutions: PathBuf,
+    },
+    /// Confirm or decline exact incoming changes
+    Decide {
+        #[command(flatten)]
+        selection: Selection,
+        #[arg(long)]
+        preview: String,
+        #[arg(long, value_parser=retry_key)]
+        key: String,
+        #[arg(long, conflicts_with = "proposal")]
+        decline: bool,
+        #[arg(long)]
+        proposal: Option<String>,
     },
     /// Preview the complete new set of locations, including retained copies
     Rebind {
@@ -178,7 +273,7 @@ pub(crate) enum Backups {
     Resume(Selection),
     /// Preview removing a source while keeping stored history
     Detach(Selection),
-    /// Show a page of excluded, held or historical paths
+    /// Show incoming edits, deletions, exclusions, held paths and history
     Details {
         #[arg(long,value_parser=operation_id)]
         preview: String,
@@ -191,7 +286,7 @@ pub(crate) enum Backups {
     },
     /// Enable backup or confirm the exact change in a reviewed preview
     #[command(
-        after_help = r#"Example: mesh backup enable --preview "$ID" --revision "$REV" --key "$KEY" --access --runtime "$RUNTIME""#
+        after_help = r#"Example: mesh sync enable --preview "$ID" --revision "$REV" --key "$KEY" --access --runtime "$RUNTIME""#
     )]
     Enable(Confirm),
     /// Inspect local saves and independent verification for one or all backups
@@ -231,12 +326,25 @@ impl Destinations {
         Ok(match self {
             Self::List(o) => o.with(BackupCommand::ListProfiles),
             Self::Apply(c) => c.split(),
+            Self::Setup { setup, options } => {
+                let setup = setup.prepare(options.connection.json)?;
+                (
+                    options.connection,
+                    Action::Backup(BackupAction {
+                        input: Input::Setup(Box::new(setup)),
+                        key: None,
+                        timeout: options.timeout,
+                        selected: None,
+                    }),
+                )
+            }
             Self::Preview {
                 name,
                 label,
                 owner,
                 host,
                 context,
+                grant_file,
                 ssh_agent,
                 account,
                 local,
@@ -261,10 +369,18 @@ impl Destinations {
                             context,
                         },
                     };
-                    let transport = match ssh_agent {
-                        Some(agent) => Transport::Ssh { agent },
-                        None if matches!(account, Account::Generic { .. }) => Transport::Https,
-                        None => Transport::GithubCli,
+                    let transport = if let Some(path) = grant_file {
+                        let bytes = meshed_core::config::read_regular_bounded(&path, 16384)
+                            .map_err(|_| "Cannot read grant file.")?;
+                        let grant = serde_json::from_slice(&bytes)
+                            .map_err(|_| "Invalid Mesh grant references.")?;
+                        Transport::Isolated { grant }
+                    } else {
+                        match ssh_agent {
+                            Some(agent) => Transport::Ssh { agent },
+                            None if matches!(account, Account::Generic { .. }) => Transport::Https,
+                            None => Transport::GithubCli,
+                        }
                     };
                     (
                         owner.ok_or("Missing owner.")?,
@@ -283,7 +399,9 @@ impl Destinations {
                         return Err("GitHub.com allows at most 104857600 bytes per file.");
                     }
                     if matches!(account, Account::Generic { .. }) {
-                        return Err("Use a GitHub CLI account for GitHub.com.");
+                        return Err(
+                            "Use a GitHub App or a dedicated container login for GitHub.com.",
+                        );
                     }
                 }
                 options.with(BackupCommand::Preview(Change::Profile(Box::new(Profile {
@@ -356,11 +474,123 @@ impl Backups {
                 return Ok((
                     options.connection,
                     Action::Backup(BackupAction {
-                        command: Box::new(CommandV1::Status),
+                        input: Input::Command(Box::new(CommandV1::Status)),
                         key: None,
                         timeout: options.timeout,
                         selected: source,
                     }),
+                ));
+            }
+            Self::Upgrade(s) => (
+                s.options,
+                Change::Upgrade {
+                    source_id: RootId(s.source),
+                },
+            ),
+            Self::Refresh(s) => {
+                return Ok(s
+                    .options
+                    .with(BackupCommand::Sync(Box::new(SyncCommand::Refresh {
+                        source_id: RootId(s.source),
+                    }))));
+            }
+            Self::Review {
+                archived,
+                selection: s,
+                path,
+                preview,
+                offset,
+                byte_offset,
+                tip,
+            } => {
+                let path = path
+                    .map(|p| relative_exclusions(&[p]).map(|mut p| p.remove(0)))
+                    .transpose()?;
+                return Ok(s
+                    .options
+                    .with(BackupCommand::Sync(Box::new(SyncCommand::Inspect {
+                        archived,
+                        source_id: RootId(s.source),
+                        preview_id: preview,
+                        offset: offset.unwrap_or_default(),
+                        byte_offset: byte_offset.unwrap_or_default(),
+                        tip,
+                        path,
+                    }))));
+            }
+            Self::Pending {
+                selection: s,
+                path,
+                version,
+                cursor,
+                byte_offset,
+            } => {
+                if byte_offset.unwrap_or_default() > 0 && version.is_none() {
+                    return Err("Supply the saved version for continued reads.");
+                }
+                let path = path
+                    .map(|path| relative_exclusions(&[path]).map(|mut p| p.remove(0)))
+                    .transpose()?;
+                return Ok(s
+                    .options
+                    .with(BackupCommand::Sync(Box::new(SyncCommand::Pending {
+                        source_id: RootId(s.source),
+                        path,
+                        version,
+                        cursor,
+                        byte_offset: byte_offset.unwrap_or_default(),
+                    }))));
+            }
+            Self::Decide {
+                selection: s,
+                preview,
+                key,
+                decline,
+                proposal,
+            } => {
+                let cmd = SyncCommand::Decide {
+                    source_id: RootId(s.source),
+                    preview_id: preview,
+                    decline,
+                    proposal,
+                    resolutions: vec![],
+                };
+                return Ok((
+                    s.options.connection,
+                    action(
+                        BackupCommand::Sync(Box::new(cmd)),
+                        Some(key),
+                        s.options.timeout,
+                    ),
+                ));
+            }
+            Self::Propose {
+                selection: s,
+                preview,
+                key,
+                resolutions: file,
+            } => {
+                let bytes = meshed_core::config::read_regular_bounded(&file, MAX_PAGE_BYTES)
+                    .map_err(|_| "Cannot read resolution file. Send batches up to 256 KiB.")?;
+                let resolutions: Vec<FileResolution> = serde_json::from_slice(&bytes)
+                    .map_err(|_| "Expected a JSON array of file resolutions.")?;
+                if resolutions.is_empty() {
+                    return Err("Specify at least one path.");
+                }
+                let cmd = SyncCommand::Decide {
+                    source_id: RootId(s.source),
+                    preview_id: preview,
+                    decline: false,
+                    proposal: None,
+                    resolutions,
+                };
+                return Ok((
+                    s.options.connection,
+                    action(
+                        BackupCommand::Sync(Box::new(cmd)),
+                        Some(key),
+                        s.options.timeout,
+                    ),
                 ));
             }
             Self::Files(f) => return f.into_action(),
@@ -396,7 +626,7 @@ impl Backups {
                     .map_err(|_| "Invalid source path.")?;
                 (
                     o,
-                    Change::Add {
+                    Change::Synchronize {
                         path,
                         label,
                         exclusions: relative_exclusions(&exclude)?,
@@ -462,7 +692,17 @@ fn rejected(error: BackupError) -> Failure {
         SignInRequired => (
             "sign_in_required",
             "The destination needs sign-in.",
-            "Reconnect the same account and context, then preview again.",
+            "Reconnect the same account. For GitHub use mesh destination setup, then preview again.",
+        ),
+        BranchMissing => (
+            "branch_missing",
+            "A previously observed branch is missing.",
+            "Inspect the destination and recover its history before approving sync again.",
+        ),
+        BranchRewritten => (
+            "branch_rewritten",
+            "The destination branch no longer contains its trusted history.",
+            "Inspect the destination and recover its history before approving sync again.",
         ),
         MonitoringUnavailable => (
             "monitoring_unavailable",
@@ -552,7 +792,15 @@ pub(crate) async fn run(
     b: &BackupAction,
     known: &mut Option<String>,
 ) -> Result<Record, Failure> {
-    let req = request(*b.command.clone(), b.key.as_deref());
+    let generated;
+    let command = match &b.input {
+        Input::Command(command) => command.as_ref(),
+        Input::Setup(setup) => {
+            generated = setup.command().await?;
+            &generated
+        }
+    };
+    let req = request(command.clone(), b.key.as_deref());
     if serde_json::to_vec(&ClientFrameV1::Request(req.clone()))
         .map_err(|_| Failure::protocol())?
         .len()
@@ -574,7 +822,7 @@ pub(crate) async fn run(
             ApiErrorV1::Internal | ApiErrorV1::InvalidCursor if submitted => unknown(),
             _ => api_error(e),
         })?;
-    match (b.command.as_ref(), result) {
+    match (command, result) {
         (CommandV1::Status, CommandResultV1::Status(s)) => {
             crate::status::backup_snapshot(s, b.selected.as_deref())
         }
@@ -589,7 +837,10 @@ pub(crate) async fn run(
             *known = Some(op.operation_id.0.clone());
             crate::operations::backup_receipt(op).ok_or_else(unknown)
         }
-        (CommandV1::Backup(cmd), CommandResultV1::Backup(reply)) => render(cmd, reply),
+        (CommandV1::Backup(cmd), CommandResultV1::Backup(reply)) => match &b.input {
+            Input::Setup(setup) => setup.review(cmd, reply),
+            Input::Command(_) => render(cmd, reply),
+        },
         _ if submitted => Err(unknown()),
         _ => Err(Failure::protocol()),
     }
@@ -601,6 +852,11 @@ fn safe(value: &str) -> String {
 
 fn profile_line(p: &Profile) -> String {
     let account = match &p.account {
+        Account::Github {
+            login, owner_id, ..
+        } if matches!(p.transport, Transport::Isolated { .. }) => {
+            format!("{} · owner {}", safe(login), owner_id)
+        }
         Account::Github { login, context, .. } => format!(
             "{} · GitHub CLI {}",
             safe(login),
@@ -613,6 +869,20 @@ fn profile_line(p: &Profile) -> String {
     };
     let transport = match &p.transport {
         Transport::Ssh { agent } => format!("SSH agent {}", safe(agent)),
+        Transport::Isolated { grant } => {
+            let route = match (&grant.git, &grant.api) {
+                (GitIdentity::GithubHttps, Some(GithubAuthority::App { .. })) => "GitHub App",
+                (GitIdentity::GithubHttps, Some(GithubAuthority::Container { .. })) => {
+                    "container gh"
+                }
+                (GitIdentity::Ssh { .. }, _) => "dedicated SSH",
+                _ => "dedicated HTTPS",
+            };
+            format!(
+                "{route} · grant generation {} · creation {}",
+                grant.generation, grant.create
+            )
+        }
         Transport::Local => "local storage".into(),
         Transport::GithubCli => "GitHub CLI credentials".into(),
         Transport::Https => "HTTPS system credential helper".into(),
@@ -760,14 +1030,23 @@ fn human_preview(change: &Change, p: &Preview) -> Vec<String> {
                 .into(),
         );
     }
-    if p.excluded > 0 || p.held > 0 || p.history {
+    if p.excluded > 0
+        || p.held > 0
+        || p.history
+        || matches!(
+            change,
+            Change::Synchronize { .. } | Change::Upgrade { .. } | Change::Rebind { .. }
+        )
+    {
         lines.push(format!(
-            "Review paths with mesh backup details --preview {} --runtime \"$RUNTIME\"",
+            "Review paths with mesh sync details --preview {} --runtime \"$RUNTIME\"",
             p.preview_id
         ));
     }
     let verb = if matches!(change, Change::Profile(_)) {
         "destination apply"
+    } else if matches!(change, Change::Synchronize { .. } | Change::Upgrade { .. }) {
+        "sync enable"
     } else {
         "backup enable"
     };
@@ -780,6 +1059,20 @@ fn human_preview(change: &Change, p: &Preview) -> Vec<String> {
 
 fn render(cmd: &BackupCommand, reply: BackupReply) -> Result<Record, Failure> {
     let (kind, mut data, lines) = match (cmd, reply) {
+        (BackupCommand::Sync(command), BackupReply::Sync(data)) => {
+            let mut lines = Vec::new();
+            if let SyncCommand::Pending { path: Some(_), .. } = command.as_ref() {
+                match data["content_origin"].as_str() {
+                    Some("retained") => lines.push(
+                        "Mesh held this path. These bytes come from the prior commit.".into(),
+                    ),
+                    Some("captured") => (),
+                    _ => lines.push("The origin of these saved bytes is unknown.".into()),
+                }
+            }
+            lines.push(serde_json::to_string_pretty(&data).map_err(|_| Failure::protocol())?);
+            ("sync", data, lines)
+        }
         (BackupCommand::Files(_), BackupReply::Files(data)) => return crate::files::render(data),
         (BackupCommand::ListProfiles, BackupReply::Profiles(profiles)) => {
             let mut lines = vec![format!("{} destinations", profiles.len())];
@@ -787,7 +1080,7 @@ fn render(cmd: &BackupCommand, reply: BackupReply) -> Result<Record, Failure> {
             ("destinations", json!({"profiles":profiles}), lines)
         }
         (BackupCommand::ListSources, BackupReply::Sources(sources)) => {
-            let mut lines = vec![format!("{} backup sources", sources.len())];
+            let mut lines = vec![format!("{} sources", sources.len())];
             lines.extend(sources.iter().map(source_line));
             ("sources", json!({"sources":sources}), lines)
         }
@@ -808,7 +1101,7 @@ fn render(cmd: &BackupCommand, reply: BackupReply) -> Result<Record, Failure> {
                 ));
             }
             if let Some(next) = &page.next {
-                lines.push(format!("Next page · mesh backup details --preview {preview_id} --revision {} --offset {} --runtime \"$RUNTIME\"",next.revision.0,next.offset));
+                lines.push(format!("Next page · mesh sync details --preview {preview_id} --revision {} --offset {} --runtime \"$RUNTIME\"",next.revision.0,next.offset));
             }
             ("details", json!(page), lines)
         }
@@ -822,4 +1115,36 @@ fn render(cmd: &BackupCommand, reply: BackupReply) -> Result<Record, Failure> {
         human: lines.join("\n"),
         exit: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_bytes_are_identified_before_displaying_them() {
+        let cmd = BackupCommand::Sync(Box::new(SyncCommand::Pending {
+            source_id: RootId("notes".into()),
+            path: Some(RelativePath::from_bytes(b"draft")),
+            version: None,
+            cursor: None,
+            byte_offset: 0,
+        }));
+        let record = render(
+            &cmd,
+            BackupReply::Sync(json!({
+                "content_origin": "retained", "held_reason":"oversized", "contents":[1]
+            })),
+        )
+        .unwrap();
+        assert!(
+            record
+                .human
+                .lines()
+                .next()
+                .unwrap()
+                .contains("prior commit")
+        );
+        assert_eq!(record.data["held_reason"], "oversized");
+    }
 }

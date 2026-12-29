@@ -137,6 +137,8 @@ pub async fn preview_v1(
             checkpoint_namespace: "refs/meshed/checkpoints".into(),
         })
         .collect();
+    // Check the full list before the legacy identity probe reads Git config.
+    meshed_core::targets::require_local_preview(&specs).map_err(|_| RegistryError::Validation)?;
     let identity =
         meshed_core::targets::inspect_repository_identity(&config, repo, state_dir, lease, context)
             .await

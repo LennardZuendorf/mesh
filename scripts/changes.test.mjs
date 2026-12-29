@@ -26,6 +26,7 @@ test('each changed path selects only the parts it can affect', () => {
     ['crates/meshed-daemon/tests/ipc.rs', 'rust'],
     ['crates/meshed-daemon/src/ipc.rs', 'rust headless'],
     ['crates/meshed-cli/src/main.rs', 'rust parity headless'],
+    ['crates/meshed-config/src/lib.rs', 'rust parity headless app'],
     ['crates/meshed-client/src/lib.rs', 'rust parity headless app'],
     ['tests/cli-daemon.py', 'headless'],
     ['tests/backup-daemon.py', 'headless'],

@@ -830,123 +830,24 @@ async fn readers_include_inherited_organization_access_and_bounded_team_and_coll
 }
 
 #[tokio::test]
-async fn github_context_and_keyring_are_shared_by_api_and_git() {
-    use meshed_core::{GitRunner, OperationContext, ProcessGitRunner};
-    use std::{os::unix::fs::symlink, time::Duration};
-    // Isolate each daemon environment in its own process. None of the paths
-    // or session bus addresses belong to a real user or keyring.
-    let Ok(mode) = std::env::var("MESH_CONTEXT_CASE") else {
-        for case in ["xdg", "gh", "home", "explicit", "missing"] {
-            let temp = storage();
-            let base = temp.path();
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child
-                .args([
-                    "--exact",
-                    "github_context_and_keyring_are_shared_by_api_and_git",
-                ])
-                .env_clear()
-                .current_dir(base)
-                .env("MESH_CONTEXT_CASE", case)
-                .env("HOME", base)
-                .env("PATH", "/usr/bin:/bin")
-                .env(
-                    "DBUS_SESSION_BUS_ADDRESS",
-                    format!("unix:path={}/bus", base.display()),
-                )
-                .env("XDG_RUNTIME_DIR", base.join("runtime"))
-                .env("GH_HOST", "unexpected.invalid")
-                .env("GH_TOKEN", "diagnostic-canary")
-                .env("GH_DEBUG", "api")
-                .env("GITHUB_TOKEN", "diagnostic-canary");
-            if case != "home" {
-                child.env("XDG_CONFIG_HOME", base.join("xdg"));
-            }
-            if matches!(case, "gh" | "explicit" | "missing") {
-                child.env("GH_CONFIG_DIR", base.join("custom"));
-            }
-            let output = child.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{case}: {}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-        }
-        return;
-    };
-    let base = std::env::current_dir().unwrap();
-    assert_eq!(base, PathBuf::from(std::env::var_os("HOME").unwrap()));
-    let mut profile = github(&base, "alex", 1);
-    let selected = base.join("alex");
-    let explicit = base.join("explicit");
-    let link = match mode.as_str() {
-        "explicit" => explicit.clone(),
-        "gh" => base.join("custom"),
-        "home" => base.join(".config/gh"),
-        _ => base.join("xdg/gh"),
-    };
-    fs::create_dir_all(link.parent().unwrap()).unwrap();
-    symlink(&selected, &link).unwrap();
+async fn host_login_and_personal_keyring_are_never_selected() {
+    let dir = storage();
+    let mut profile = github(dir.path(), "alex", 1);
+    let p = Provider::new(dir.path());
+    assert_eq!(p.discover(&profile).await, Err(BackupError::SignInRequired));
+    assert_eq!(
+        p.inspect(&profile, None).await,
+        Err(BackupError::SignInRequired)
+    );
+    let injected = provider(dir.path());
     if let Account::Github { context, .. } = &mut profile.account {
-        *context = (mode == "explicit").then(|| explicit.display().to_string());
+        *context = None;
     }
-    let service = provider(&base);
-    fake_gh::script(
-        &base.join("gh"),
-        r#"#!/usr/bin/python3
-import os, pathlib, sys
-base = pathlib.Path(__file__).parent
-assert os.environ["GH_CONFIG_DIR"] == str(base / "alex")
-assert os.environ["GH_PROMPT_DISABLED"] == "1"
-assert not any(k in os.environ for k in ("GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_DEBUG", "XDG_CONFIG_HOME"))
-if sys.platform == "linux":
-    assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=" + str(base / "bus")
-    assert os.environ["XDG_RUNTIME_DIR"] == str(base / "runtime")
-if sys.argv[1] == "api":
-    assert sys.argv[-1] == "/user"
-    print('HTTP/2 200 OK\r\n\r\n{"login":"alex","id":1}')
-else:
-    assert sys.argv[1:] == ["auth","git-credential","get"]
-    (base / "helper-ran").touch()
-    print("quit=true")
-"#,
+    assert_eq!(
+        injected.discover(&profile).await,
+        Err(BackupError::SignInRequired)
     );
-    let found = service.discover(&profile).await;
-    if mode == "missing" {
-        assert_eq!(found, Err(BackupError::SignInRequired));
-        return;
-    }
-    let pinned = found.unwrap();
-    assert!(
-        matches!(&pinned.account, Account::Github {context:Some(path),..} if Path::new(path)==selected)
-    );
-    // Removing the original alias must not change the account selected by Git.
-    fs::remove_file(link).unwrap();
-    service.inspect(&pinned, None).await.unwrap();
-    let b = binding(&pinned, "https://example.test/alex/notes.git");
-    let mut policy = service.transport(&pinned, &b.location).unwrap();
-    policy.args.extend(["credential".into(), "fill".into()]);
-    let output = ProcessGitRunner::isolated()
-        .run(
-            &base,
-            &policy.args,
-            Duration::from_secs(5),
-            Some(b"url=https://example.test/alex/notes.git\n\n"),
-            &policy.env,
-            &OperationContext {
-                operation_id: meshed_core::OperationId("fake-keyring".into()),
-                cancellation: Default::default(),
-            },
-        )
-        .await
-        .unwrap();
-    // The fake CLI deliberately quits without returning a credential.
-    assert!(!output.status.success() && output.stdout.is_empty());
-    assert!(base.join("helper-ran").exists());
-    fs::rename(&selected, base.join("other")).unwrap();
-    symlink(base.join("other"), &selected).unwrap();
-    assert!(service.transport(&pinned, &b.location).is_err());
-    assert!(service.inspect(&pinned, None).await.is_err());
+    assert!(requests(&dir.path().join("alex")).is_empty());
 }
 
 #[path = "fixtures/backup.rs"]
@@ -1055,4 +956,303 @@ async fn failed_probe_is_retryable_but_non_bare_is_unsafe() {
     );
     fs::write(&config, original).unwrap();
     f.service.preview(&f.ctx, change).await.unwrap();
+}
+
+#[test]
+fn old_credentials_decode_but_cannot_dispatch() {
+    let dir = storage();
+    let service = Provider::new(dir.path());
+    let mut profile = github(dir.path(), "alex", 1);
+    let account = Account::Generic {
+        name: "alex".into(),
+    };
+    for (transport, url) in [
+        (Transport::GithubCli, "https://example.test/alex/notes.git"),
+        (Transport::Https, "https://example.test/alex/notes.git"),
+        (
+            Transport::Ssh {
+                agent: "/fixture/socket".into(),
+            },
+            "git@example.test:alex/notes.git",
+        ),
+    ] {
+        profile.transport = transport;
+        if profile.transport != Transport::GithubCli {
+            profile.account = account.clone();
+        }
+        let decoded: Profile =
+            serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
+        assert_eq!(decoded, profile);
+        assert!(matches!(
+            service.transport(&decoded, &Location { url: url.into() }),
+            Err(BackupError::SignInRequired)
+        ));
+    }
+}
+
+#[test]
+fn isolated_grant_requires_generation_and_distinct_github_api_authority() {
+    let dir = storage();
+    let mut profile = github(dir.path(), "alex", 1);
+    profile.host = "github.com".into();
+    if let Account::Github { context, .. } = &mut profile.account {
+        *context = None;
+    }
+    let mut data = serde_json::to_value(&profile).unwrap();
+    let grant = json!({"generation":1, "git":{"ssh":{"key_id":"a".repeat(64),"host_key":"b".repeat(64)}}, "create":false, "api":{"container":{"account_id":1,"session_id":"c".repeat(64)}}});
+    data["transport"] = json!({"isolated":{"grant":grant}});
+    let validate = |v: &serde_json::Value| {
+        meshed_daemon::provider::validate_profile(&serde_json::from_value(v.clone()).unwrap())
+    };
+    assert_eq!(validate(&data), Ok(()));
+    data["transport"]["isolated"]["grant"]["generation"] = json!(0);
+    assert!(validate(&data).is_err());
+    data["transport"]["isolated"]["grant"]["generation"] = json!(1);
+    data["transport"]["isolated"]["grant"]["api"] = serde_json::Value::Null;
+    assert!(validate(&data).is_err());
+    data["account"] = json!({"generic":{"name":"git"}});
+    data["host"] = json!("git.example.test");
+    assert_eq!(validate(&data), Ok(()));
+    data["transport"]["isolated"]["grant"]["create"] = json!(true);
+    assert!(validate(&data).is_err());
+}
+
+#[tokio::test]
+async fn scoped_ssh_ignores_agents_and_rejects_replaced_pins() {
+    if std::env::var_os("MESH_ISOLATED_SSH_FIXTURE").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "scoped_ssh_ignores_agents_and_rejects_replaced_pins",
+            ])
+            .env("MESH_ISOLATED_SSH_FIXTURE", "1")
+            .env("SSH_AUTH_SOCK", "/synthetic-agent")
+            .env("GIT_SSH_COMMAND", "false")
+            .env("GIT_CONFIG_COUNT", "5")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/synthetic-bus")
+            .env("GH_TOKEN", "synthetic-canary")
+            .env("GITHUB_TOKEN", "synthetic-canary")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains("synthetic-canary"));
+        }
+        return;
+    }
+    fn pin(path: &Path, fixture: &str) -> String {
+        use sha2::{Digest, Sha256};
+        fs::write(path, fixture).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        Sha256::digest(fixture.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+    let base = storage();
+    let dir = base.path().canonicalize().unwrap();
+    let provider = provider(&dir);
+    let mut profile = github(&dir, "alex", 1);
+    profile.account = Account::Generic { name: "git".into() };
+    let identity = dir.join("identities/alex/3");
+    fs::create_dir_all(&identity).unwrap();
+    for d in identity.ancestors().take(3) {
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap()
+    }
+    let key_id = pin(&identity.join("ssh.key"), "synthetic signer");
+    let host_key = pin(&identity.join("known_hosts"), "synthetic host");
+    profile.transport = Transport::Isolated {
+        grant: Grant {
+            generation: 3,
+            git: GitIdentity::Ssh { key_id, host_key },
+            api: None,
+            create: false,
+        },
+    };
+    let location = Location {
+        url: "git@example.test:alex/notes.git".into(),
+    };
+    bare(&dir);
+    fake_gh::script(
+        &dir.join("ssh"),
+        r#"#!/usr/bin/python3
+import pathlib,sys,os
+root=pathlib.Path(__file__).parent
+assert not any(k in os.environ for k in ("SSH_AUTH_SOCK","GH_TOKEN","GITHUB_TOKEN","GIT_CONFIG_COUNT","DBUS_SESSION_BUS_ADDRESS"))
+assert "IdentityAgent=none" in sys.argv and "IdentitiesOnly=yes" in sys.argv
+assert "GlobalKnownHostsFile=/dev/null" in sys.argv and "StrictHostKeyChecking=yes" in sys.argv
+source=root/"identities/alex/3"
+key=pathlib.Path(sys.argv[sys.argv.index("-i")+1])
+hosts=pathlib.Path(next(a for a in sys.argv if a.startswith("UserKnownHostsFile=")).split("=",1)[1].strip('"'))
+# Replace the original paths after Git has launched its SSH child. Neither
+# replacement may reach this session, even on a second read.
+(source/"ssh.key").write_text("different signer")
+(source/"known_hosts").rename(source/"previous")
+(source/"known_hosts").write_text("different host")
+assert key.is_fifo() and hosts.is_fifo() and key.parent==hosts.parent
+assert "IdentityFile=none" in sys.argv
+for _ in range(2):
+    assert key.read_bytes()==b"synthetic signer"
+    assert hosts.read_bytes()==b"synthetic host"
+(root/"session").write_text(str(key.parent))
+(root/"called").touch()
+os.execv('/usr/bin/git',['git','upload-pack',str(root/'empty.git')])
+"#,
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        provider.check_empty(&profile, &location),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(dir.join("called").exists());
+    let session = PathBuf::from(fs::read_to_string(dir.join("session")).unwrap());
+    assert!(!session.exists());
+    pin(&identity.join("ssh.key"), "synthetic signer");
+    pin(&identity.join("known_hosts"), "synthetic host");
+    for (name, original) in [
+        ("known_hosts", "synthetic host"),
+        ("ssh.key", "synthetic signer"),
+    ] {
+        pin(&identity.join(name), "replacement");
+        assert_eq!(
+            provider.check_empty(&profile, &location).await,
+            Err(BackupError::IdentityMismatch)
+        );
+        pin(&identity.join(name), original);
+    }
+    fs::set_permissions(identity.join("ssh.key"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        provider.check_empty(&profile, &location).await,
+        Err(BackupError::UnsafePath)
+    );
+}
+
+#[tokio::test]
+async fn generic_storage_has_no_provider_proof_of_privacy() {
+    let fixture = backup_fixture::Fixture::new();
+    let preview = fixture
+        .service
+        .preview(&fixture.ctx, fixture.add("a"))
+        .await
+        .unwrap();
+    assert_eq!(preview.bindings.len(), 1);
+    assert!(!preview.bindings[0].access.private);
+    assert!(preview.bindings[0].access.incomplete);
+}
+
+#[tokio::test]
+async fn signer_replacement_requires_a_newer_generation_even_before_first_binding() {
+    use meshed_daemon::registry::RegistryStore;
+    let f = backup_fixture::Fixture::new();
+    let before = f.service.registry().unwrap();
+    let mut after = before.clone();
+    after.revision += 1;
+    let profile = |generation: u64, key: &str| Profile {
+        profile_id: ProfileId("archive".into()),
+        revision: Revision(1),
+        label: "Archive".into(),
+        host: "example.test".into(),
+        owner: "alex".into(),
+        account: Account::Generic { name: "git".into() },
+        byte_limit: 1024,
+        transport: Transport::Isolated {
+            grant: Grant {
+                generation,
+                api: None,
+                create: false,
+                git: GitIdentity::Ssh {
+                    key_id: key.repeat(64),
+                    host_key: "b".repeat(64),
+                },
+            },
+        },
+    };
+    after.profiles.insert("archive".into(), profile(2, "a"));
+    RegistryStore::new(f.path("registry.json"))
+        .commit_backups(&before, &after)
+        .unwrap();
+    for generation in [1, 2] {
+        let proposal = Change::Profile(Box::new(profile(generation, "c")));
+        assert_eq!(
+            f.service.preview(&f.ctx, proposal).await.unwrap_err(),
+            BackupError::Conflict
+        );
+    }
+    let proposal = Change::Profile(Box::new(profile(3, "c")));
+    let preview = f.service.preview(&f.ctx, proposal).await.unwrap();
+    assert!(preview.access);
+    assert_eq!(f.service.registry().unwrap(), after);
+}
+
+#[tokio::test]
+async fn isolated_ssh_supports_openssh_and_children_that_do_not_open_the_pipes() {
+    use sha2::{Digest, Sha256};
+    let home = storage();
+    let dir = home.path().canonicalize().unwrap();
+    let provider = provider(&dir);
+    let mut profile = github(&dir, "archive", 1);
+    profile.account = Account::Generic { name: "git".into() };
+    let identity = dir.join("identities/archive/1");
+    fs::create_dir_all(&identity).unwrap();
+    for d in identity.ancestors().take(3) {
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // A public parser fixture only. ProxyCommand fails locally before connecting.
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n";
+    let pin = |name: &str, data: &str| {
+        let path = identity.join(name);
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    profile.transport = Transport::Isolated {
+        grant: Grant {
+            generation: 1,
+            git: GitIdentity::Ssh {
+                key_id: pin("ssh.key", key),
+                host_key: pin("known_hosts", &format!("example.test {key}")),
+            },
+            api: None,
+            create: false,
+        },
+    };
+    let location = Location {
+        url: "git@example.test:archive/notes.git".into(),
+    };
+    bare(&dir);
+    fake_gh::script(
+        &dir.join("ssh"),
+        r#"#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+for arg in "$@"; do
+  case "$arg" in UserKnownHostsFile=*) hosts=${arg#*=} ;; esac
+done
+if test ! -f "$dir/read"; then
+  /usr/bin/ssh-keygen -F example.test -f "$hosts" >/dev/null
+  /usr/bin/ssh -vv -o ProxyCommand=/usr/bin/false "$@" 2>&1 |
+    grep -E 'identity file /tmp/mesh-ssh-.*/key type [0-9]+' >/dev/null
+  touch "$dir/read"
+fi
+printf '%s' "$hosts" > "$dir/session"
+exec /usr/bin/git upload-pack "$dir/empty.git"
+"#,
+    );
+    for _ in 0..2 {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            provider.check_empty(&profile, &location),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(dir.join("read").is_file());
+        let path = PathBuf::from(fs::read_to_string(dir.join("session")).unwrap());
+        assert!(!path.parent().unwrap().exists());
+    }
 }
