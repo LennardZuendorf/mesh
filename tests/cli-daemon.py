@@ -9,6 +9,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -278,6 +279,35 @@ def admin(f):
         assert error["code"] == "key_conflict"
         assert f.registry_data()["revision"] == 5
         assert f.query("repo", "show", "notes")["any_paused"]
+
+
+def container_login(f):
+    """The login helper's reply stays private even if verification fails."""
+    cli = f.root / "mesh"
+    shutil.copy(f.cli, cli)
+    helper = f.root / "mesh-identity"
+    session = "ab" * 32
+    account = 123456789
+    reply = json.dumps({"container": {"session_id": session, "account_id": account}})
+    helper.write_text(f"#!/bin/sh\nprintf '%s\\n' '{reply}'\n")
+    helper.chmod(0o700)
+    master, slave = pty.openpty()
+    try:
+        # An observer cannot authorize setup. No real container or account is used.
+        with f.serve("observer"):
+            result = subprocess.run(
+                [cli, "destination", "setup", "archive", "--owner", "example",
+                 "--method", "container", "--image", "fixture@sha256:" + "f" * 64,
+                 "--runtime", f.runtime, "--json"],
+                stdin=slave, stderr=slave, stdout=subprocess.PIPE, timeout=15, **f.options)
+        diagnostics = os.read(master, 8192) if select.select([master], [], [], 0)[0] else b""
+        for value in (session, str(account)):
+            assert value.encode() not in diagnostics + result.stdout, "login identifier disclosed"
+        assert result.returncode == 5
+        assert record(result.stdout)["error"]["code"] == "unsupported"
+    finally:
+        os.close(slave)
+        os.close(master)
 
 
 def observer(f):
@@ -726,7 +756,7 @@ def main():
     if binaries[0] == binaries[1] or not all(p.is_file() and os.access(p, os.X_OK)
                                            for p in binaries):
         parser.error("two different executable files required")
-    for case in [legacy, observer, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
+    for case in [legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
         with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as temp:
             case(Fixture(Path(temp), *binaries))
             print(f"ok {case.__name__}", flush=True)

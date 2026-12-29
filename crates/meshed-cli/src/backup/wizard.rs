@@ -203,15 +203,10 @@ impl GithubSetup {
             GithubAuthority::Container {
                 session_id,
                 account_id,
-            } if digest(&session_id) && account_id > 0 => {
-                eprintln!(
-                    "Dedicated login started. To reuse it, choose --method container --account-id {account_id} --session-id {session_id} with the same profile and generation."
-                );
-                Ok(GithubAuthority::Container {
-                    session_id,
-                    account_id,
-                })
-            }
+            } if digest(&session_id) && account_id > 0 => Ok(GithubAuthority::Container {
+                session_id,
+                account_id,
+            }),
             _ => Err(failed()),
         }
     }
