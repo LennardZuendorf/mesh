@@ -4,13 +4,14 @@ Start with one empty private GitHub.com repository and a new folder containing
 one test file. The App identifies the bot that delivers changes. Anyone with
 read access to the repository can read the files and retained history.
 
-For a local-only trial, use the [two local Git destinations](../README.md#quick-start)
-for repository sync or the [Data Mesh example](../README.md#data-mesh)
-for ordinary folders. Both work without a GitHub account.
+To try Mesh without a GitHub account, use the [local folder example](../README.md#data-mesh)
+or the [repository sync example](../README.md#repository-sync).
 
 ## Prepare Mesh
 
-Use the [matching development binaries](../README.md#build-from-source).
+[Install Mesh](../README.md#install) and keep the four binaries from the same
+archive together. The v0.3.1 release used fixtures for GitHub App tests.
+Verify delivery and restore with the trial repository before using real files.
 Follow [Start a local daemon](operators/folder-backup.md#start-a-local-daemon) in a
 disposable account. Keep the writer running. In your client terminal set
 `RUNTIME` to the printed runtime path and `WRITER_STATE` to the exact
