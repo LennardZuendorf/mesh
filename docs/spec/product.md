@@ -2,7 +2,7 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 # Mesh — Product

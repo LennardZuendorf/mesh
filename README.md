@@ -296,6 +296,7 @@ mesh --help
 - [Roadmap](https://github.com/LennardZuendorf/mesh/issues/14)
 - [Repository sync operations and recovery](docs/operators/operations.md)
 - [Menu bar app setup](packaging/macos/README.md)
+- [Pre-release QA](docs/operators/pre-release-qa.md)
 - [Product and technical specification](SPEC.md)
 
 ## Contributing
