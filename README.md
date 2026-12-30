@@ -2,55 +2,195 @@
 
 <img src="docs/assets/icon.svg" alt="" width="96" align="right">
 
-**Keep a local Git folder and two remotes on the same commit.**
+**Sync folders in both directions, keep file history and restore earlier versions.**
 
 [![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=5B8DEF)](https://github.com/LennardZuendorf/mesh/releases/latest)
 [![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5C5C66?labelColor=2A2A30)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Data Mesh](#data-mesh) · [GitHub App](docs/github-app.md) · [Docs](#documentation)
+[Install](#install) · [Quick start](#quick-start) · [Restore](#restore) · [GitHub App](docs/github-app.md) · [Repository sync](#repository-sync) · [Docs](#documentation)
 
-Mesh is for a folder you edit locally while other people, or agents, merge pull requests on
-either of its two remotes. Each run commits your changes, merges what is new on both remotes
-and pushes the result. After a successful run, the local branch, `origin` and `mirror` are at
-the same commit.
+Mesh keeps your files in their usual folders. Save a note on your laptop or push an
+edit from another clone. Mesh tracks both changes and shows which version reached
+each destination. Git stores the history outside your folders.
 
-It uses your own Git setup, including hooks, signing and ignore rules. It never force-pushes,
-rebases or picks a winner in a conflict.
+## How Mesh works
 
-For ordinary folders and repository working files, [Data Mesh](#data-mesh) adds
-version history and restore in the development build. Mesh keeps this history
-outside the folder.
+Each folder you add is a **source** with its own history and destinations.
+A single daemon registry supports **up to 32 folders and repositories combined**.
+Each folder can sync with **one primary and up to 31 copies**. Changes can
+arrive from any of those Git branches.
+
+```mermaid
+flowchart LR
+    subgraph Local["Source folders"]
+        N["Notes"]
+        P["Photos"]
+    end
+    subgraph Daemon["Mesh daemon"]
+        NH[("Notes history")]
+        PH[("Photos history")]
+    end
+    subgraph Git["Git destinations"]
+        NP["Notes primary"]
+        A["Notes copy A"]
+        B["Notes copy B"]
+        PP["Photos primary"]
+    end
+    N <--> NH
+    NH <--> NP
+    NH <--> A
+    NH <--> B
+    P <--> PH
+    PH <--> PP
+```
+
+For each folder, Mesh saves changes locally, fetches the primary and then the
+copies in your chosen order, and verifies delivery at each location. Pending
+changes stay local during an outage. [Review incoming deletions and conflicts](docs/operators/folder-backup.md#review-incoming-changes)
+before they change your files.
+
+Already syncing a Git working tree with `origin` and `mirror`? Keep using
+[repository sync](#repository-sync). Never run two writers on the same folder.
 
 ## Install
 
-Mesh releases support Apple silicon Macs and Linux on arm64 and x86_64.
-The sync command `meshed` requires `/usr/bin/git`.
-
-Install the released CLI with Homebrew.
-
-```sh
-brew install LennardZuendorf/tap/mesh
-```
-
-To install the sync command from `main` with Cargo, run
+Download the [release archive and SHA256SUMS](https://github.com/LennardZuendorf/mesh/releases/latest)
+for Apple silicon macOS or Linux (arm64 or x86_64). Verify the archive checksum,
+extract it into a new directory and keep all four executables together. From
+that directory, run the following in each terminal you use for the trial.
 
 ```sh
-cargo install --git https://github.com/LennardZuendorf/mesh --locked --bin meshed meshed-cli
+export PATH="$PWD:$PATH"
+mesh --version
+mesh help
 ```
 
-Archives and `SHA256SUMS` are on the
-[releases page](https://github.com/LennardZuendorf/mesh/releases/latest).
+Use v0.3.1 or later for folder sync. The archive includes the `mesh` client,
+`meshed-daemon` background service, `mesh-identity` helper and `meshed` repository
+sync command. You also need Git at `/usr/bin/git`. Installing the files leaves
+your existing schedule unchanged.
 
-The [v0.2.1 release](https://github.com/LennardZuendorf/mesh/releases/tag/v0.2.1)
-covers repository sync. The Data Mesh examples below require a
-[matching build of the client and daemon](#build-from-source).
+If you installed with Homebrew, check the version first. The v0.2.1 formula
+only supports repository sync. Use the release archive if your tap still
+provides that version. The [macOS menu bar](packaging/macos/README.md) is a
+separate preview.
 
-> [!WARNING]
-> `meshed` without a mode is a live sync. It reads `~/.config/repo-sync/repos.json` and
-> commits, merges and pushes every repository listed there. Try `--check` and `--dry-run` first.
+<a id="folder-backup"></a>
+<a id="data-mesh"></a>
 
 ## Quick start
+
+Try Data Mesh with a disposable `Notes` folder and three local Git repositories.
+No GitHub account is needed. The repositories are on the same disk, so this
+example cannot protect against device loss.
+
+**1. Start the daemon.** Follow [Start a local daemon](docs/operators/folder-backup.md#start-a-local-daemon)
+in an isolated account. Leave it running. In your second terminal, set `RUNTIME`
+to the printed path and run the remaining commands there.
+
+**2. Preview a local destination profile.** The profile named `disk` can be
+reused for different locations.
+
+```sh
+umask 077
+trial=$(cd "$(mktemp -d)" && pwd -P) || exit 1
+git init -q --bare -b main "$trial/notes.git"
+git init -q --bare -b main "$trial/copy-a.git"
+git init -q --bare -b main "$trial/copy-b.git"
+mkdir "$trial/Notes"
+echo hello > "$trial/Notes/note.md"
+mesh destination preview disk --local --runtime "$RUNTIME"
+```
+
+Check the account and access policy. The first line reads `Preview <ID> · revision <REV>`.
+Set `ID` and `REV` to those values, then confirm the profile.
+
+```sh
+mesh destination apply --preview "$ID" --revision "$REV" --key add-disk --runtime "$RUNTIME"
+```
+
+**3. Choose the folder and its destinations.** Use one `--primary` and repeat
+`--copy` for each additional destination. Omit both copies to try just the primary.
+
+```sh
+mesh sync preview "$trial/Notes" --runtime "$RUNTIME" \
+  --primary "disk=$trial/notes.git" \
+  --copy "disk=$trial/copy-a.git" \
+  --copy "disk=$trial/copy-b.git" --reviewed-access
+```
+
+**4. Review and enable sync.** Replace `ID` and `REV` with the **new** values from
+the folder preview. Check the paths, readers, exclusions and branches. Enabling
+sync lets changes from those branches modify the folder.
+
+```sh
+mesh sync details --preview "$ID" --runtime "$RUNTIME"
+```
+
+Stop here to cancel. If the preview matches what you intended, run
+
+```sh
+mesh sync enable --preview "$ID" --revision "$REV" --key add-notes --access --runtime "$RUNTIME"
+mesh sync list --runtime "$RUNTIME"
+mesh status show --runtime "$RUNTIME"
+```
+
+The first save may show `Pending`. Repeat the status command until the primary
+and each copy show `Verified` with the same version. Set `SOURCE` to the ID in
+parentheses next to `Notes` in the folder list.
+
+To add another folder, repeat steps 3 and 4 with a separate folder, fresh Git
+locations and a new `--key`. For remote storage, see [GitHub App setup](docs/github-app.md)
+or [other destinations](docs/operators/cli.md#choose-a-destination-once).
+The v0.3.1 provider tests used fixtures. Verify delivery and restore with test
+files before relying on a live account.
+
+### Status
+
+Check for [capture limits](docs/operators/folder-backup.md#capture-limits) and held files. Press Ctrl-C
+to stop watching before opening the terminal dashboard.
+
+```sh
+mesh sync issues "$SOURCE" --runtime "$RUNTIME"
+mesh status show --runtime "$RUNTIME"
+mesh status watch --runtime "$RUNTIME"
+mesh tui --runtime "$RUNTIME"
+```
+
+Compare the local version with the last version Mesh verified at each location.
+A copy can be current while the primary is waiting for access. If a sign-in
+expires or is revoked, restore the reviewed grant. Pending changes stay
+local until every required branch can be fetched. Closing the dashboard leaves the daemon running.
+
+### Restore
+
+Choose a full version ID from the history as `VERSION`. Compare it first,
+then extract into a new directory outside any enrolled folder.
+
+```sh
+mesh sync history "$SOURCE" --runtime "$RUNTIME"
+mesh sync compare "$SOURCE" --other "$VERSION" --runtime "$RUNTIME"
+mesh sync restore "$SOURCE" --version "$VERSION" --to "$trial/Notes-restored" --key restore-notes --runtime "$RUNTIME"
+```
+
+Check that `$trial/Notes-restored/note.md` contains `hello` if you chose the first save.
+Keep a [recovery record](docs/operators/folder-backup.md#prepare-for-device-loss)
+for each location on another device. See [recovery and restore](docs/operators/folder-backup.md#recovery-and-restore)
+to recover from a copy or restore in place.
+
+## Repository sync
+
+Use `meshed` for an existing Git working tree with exactly two remotes,
+`origin` and `mirror`. This mode uses your Git configuration, signing, hooks
+and ignore rules. It never force-pushes, rebases or resolves conflicts for you.
+
+> [!WARNING]
+> Running `meshed` without arguments starts a live sync for every repository in
+> `~/.config/repo-sync/repos.json`. Use `--check` and `--dry-run` first.
+
+<details>
+<summary>Try repository sync with two disposable local remotes</summary>
 
 Run this block as a single command. It creates a temporary home, a test folder and
 two local remotes. The trial uses its own Git configuration and stops on the first error.
@@ -114,9 +254,9 @@ trial: origin OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
 trial: mirror OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
 ```
 
-<a id="repository-sync"></a>
+</details>
 
-## How a run works
+### How a run works
 
 1. **Fetch** the branch from both remotes. If either fetch fails, that repository stops before
    anything is committed.
@@ -129,7 +269,7 @@ trial: mirror OK 9a9b5677dad7cbfc0d73a3dea88dbb6ecbd83460
 
 A problem in one repository does not stop the others, but the exit status is then nonzero.
 
-## Configuration
+### Configuration
 
 The default file is `~/.config/repo-sync/repos.json`. Unknown keys are rejected.
 
@@ -157,7 +297,7 @@ The default file is `~/.config/repo-sync/repos.json`. Unknown keys are rejected.
 | `--render-launch-agent` | Print a macOS LaunchAgent for this configuration |
 | `--state-dir PATH`, `--log-dir PATH` | Move the locks and the logs |
 
-## Run it on a schedule
+### Run it on a schedule
 
 On macOS, a LaunchAgent can run Mesh every 15 minutes while you are logged in and the Mac is
 awake. `meshed --render-launch-agent` prints the file. Start it only after a manual run has
@@ -167,7 +307,7 @@ succeeded. Follow
 A read-only [menu bar app](packaging/macos/README.md) shows the last result of that schedule. It
 is built from source on a Mac.
 
-## Good to know
+### Good to know
 
 - **Exit status 0 is not proof of a sync.** A run that finds the lock taken is skipped and still
   succeeds. Look for an `OK` line for each remote.
@@ -178,93 +318,6 @@ is built from source on a Mac.
 - **Do not delete a lock by hand.** See
   [logs and recovery](docs/operators/operations.md#logs-and-recovery) first.
 - **Submodules are refused.**
-
-<a id="folder-backup"></a>
-
-## Data Mesh
-
-The development build syncs ordinary folders with Git branches. An edit
-pushed from another clone can arrive through the primary or any copy. Mesh
-keeps Git metadata outside the folder. It saves pending work locally, fetches
-every branch, integrates the selected tips in order and verifies each remote.
-Deletions and conflicts wait for [review](docs/operators/folder-backup.md#review-incoming-changes).
-
-**Development build only.** Existing Git repositories keep their installed
-writer until the [release and handoff checks](docs/spec/plan.md#verification-and-release-gates)
-pass. To sync with a private GitHub repository, follow the
-[GitHub App setup guide](docs/github-app.md). Real-account acceptance is pending.
-
-[Build from source](#build-from-source) and [start the local daemon](docs/operators/folder-backup.md#start-a-local-daemon).
-Use an isolated account for this disposable example. Keep `RUNTIME` set in
-the client shell. Choose a new key for each change.
-
-**1. Create a test location and preview its profile.**
-
-```sh
-umask 077
-trial=$(cd "$(mktemp -d)" && pwd -P) || exit 1
-git init --bare -b main "$trial/notes.git"
-mkdir "$trial/Notes"
-echo hello > "$trial/Notes/note.md"
-mesh destination preview disk --local --runtime "$RUNTIME"
-```
-
-Set `ID` and `REV` to the preview ID and revision. Inspect the account
-and confirm that only your test user has access.
-
-```sh
-mesh destination apply --preview "$ID" --revision "$REV" --key add-disk --runtime "$RUNTIME"
-mesh sync preview "$trial/Notes" --primary "disk=$trial/notes.git" --reviewed-access --runtime "$RUNTIME"
-```
-
-**2. Review the folder preview.** Update `ID` and `REV` from that preview.
-Check paths, exclusions, readers and the proposed branch. Stop here to cancel.
-Enabling sync allows incoming changes to modify this folder.
-
-```sh
-mesh sync details --preview "$ID" --runtime "$RUNTIME"
-mesh sync enable --preview "$ID" --revision "$REV" --key add-notes --access --runtime "$RUNTIME"
-mesh sync list --runtime "$RUNTIME"
-```
-
-Use the listed source ID as `SOURCE`. Review [capture limits](docs/operators/folder-backup.md#capture-limits)
-and check for held files after the first save.
-
-### Status
-
-Check for issues, then inspect a snapshot or watch for updates. Press Ctrl-C
-to stop watching before opening the terminal dashboard.
-
-```sh
-mesh sync issues "$SOURCE" --runtime "$RUNTIME"
-mesh status show --runtime "$RUNTIME"
-mesh status watch --runtime "$RUNTIME"
-mesh tui --runtime "$RUNTIME"
-```
-
-Compare the local version with the last version Mesh verified at each location.
-A copy can be current while the primary is waiting for access. If a sign-in
-expires or is revoked, restore the reviewed grant. Pending changes stay
-local until every required branch can be fetched. Closing the dashboard leaves the daemon running.
-
-### Restore
-
-Choose a full version ID from the history as `VERSION`. Compare it first,
-then extract into a new directory outside any enrolled folder.
-
-```sh
-mesh sync history "$SOURCE" --runtime "$RUNTIME"
-mesh sync compare "$SOURCE" --other "$VERSION" --runtime "$RUNTIME"
-mesh sync restore "$SOURCE" --version "$VERSION" --to "$trial/Notes-restored" --key restore-notes --runtime "$RUNTIME"
-```
-
-Keep a [recovery record](docs/operators/folder-backup.md#prepare-for-device-loss)
-for each location on another device. See [recovery and restore](docs/operators/folder-backup.md#recovery-and-restore)
-to recover from a copy or restore in place.
-
-[File MCP](https://github.com/LennardZuendorf/mesh/issues/8) and
-[File Bridge](https://github.com/LennardZuendorf/mesh/issues/12) are planned
-extensions to Data Mesh. Each will require separate permission.
 
 <a id="development"></a>
 <a id="build-and-verify"></a>

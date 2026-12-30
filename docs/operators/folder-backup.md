@@ -10,14 +10,15 @@ The original branch, including `refs/heads/mesh-device`, stays in use.
 Profiles that use device logins need an isolated grant first. Existing Git
 repositories and folders with separate Git histories require a later handoff.
 
-This guide covers the development build. The published v0.2.1 CLI handles
-[repository sync](operations.md). Keep the first installation, real enrollment
-and any change to a running schedule separate from testing.
+Each folder is a separate source with its own history and destinations.
+One daemon can manage multiple non-overlapping folders. For a Git working
+tree that already syncs with `origin` and `mirror`, see [repository sync](operations.md).
 
 ## Start a local daemon
 
-[Build Mesh](../../README.md#build-from-source) and keep `mesh`, `meshed-daemon`
-and `meshed` from the same build together. For a fresh, isolated trial, use a
+[Install Mesh](../../README.md#install) or [build from source](../../README.md#build-from-source).
+Keep `mesh`, `meshed-daemon`, `mesh-identity` and `meshed` from the same release
+or build together. For a fresh, isolated trial, use a
 short, canonical path outside any source. These commands create private state.
 Keep it across restarts. Never repeat initialization on an existing setup.
 

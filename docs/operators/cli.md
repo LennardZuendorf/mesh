@@ -1,6 +1,9 @@
 # Working with the local daemon
 
-These commands are in the Rust source build. Use `cargo build --locked -p meshed-cli -p meshed-daemon` and run `target/debug/mesh` from the checkout. The examples below use `mesh` for that binary. See [Data Mesh setup and recovery](folder-backup.md) for instructions with a matching binary pair.
+[Install Mesh](../../README.md#install) or [build from source](../../README.md#build-from-source).
+Use `mesh`, `meshed-daemon`, `mesh-identity` and `meshed` from the same release or build.
+For commands that take `--runtime`, [start the local daemon](folder-backup.md#start-a-local-daemon)
+and set `RUNTIME` in the client shell.
 
 ```sh
 mesh help
@@ -30,7 +33,6 @@ A failed destination can retain an earlier verification. Compare the latest resu
 
 ## Sync files
 
-Use the authenticated CLI and daemon from the same development build.
 Confirm destination previews with `mesh destination apply` and folder changes
 with `mesh sync enable`. The writer rejects a mismatched or missing category.
 Older receipts remain readable. Check the original receipt before retrying a
@@ -81,6 +83,10 @@ mesh destination apply --preview "$ID" --revision "$REV" --key "$PROFILE_KEY" --
 Reuse the destination ID to preview an edit. Check the affected sources before applying. An account mismatch or revoked sign-in stops delivery to the affected location. Restore the original sign-in and context. A different account requires a fresh review.
 
 ### Check the source and enable sync
+
+Preview one folder at a time. Choose one `--primary` and repeat `--copy` for
+each additional destination in the order you want Mesh to check them.
+Incoming changes can come from any of these branches.
 
 For an existing private GitHub repository, set `OWNER` and `REPO` to its
 owner and short repository name. Check who can read it before passing
