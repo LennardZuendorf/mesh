@@ -843,8 +843,8 @@ impl Enrollment {
                 scan_scope(s, permit, rules, &history, &reg, replace).await?;
             if let Some(update) = &scope.replacement {
                 preview.effects.push(format!(
-                    "Replace the exclusion policy at revision {}. Allow {} previously protected files. Only the exact listed paths become eligible. Active rules and all other restrictions remain in effect. Review paths and rule files with mesh backup details --preview {}.",
-                    reg.revision,update.paths.len(),id
+                    "Replace the exclusion policy at revision {}. Allow {} previously protected files. Only the exact listed paths become eligible. Active rules and all other restrictions remain in effect. Review the paths and rule files before confirming.",
+                    reg.revision,update.paths.len()
                 ));
                 for (path, reason) in update
                     .paths

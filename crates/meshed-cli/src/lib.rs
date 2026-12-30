@@ -17,6 +17,7 @@ use meshed_core::{
 };
 use std::{
     env,
+    ffi::OsString,
     path::{Component, Path, PathBuf},
     pin::pin,
     process::ExitCode,
@@ -71,7 +72,7 @@ async fn run(name: &'static str) -> Result<u8, String> {
         .chain(env::args_os().skip(1))
         .collect();
     Ok(match args::parse_entry(&argv) {
-        Ok(Entry::Legacy) => return run_legacy(name).await,
+        Ok(Entry::Legacy) => return run_legacy(name, &argv[1..]).await,
         Ok(Entry::Help(text)) => local_output(text.as_bytes()),
         Ok(Entry::Completion(script)) => local_output(&script),
         Ok(Entry::Tui(path)) => tui::run(&path).await,
@@ -86,7 +87,7 @@ async fn run(name: &'static str) -> Result<u8, String> {
     })
 }
 
-async fn run_legacy(name: &str) -> Result<u8, String> {
+async fn run_legacy(name: &str, argv: &[OsString]) -> Result<u8, String> {
     // `home_dir` falls back to the account database when HOME is absent, like Node.
     #[allow(deprecated)]
     let home = env::home_dir().ok_or("Cannot determine home directory")?;
@@ -97,19 +98,26 @@ async fn run_legacy(name: &str) -> Result<u8, String> {
         home.join("Library/Logs/repo-sync"),
     );
     let (mut check, mut dry, mut render, mut help) = (false, false, false, false);
-    let mut args = env::args().skip(1);
+    let mut args = argv.iter();
     while let Some(a) = args.next() {
-        match a.as_str() {
+        let a = a.to_str().ok_or("Expected a UTF-8 option name")?;
+        match a {
             "--config" | "--state-dir" | "--log-dir" | "--repo" => {
                 let v = args
                     .next()
-                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .filter(|v| !v.is_empty() && !v.as_encoded_bytes().starts_with(b"--"))
                     .ok_or_else(|| format!("Missing value for {a}"))?;
-                match a.as_str() {
+                match a {
                     "--config" => config = v.into(),
                     "--state-dir" => state = v.into(),
                     "--log-dir" => log = v.into(),
-                    _ => options.repo = Some(v),
+                    _ => {
+                        options.repo = Some(
+                            v.to_str()
+                                .ok_or("Expected a UTF-8 repository ID")?
+                                .to_owned(),
+                        )
+                    }
                 }
             }
             "--check" => check = true,
@@ -173,6 +181,13 @@ async fn run_legacy(name: &str) -> Result<u8, String> {
         let exe = env::current_exe()
             .and_then(std::fs::canonicalize)
             .map_err(|e| e.to_string())?;
+        // LaunchAgent XML cannot represent arbitrary Unix path bytes.
+        if [&exe, &config, &state, &log]
+            .iter()
+            .any(|path| path.to_str().is_none())
+        {
+            return Err("Launch agent paths must be UTF-8".into());
+        }
         print!("{}", render_launch_agent(&exe, &config, &state, &log, &cfg));
     } else {
         println!(

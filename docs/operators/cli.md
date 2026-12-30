@@ -120,10 +120,16 @@ If a nested repository appears in an enrolled folder, exclude its relative path 
 mesh sync exclusions "$SOURCE" --exclude cache --exclude tools/repo --runtime "$RUNTIME"
 ```
 
-Inspect the proposed paths and counts. Use the new preview ID and revision to confirm, or stop to leave the existing rules in place.
+Use the new preview ID to inspect all pages, including previously protected files.
 
 ```sh
-mesh sync enable --preview "$ID" --revision "$REV" --key update-exclusions --runtime "$RUNTIME"
+mesh sync details --preview "$ID" --runtime "$RUNTIME"
+```
+
+Check who will receive these files before approving access. Stop here to keep the current rules.
+
+```sh
+mesh sync enable --preview "$ID" --revision "$REV" --access --key update-exclusions --runtime "$RUNTIME"
 ```
 
 To preview removing every explicit exclusion, use `--clear` in place of all `--exclude` arguments. Removing an exclusion can include previously private files in the next save. Git metadata and ignored paths stay excluded. Adding an exclusion preserves earlier versions and copies already delivered.

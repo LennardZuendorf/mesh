@@ -214,3 +214,58 @@ async fn duplicate_decoded_paths_are_rejected_before_staging_any_file() {
     assert_eq!(after.proposed.len(), 1);
     assert!(after.proposed[0].contents.is_none());
 }
+
+#[tokio::test]
+async fn non_conflict_approvals_reject_a_proposal_without_queuing_work() {
+    for remote_history in [false, true] {
+        let f = Fixture::new();
+        let service = Activation::new(f.service.owner.clone(), f.service.provider.clone());
+        let id = enroll(&f, &service, "a").await;
+        let client = &f.ctx.client_id;
+        let owner = &service.enrollment.owner;
+        let file = record(owner, &id);
+        let mut review = saved_review(ReviewKind::Deletion, "deletion");
+        review.proposed.clear();
+        if remote_history {
+            review.preview = None;
+        }
+        review.revision = service.enrollment.registry().unwrap().revision;
+        let preview_id = digest((client, &review.nonce)).unwrap();
+        review.pages.insert(preview_id.clone(), usize::MAX);
+        {
+            let runner = owner.runner().await.unwrap();
+            pages::save(
+                &file,
+                &State {
+                    review: Some(review),
+                    ..State::default()
+                },
+                &runner,
+            )
+            .unwrap();
+        }
+        let decide = |proposal| {
+            request(
+                &service,
+                client,
+                Some(IdempotencyKey("accept".into())),
+                SyncCommand::Decide {
+                    source_id: id.clone(),
+                    preview_id: preview_id.clone(),
+                    decline: false,
+                    proposal,
+                    resolutions: vec![],
+                },
+            )
+        };
+        assert_eq!(
+            decide(Some("0".repeat(64))).await,
+            Err(BackupError::Invalid)
+        );
+        let unchanged = pages::load(&file).unwrap();
+        assert!(unchanged.approvals.is_empty() && unchanged.receipts.is_empty());
+        assert!(!service.refresh.lock().unwrap().contains(&id));
+        assert_eq!(decide(None).await.unwrap()["accepted"], true);
+        assert!(service.refresh.lock().unwrap().contains(&id));
+    }
+}

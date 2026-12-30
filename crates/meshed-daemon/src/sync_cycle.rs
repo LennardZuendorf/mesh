@@ -1158,7 +1158,7 @@ pub(crate) async fn request(
                     }
                     review.proposed = ordered.into_values().collect();
                 }
-            } else if !resolutions.is_empty() {
+            } else if staging || proposal.is_some() {
                 return Err(BackupError::Invalid);
             }
             if staging {

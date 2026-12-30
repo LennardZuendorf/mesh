@@ -106,10 +106,13 @@ pub(super) async fn inspect(
             if len > rules.byte_limit {
                 return Err(BackupError::Capacity);
             }
-            return Ok(
-                json!({"version":version,"base":p.base,"incoming":p.incoming,"local":p.local,
-                "contents":data,"length":len,"executable":proposal.executable}),
-            );
+            let mut result = json!({"version":version,"base":p.base,"incoming":p.incoming,"local":p.local,
+                "contents":data,"length":len,"executable":proposal.executable});
+            let next = byte_offset.saturating_add(65536);
+            if next < len {
+                result["next_byte_offset"] = json!(next);
+            }
+            return Ok(result);
         }
         return Err(BackupError::Stale);
     }

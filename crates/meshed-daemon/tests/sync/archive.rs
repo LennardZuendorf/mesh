@@ -128,3 +128,68 @@ async fn archive_fails_when_retained_policy_cannot_be_read() {
         Err(BackupError::Unverified)
     );
 }
+
+#[tokio::test]
+async fn archived_contents_continue_only_while_bytes_remain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let history = History::new(path.join("history"));
+    history.init().await.unwrap();
+    let folder = path.join("working");
+    std::fs::create_dir(&folder).unwrap();
+    let root = std::fs::File::open(folder).unwrap();
+    let rules = ScanPolicy::default();
+    let current = scan(&root, &rules).unwrap();
+    for size in [41, 65536, 131072, 131089] {
+        let expected = (0..size).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let mut state = archive(1);
+        let proposal = &mut state.archived[0].proposed[0];
+        if size > 65536 {
+            let file = path.join("proposal");
+            std::fs::write(&file, &expected).unwrap();
+            let hash = Sha256::digest(&expected)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            proposal.blob = Some(
+                history
+                    .stage_resolution(std::fs::File::open(file).unwrap(), &hash, rules.byte_limit)
+                    .await
+                    .unwrap(),
+            );
+        } else {
+            proposal.contents = Some(expected.clone());
+        }
+        let list = inspect(&state, &history, &current, &rules, &page(0, None))
+            .await
+            .unwrap();
+        let version = list["archives"][0]["version"].as_str().unwrap();
+        let mut received = Vec::new();
+        let mut offset = 0;
+        loop {
+            let cmd = SyncCommand::Inspect {
+                source_id: RootId("notes".into()),
+                path: Some(RelativePath::from_bytes(b"note-0")),
+                archived: true,
+                preview_id: Some(version.into()),
+                offset: 0,
+                byte_offset: offset,
+                tip: None,
+            };
+            let result = inspect(&state, &history, &current, &rules, &cmd)
+                .await
+                .unwrap();
+            assert_eq!(result["length"], size);
+            let chunk: Vec<u8> = serde_json::from_value(result["contents"].clone()).unwrap();
+            assert_eq!(chunk.len(), (size - received.len()).min(65536));
+            received.extend(chunk);
+            let Some(next) = result.get("next_byte_offset") else {
+                break;
+            };
+            assert!(received.len() < size);
+            offset = next.as_u64().unwrap();
+            assert_eq!(offset, received.len() as u64);
+        }
+        assert_eq!(received, expected);
+    }
+}

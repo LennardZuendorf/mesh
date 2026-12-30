@@ -1046,7 +1046,10 @@ fn human_preview(change: &Change, p: &Preview) -> Vec<String> {
         || p.history
         || matches!(
             change,
-            Change::Synchronize { .. } | Change::Upgrade { .. } | Change::Rebind { .. }
+            Change::Synchronize { .. }
+                | Change::Upgrade { .. }
+                | Change::Rebind { .. }
+                | Change::Exclusions { .. }
         )
     {
         lines.push(format!(
