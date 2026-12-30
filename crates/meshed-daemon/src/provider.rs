@@ -17,6 +17,16 @@ use std::{
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+mod app;
+mod container_gh;
+mod credentials;
+mod standard_git;
+mod transfer;
+pub(crate) use transfer::Transfer;
+
+pub use container_gh::login;
+pub use standard_git::credential_operation;
+
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +49,8 @@ pub struct Access {
 #[derive(Clone)]
 pub struct Provider {
     storage: PathBuf,
-    gh: PathBuf,
+    identity_root: PathBuf,
+    gh: Option<PathBuf>,
     ssh: PathBuf,
     git_exec_path: Option<PathBuf>,
     cancellation: CancellationToken,
@@ -59,6 +70,42 @@ fn absolute(path: &str) -> bool {
         && path[1..].split('/').all(|c| !matches!(c, "" | "." | ".."))
 }
 
+/// A label edit or token renewal can reuse the same grant. Changing a
+/// principal, session, signer or capability requires a new reviewed generation.
+pub(crate) fn replacing_grant(previous: &Profile, next: &Profile) -> Result<bool, BackupError> {
+    let Transport::Isolated { grant } = &next.transport else {
+        return if matches!(previous.transport, Transport::Isolated { .. }) {
+            Err(BackupError::Conflict)
+        } else {
+            Ok(false)
+        };
+    };
+    if previous.host != next.host
+        || previous.owner != next.owner
+        || previous.profile_id != next.profile_id
+    {
+        return Err(BackupError::Conflict);
+    }
+    match (&previous.account, &next.account) {
+        (Account::Github { owner_id: old, .. }, Account::Github { owner_id: new, .. })
+            if old == new => {}
+        (Account::Generic { .. }, Account::Generic { .. }) => {}
+        _ => return Err(BackupError::Conflict),
+    }
+    match &previous.transport {
+        Transport::Local => Err(BackupError::Conflict),
+        Transport::Isolated { grant: active }
+            if active == grant && previous.account == next.account =>
+        {
+            Ok(false)
+        }
+        Transport::Isolated { grant: active } if grant.generation <= active.generation => {
+            Err(BackupError::Conflict)
+        }
+        _ => Ok(true),
+    }
+}
+
 pub fn validate_profile(p: &Profile) -> Result<(), BackupError> {
     validate_input(p, false)
 }
@@ -67,6 +114,9 @@ fn validate_input(p: &Profile, discovery: bool) -> Result<(), BackupError> {
     let hostname = remote_hostname(&p.host).ok_or(BackupError::Invalid)?;
     if !component(&p.owner) || p.byte_limit == 0 || p.byte_limit != p.effective_byte_limit() {
         return Err(BackupError::Invalid);
+    }
+    if let Transport::Isolated { grant } = &p.transport {
+        return credentials::validate(p, grant, discovery);
     }
     match &p.transport {
         Transport::Ssh { agent } if !absolute(agent) || agent.contains(['$', '%', '"', '\\']) => {
@@ -109,9 +159,42 @@ pub(crate) fn repository_name<'a>(
         return Err(BackupError::Invalid);
     }
     match (&p.transport, remote.ssh_login, &p.account) {
-        (Transport::GithubCli | Transport::Https, None, _)
+        (
+            Transport::Isolated {
+                grant:
+                    Grant {
+                        git: GitIdentity::GithubHttps | GitIdentity::Https { .. },
+                        ..
+                    },
+            },
+            None,
+            _,
+        )
+        | (
+            Transport::Isolated {
+                grant:
+                    Grant {
+                        git: GitIdentity::Ssh { .. },
+                        ..
+                    },
+            },
+            Some("git"),
+            _,
+        )
+        | (Transport::GithubCli | Transport::Https, None, _)
         | (Transport::Ssh { .. }, Some("git"), _) => {}
-        (Transport::Ssh { .. }, Some(login), Account::Generic { name }) if name == login => {}
+        (
+            Transport::Ssh { .. }
+            | Transport::Isolated {
+                grant:
+                    Grant {
+                        git: GitIdentity::Ssh { .. },
+                        ..
+                    },
+            },
+            Some(login),
+            Account::Generic { name },
+        ) if name == login => {}
         _ => return Err(BackupError::Invalid),
     }
     // Generic Git paths can be filesystem paths. The reviewed binding
@@ -275,16 +358,8 @@ fn shell_quote(path: &Path) -> Result<String, BackupError> {
 }
 
 fn github_directory(context: Option<&str>) -> Result<PathBuf, BackupError> {
-    let variable = |key| {
-        std::env::var_os(key)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
     let dir = context
         .map(PathBuf::from)
-        .or_else(|| variable("GH_CONFIG_DIR"))
-        .or_else(|| variable("XDG_CONFIG_HOME").map(|d| d.join("gh")))
-        .or_else(|| variable("HOME").map(|d| d.join(".config/gh")))
         .filter(|d| d.is_absolute())
         .ok_or(BackupError::SignInRequired)?;
     let resolved = dir
@@ -294,16 +369,6 @@ fn github_directory(context: Option<&str>) -> Result<PathBuf, BackupError> {
         return Err(BackupError::SignInRequired);
     }
     Ok(resolved)
-}
-
-fn allow_secret_service(env: &mut Vec<(OsString, OsString)>) {
-    if cfg!(target_os = "linux") {
-        for key in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
-            if let Some(value) = std::env::var_os(key) {
-                env.push((key.into(), value));
-            }
-        }
-    }
 }
 
 fn github_environment(p: &Profile) -> Result<Vec<(OsString, OsString)>, BackupError> {
@@ -316,7 +381,7 @@ fn github_environment(p: &Profile) -> Result<Vec<(OsString, OsString)>, BackupEr
     if context.as_deref().is_some_and(|s| Path::new(s) != dir) {
         return Err(BackupError::SignInRequired);
     }
-    let mut env = vec![
+    let env = vec![
         ("GH_CONFIG_DIR".into(), dir.into_os_string()),
         ("GH_PROMPT_DISABLED".into(), "1".into()),
         ("GH_NO_UPDATE_NOTIFIER".into(), "1".into()),
@@ -324,24 +389,46 @@ fn github_environment(p: &Profile) -> Result<Vec<(OsString, OsString)>, BackupEr
         ("GH_PAGER".into(), "cat".into()),
         ("NO_COLOR".into(), "1".into()),
     ];
-    allow_secret_service(&mut env);
     Ok(env)
 }
 
 impl Provider {
     pub fn new(storage: &Path) -> Self {
-        let gh = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
-            .into_iter()
-            .map(Path::new)
-            .find(|p| p.is_file())
-            .unwrap_or(Path::new("/usr/bin/gh"));
-        Self::with_tools(storage, gh, Path::new("/usr/bin/ssh"))
+        Self {
+            storage: storage.into(),
+            identity_root: storage.into(),
+            gh: None,
+            ssh: "/usr/bin/ssh".into(),
+            git_exec_path: None,
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    // Keep v1 test adapters scoped to the reserved fixture domain. Neither
+    // profile data nor PATH can select an executable or a host login.
+    fn authorized(&self, p: &Profile) -> Result<(), BackupError> {
+        if matches!(p.transport, Transport::Local | Transport::Isolated { .. })
+            || (self.gh.is_some() && remote_hostname(&p.host) == Some("example.test"))
+        {
+            return Ok(());
+        }
+        Err(BackupError::SignInRequired)
+    }
+
+    pub(crate) fn can_create(&self, p: &Profile) -> bool {
+        self.authorized(p).is_ok()
+            && matches!(p.account, Account::Github { .. })
+            && match &p.transport {
+                Transport::Isolated { grant } => grant.create && grant.api.is_some(),
+                _ => self.gh.is_some(),
+            }
     }
 
     pub fn with_tools(storage: &Path, gh: &Path, ssh: &Path) -> Self {
         Self {
             storage: storage.into(),
-            gh: gh.into(),
+            identity_root: storage.into(),
+            gh: Some(gh.into()),
             ssh: ssh.into(),
             git_exec_path: None,
             cancellation: CancellationToken::new(),
@@ -353,6 +440,14 @@ impl Provider {
     pub fn with_git_exec_path(mut self, path: &Path) -> Self {
         self.git_exec_path = Some(path.to_owned());
         self
+    }
+
+    // Recovery may use explicitly selected signer storage. Keep all Git
+    // work in the new private session, even on a machine without a registry.
+    pub(crate) fn with_identity_root(mut self, root: &Path) -> Result<Self, BackupError> {
+        private_dir(root)?;
+        self.identity_root = root.to_path_buf();
+        Ok(self)
     }
 
     pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
@@ -368,10 +463,12 @@ impl Provider {
     }
 
     pub fn transport(&self, p: &Profile, location: &Location) -> Result<GitPolicy, BackupError> {
+        self.authorized(p)?;
         validate_location(p, location)?;
         let mut args = vec![];
         let mut env = vec![];
         let protocol = match &p.transport {
+            Transport::Isolated { grant } => return standard_git::policy(self, p, location, grant),
             Transport::Local => {
                 check_local_user(p)?;
                 local_repository(Path::new(&location.url))?;
@@ -382,7 +479,7 @@ impl Provider {
                     return Err(BackupError::Invalid);
                 };
                 env = github_environment(p)?;
-                let gh = shell_quote(&self.gh)?;
+                let gh = shell_quote(self.gh.as_deref().ok_or(BackupError::SignInRequired)?)?;
                 args.extend([
                     "-c".into(),
                     format!("credential.https://{}.username={login}", p.host).into(),
@@ -404,10 +501,11 @@ impl Provider {
                 } else {
                     "libsecret"
                 };
-                allow_secret_service(&mut env);
-                if let Some(path) = &self.git_exec_path {
-                    env.push(("GIT_EXEC_PATH".into(), path.into()));
-                }
+                let path = self
+                    .git_exec_path
+                    .as_ref()
+                    .ok_or(BackupError::SignInRequired)?;
+                env.push(("GIT_EXEC_PATH".into(), path.into()));
                 // Only Git talks to the existing store. Do not write, erase,
                 // or let the caller supply a command or a helper name.
                 let scope = format!("credential.https://{}", p.host);
@@ -435,6 +533,35 @@ impl Provider {
         Ok(GitPolicy { args, env })
     }
 
+    pub(crate) fn bound_policy(
+        &self,
+        p: &Profile,
+        b: &Binding,
+        id: Option<u64>,
+    ) -> Result<GitPolicy, BackupError> {
+        let mut policy = self.transport(p, &b.location)?;
+        if let Transport::Isolated {
+            grant:
+                Grant {
+                    git: GitIdentity::GithubHttps,
+                    ..
+                },
+        } = &p.transport
+        {
+            let id = id.ok_or(BackupError::Unverified)?;
+            policy
+                .env
+                .push(("MESH_REPO_ID".into(), id.to_string().into()));
+            policy.env.push((
+                "MESH_REVIEW".into(),
+                serde_json::to_string(&b.access)
+                    .map_err(|_| BackupError::Invalid)?
+                    .into(),
+            ));
+        }
+        Ok(policy)
+    }
+
     async fn refs(
         &self,
         p: &Profile,
@@ -452,12 +579,22 @@ impl Provider {
         } else {
             None
         };
+        let probe = Transfer::new(&self.storage).await?;
         let query = ["ls-remote".into(), "--".into(), location.url.clone().into()];
-        if p.transport == Transport::Https {
+        if matches!(
+            p.transport,
+            Transport::Https
+                | Transport::Isolated {
+                    grant: Grant {
+                        git: GitIdentity::Https { .. },
+                        ..
+                    }
+                }
+        ) {
             // A successful anonymous advertisement cannot prove authenticated
             // access. Require a challenge, then repeat with the selected helper.
             let anonymous = runner
-                .run(&self.storage, &query, TIMEOUT, None, &env, &ctx)
+                .run(&probe.path, &query, TIMEOUT, None, &env, &ctx)
                 .await
                 .map_err(|_| BackupError::Unavailable)?;
             if anonymous.status.success() {
@@ -469,9 +606,9 @@ impl Provider {
             }
         }
         args.extend(query);
-        let output = runner
-            .run(&self.storage, &args, TIMEOUT, None, &env, &ctx)
-            .await;
+        let output =
+            meshed_core::backup::transport::run_transport(&probe.path, &args, TIMEOUT, &env, &ctx)
+                .await;
         if let Some(identity) = identity {
             recheck_local(path, identity)?;
         }
@@ -505,7 +642,20 @@ impl Provider {
         else {
             return Err(BackupError::Invalid);
         };
-        let endpoint = if user_id == owner_id {
+        if !self.can_create(p) {
+            return Err(BackupError::AccessDenied);
+        }
+        let endpoint = if matches!(
+            p.transport,
+            Transport::Isolated {
+                grant: Grant {
+                    api: Some(GithubAuthority::App { .. }),
+                    ..
+                }
+            }
+        ) {
+            format!("/orgs/{}/repos", p.owner)
+        } else if user_id == owner_id {
             "/user/repos".into()
         } else {
             format!("/orgs/{}/repos", p.owner)
@@ -527,10 +677,20 @@ impl Provider {
         input: Option<&[u8]>,
     ) -> Result<Option<Value>, BackupError> {
         private_dir(&self.storage)?;
-        if !self.gh.is_absolute() {
+        self.authorized(p)?;
+        if let Transport::Isolated { grant } = &p.transport {
+            return match grant.api.as_ref().ok_or(BackupError::AccessDenied)? {
+                GithubAuthority::App { .. } => app::request(self, p, grant, endpoint, input).await,
+                GithubAuthority::Container { .. } => {
+                    container_gh::request(self, p, grant, endpoint, input).await
+                }
+            };
+        }
+        let gh = self.gh.as_deref().ok_or(BackupError::SignInRequired)?;
+        if !gh.is_absolute() {
             return Err(BackupError::Invalid);
         }
-        let mut cmd = Command::new(&self.gh);
+        let mut cmd = Command::new(gh);
         cmd.env_clear()
             .current_dir(&self.storage)
             .env("PATH", "/usr/bin:/bin")
@@ -551,6 +711,13 @@ impl Provider {
         let output = run_bounded(cmd, TIMEOUT, input, &self.context())
             .await
             .map_err(|_| BackupError::Unavailable)?;
+        Self::decode_response(&output, input.is_some())
+    }
+
+    fn decode_response(
+        output: &meshed_core::GitOutput,
+        created: bool,
+    ) -> Result<Option<Value>, BackupError> {
         let response = std::str::from_utf8(&output.stdout).map_err(|_| BackupError::Unverified)?;
         let (headers, body) = response
             .split_once("\r\n\r\n")
@@ -572,7 +739,7 @@ impl Provider {
             .unwrap_or_default()
             .split_ascii_whitespace();
         if !status.next().is_some_and(|s| s.starts_with("HTTP/"))
-            || (input.is_none()
+            || (!created
                 && headers.lines().any(|h| {
                     h.split_once(':')
                         .is_some_and(|(k, _)| k.eq_ignore_ascii_case("location"))
@@ -580,7 +747,7 @@ impl Provider {
         {
             return Err(BackupError::Unverified);
         }
-        let expected = if input.is_some() { "201" } else { "200" };
+        let expected = if created { "201" } else { "200" };
         match status.next() {
             Some(code) if code == expected && output.status.success() => {
                 serde_json::from_str::<StrictValue>(body)
@@ -599,8 +766,11 @@ impl Provider {
     /// or numeric identity is always a constraint, even on first discovery.
     pub async fn discover(&self, p: &Profile) -> Result<Profile, BackupError> {
         validate_input(p, true)?;
+        self.authorized(p)?;
         let mut selected = p.clone();
-        if let Account::Github { context, .. } = &mut selected.account {
+        if !matches!(p.transport, Transport::Isolated { .. })
+            && let Account::Github { context, .. } = &mut selected.account
+        {
             let dir = github_directory(context.as_deref())?;
             *context = Some(
                 dir.into_os_string()
@@ -627,6 +797,12 @@ impl Provider {
         p: &Profile,
         wrong_login: BackupError,
     ) -> Result<(Profile, Option<Value>), BackupError> {
+        self.authorized(p)?;
+        if let Transport::Isolated { grant } = &p.transport
+            && matches!(grant.api, Some(GithubAuthority::App { .. }))
+        {
+            return app::discover(self, p, grant).await;
+        }
         let mut profile = p.clone();
         let Account::Github {
             user_id,
@@ -642,6 +818,12 @@ impl Provider {
         };
         let user = self.get(p, "/user").await?.ok_or(BackupError::Unverified)?;
         let id = numeric_id(&user)?;
+        if let Transport::Isolated { grant } = &p.transport
+            && let Some(GithubAuthority::Container { account_id, .. }) = grant.api
+            && id != account_id
+        {
+            return Err(BackupError::IdentityMismatch);
+        }
         let actual = user["login"]
             .as_str()
             .filter(|s| component(s))
@@ -742,6 +924,7 @@ impl Provider {
         if let Some(l) = location {
             validate_location(p, l)?;
         }
+        self.authorized(p)?;
         let mut access = Access {
             user_id: None,
             owner: p.owner.clone(),
@@ -789,6 +972,7 @@ impl Provider {
         access.readers.push(p.owner.clone());
         access.incomplete = location.is_none();
         let mut members_have_access = false;
+        let organization = org.is_some();
         if let Some(org) = org {
             access.readers.push(login.clone());
             match org["default_repository_permission"].as_str() {
@@ -818,7 +1002,16 @@ impl Provider {
             if numeric_id(&repo["owner"])? != owner_id || repo["owner"]["login"] != p.owner {
                 return Err(BackupError::IdentityMismatch);
             }
-            let field = if p.transport == Transport::GithubCli {
+            let field = if matches!(
+                p.transport,
+                Transport::GithubCli
+                    | Transport::Isolated {
+                        grant: Grant {
+                            git: GitIdentity::GithubHttps,
+                            ..
+                        }
+                    }
+            ) {
                 "clone_url"
             } else {
                 "ssh_url"
@@ -841,7 +1034,7 @@ impl Provider {
             };
             self.reader_page(p, &collaborators, false, &mut access)
                 .await?;
-            if user_id != owner_id {
+            if organization {
                 self.reader_page(p, &format!("{endpoint}/teams"), true, &mut access)
                     .await?;
             }

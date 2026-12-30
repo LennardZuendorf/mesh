@@ -183,74 +183,47 @@ is built from source on a Mac.
 
 ## Data Mesh
 
-Choose a destination once, then add a folder or the root of a repository.
-For example, Notes and Projects can use the same GitHub account. Each gets
-its own private repository, history and verification records. Mesh saves
-changes locally while offline and sends them to the primary and any copies
-when it can reach them.
+The development build syncs ordinary folders with Git branches. An edit
+pushed from another clone can arrive through the primary or any copy. Mesh
+keeps Git metadata outside the folder. It saves pending work locally, fetches
+every branch, integrates the selected tips in order and verifies each remote.
+Deletions and conflicts wait for [review](docs/operators/folder-backup.md#review-incoming-changes).
 
-<p align="center">
-  <img src="docs/assets/backup.svg" width="520" alt="Mesh saves working files locally even while offline, then sends each version to the primary and any copies. It verifies each destination separately.">
-</p>
+**Development build only.** Existing Git repositories keep their installed
+writer until the [release and handoff checks](docs/spec/plan.md#verification-and-release-gates)
+pass. Use `mesh destination setup` for guided GitHub setup. Real-account acceptance is pending.
 
-Mesh never runs `git init` in an ordinary folder or adds a `.git` directory there.
-For a repository, Mesh reads working files, including uncommitted changes,
-and leaves the index, branches and remotes alone. To merge incoming changes,
-configure [repository sync](#configuration) separately. Keep each source under
-one writer.
+[Build from source](#build-from-source) and [start the local daemon](docs/operators/folder-backup.md#start-a-local-daemon).
+Use an isolated account for this disposable example. Keep `RUNTIME` set in
+the client shell. Choose a new key for each change.
 
-> [!IMPORTANT]
-> **Development build only.** The first Data Mesh release requires the
-> [GitHub identity wizard](docs/spec/design.md#github-setup-wizard) and folder
-> backup to pass [verification together](docs/spec/plan.md#verification-and-release-gates).
-> The wizard will support a GitHub App, a dedicated GitHub CLI account or a
-> dedicated SSH key. The example below uses an existing GitHub CLI sign-in.
-
-[Build from source](#build-from-source) and [start a local daemon](docs/operators/folder-backup.md#start-a-local-daemon).
-Use an isolated test account and a disposable folder. Keep `RUNTIME` set in
-the client shell. Enabling backup can create private GitHub repositories
-and upload files. Use real data only after separate approval.
-
-**1. Choose a destination.** Replace `alex` with the GitHub owner. To select a
-different sign-in, pass `--context` with the absolute path of an existing
-GitHub CLI configuration directory. Mesh stores an account reference.
-Keep credentials in the secure store and the GitHub CLI configuration
-directory outside all enrolled folders.
+**1. Create a test location and preview its profile.**
 
 ```sh
-mesh destination preview home --owner alex --runtime "$RUNTIME"
-```
-
-Check the account, owner and file limit. Set `ID` and `REV` to the preview ID
-and revision. Give each new change a unique retry key.
-
-```sh
-mesh destination apply --preview "$ID" --revision "$REV" --key add-home --runtime "$RUNTIME"
-```
-
-**2. Preview the source.** Create a disposable Notes folder and exclude its
-cache. Use `--copy` for each additional destination you have configured.
-
-```sh
+umask 077
 trial=$(cd "$(mktemp -d)" && pwd -P) || exit 1
-mkdir -p "$trial/Notes/cache"
-echo "hello" > "$trial/Notes/note.md"
-mesh backup preview "$trial/Notes" --primary home --exclude cache --runtime "$RUNTIME"
+git init --bare -b main "$trial/notes.git"
+mkdir "$trial/Notes"
+echo hello > "$trial/Notes/note.md"
+mesh destination preview disk --local --runtime "$RUNTIME"
 ```
 
-Update `ID` and `REV` from the **folder preview**. Review the storage locations,
-readers, exclusions and held files. Stop here to cancel.
+Set `ID` and `REV` to the preview ID and revision. Inspect the account
+and confirm that only your test user has access.
 
 ```sh
-mesh backup details --preview "$ID" --runtime "$RUNTIME"
+mesh destination apply --preview "$ID" --revision "$REV" --key add-disk --runtime "$RUNTIME"
+mesh sync preview "$trial/Notes" --primary "disk=$trial/notes.git" --reviewed-access --runtime "$RUNTIME"
 ```
 
-**3. Enable backup.** The provider and anyone with access can read the files.
-Adding a copy shares retained history, including files you have since deleted.
+**2. Review the folder preview.** Update `ID` and `REV` from that preview.
+Check paths, exclusions, readers and the proposed branch. Stop here to cancel.
+Enabling sync allows incoming changes to modify this folder.
 
 ```sh
-mesh backup enable --preview "$ID" --revision "$REV" --key add-notes --access --runtime "$RUNTIME"
-mesh backup list --runtime "$RUNTIME"
+mesh sync details --preview "$ID" --runtime "$RUNTIME"
+mesh sync enable --preview "$ID" --revision "$REV" --key add-notes --access --runtime "$RUNTIME"
+mesh sync list --runtime "$RUNTIME"
 ```
 
 Use the listed source ID as `SOURCE`. Review [capture limits](docs/operators/folder-backup.md#capture-limits)
@@ -262,7 +235,7 @@ Check for issues, then inspect a snapshot or watch for updates. Press Ctrl-C
 to stop watching before opening the terminal dashboard.
 
 ```sh
-mesh backup issues "$SOURCE" --runtime "$RUNTIME"
+mesh sync issues "$SOURCE" --runtime "$RUNTIME"
 mesh status show --runtime "$RUNTIME"
 mesh status watch --runtime "$RUNTIME"
 mesh tui --runtime "$RUNTIME"
@@ -270,8 +243,8 @@ mesh tui --runtime "$RUNTIME"
 
 Compare the local version with the last version Mesh verified at each location.
 A copy can be current while the primary is waiting for access. If a sign-in
-expires or is revoked, reconnect the same account. Local saves and healthy
-copies can continue. Closing the dashboard leaves the daemon running.
+expires or is revoked, restore the reviewed grant. Pending changes stay
+local until every required branch can be fetched. Closing the dashboard leaves the daemon running.
 
 ### Restore
 
@@ -279,9 +252,9 @@ Choose a full version ID from the history as `VERSION`. Compare it first,
 then extract into a new directory outside any enrolled folder.
 
 ```sh
-mesh backup history "$SOURCE" --runtime "$RUNTIME"
-mesh backup compare "$SOURCE" --other "$VERSION" --runtime "$RUNTIME"
-mesh backup restore "$SOURCE" --version "$VERSION" --to "$trial/Notes-restored" --key restore-notes --runtime "$RUNTIME"
+mesh sync history "$SOURCE" --runtime "$RUNTIME"
+mesh sync compare "$SOURCE" --other "$VERSION" --runtime "$RUNTIME"
+mesh sync restore "$SOURCE" --version "$VERSION" --to "$trial/Notes-restored" --key restore-notes --runtime "$RUNTIME"
 ```
 
 Keep a [recovery record](docs/operators/folder-backup.md#prepare-for-device-loss)
@@ -298,7 +271,15 @@ extensions to Data Mesh. Each will require separate permission.
 ## Build from source
 
 Use the [pinned Rust toolchain](rust-toolchain.toml) and `/usr/bin/git`.
-From the repository root, build the matching `mesh`, `meshed-daemon` and
+On macOS, build the [menu bar frontend](packaging/macos/README.md) first.
+Cargo embeds these files when it builds the workspace.
+
+```sh
+npm --prefix crates/meshed-menu-bar/ui ci --ignore-scripts
+npm --prefix crates/meshed-menu-bar/ui run build
+```
+
+From the repository root, build the matching `mesh`, `mesh-identity`, `meshed-daemon` and
 `meshed` binaries and check the command list.
 
 ```sh

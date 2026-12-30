@@ -265,3 +265,58 @@ fn startup_requires_matching_registry_and_shared_state() {
     wrong.registry = dir.path().join("different.json");
     assert!(wrong.check_startup().is_err());
 }
+
+#[test]
+fn ownership_is_checked_after_the_previous_lock_is_released_and_on_recheck() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, owner, claim) = setup();
+    fs::set_permissions(&owner.state, fs::Permissions::from_mode(0o700)).unwrap();
+    let other = dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    configure(dir.path(), &other);
+    let runner = acquire_lock(&owner.state.join("runner.lock"))
+        .unwrap()
+        .unwrap();
+    owner.publish(&runner, 1, vec![claim.clone()]).unwrap();
+    let worker = owner.admit(&runner, &claim).unwrap();
+    worker.recheck().unwrap();
+    owner.publish(&runner, 2, vec![claim.clone()]).unwrap();
+    assert!(worker.recheck().is_err());
+    drop(worker);
+    let competitor = identify("another-owner", &claim.root).unwrap();
+    assert!(owner.admit(&runner, &competitor).is_err());
+    let worker = owner.admit(&runner, &claim).unwrap();
+    configure(dir.path(), &claim.root);
+    assert!(worker.recheck().is_err());
+}
+
+#[test]
+fn changing_worktree_pointer_under_the_same_common_directory_invalidates_a_permit() {
+    let (dir, owner, claim) = setup();
+    let repo = dir.path().join("repo");
+    init(dir.path(), &["repo"]);
+    let other = dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    configure(dir.path(), &other);
+    for name in ["one", "two"] {
+        let git = repo.join(".git/worktrees").join(name);
+        fs::create_dir_all(&git).unwrap();
+        fs::write(git.join("HEAD"), format!("ref: refs/heads/{name}\n")).unwrap();
+        fs::write(git.join("commondir"), "../..\n").unwrap();
+    }
+    let point = |name: &str| {
+        fs::write(
+            claim.root.join(".git"),
+            format!("gitdir: ../repo/.git/worktrees/{name}\n"),
+        )
+        .unwrap()
+    };
+    point("one");
+    let linked = identify("notes", &claim.root).unwrap();
+    let runner = acquire_lock(&owner.state.join("runner.lock"))
+        .unwrap()
+        .unwrap();
+    let worker = owner.admit(&runner, &linked).unwrap();
+    point("two");
+    assert!(worker.recheck().is_err());
+}

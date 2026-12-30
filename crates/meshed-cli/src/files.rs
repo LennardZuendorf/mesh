@@ -130,15 +130,18 @@ pub(crate) enum Recovery {
         /// Saved recovery record. Without one select a Mesh branch explicitly
         #[arg(required_unless_present = "branch")]
         record: Option<PathBuf>,
-        /// Exact device branch refs/heads/mesh-device
+        /// Exact branch refs/heads/mesh-device or refs/heads/main
         #[arg(long, conflicts_with = "record", requires = "allow_unknown")]
         branch: Option<String>,
-        /// Existing GitHub CLI configuration directory on this machine
-        #[arg(long, conflicts_with = "account")]
-        context: Option<String>,
-        /// Existing SSH agent socket on this machine
+        /// Mesh grant references for this machine. Required for remote extraction
         #[arg(long)]
-        ssh_agent: Option<String>,
+        grant_file: Option<PathBuf>,
+        /// Private parent directory of identities/ for an App signer or SSH key
+        #[arg(long, requires = "grant_file")]
+        identity_root: Option<PathBuf>,
+        /// Mesh profile ID when recovering without a record. Defaults to recovery
+        #[arg(long, requires_all=["branch","grant_file"])]
+        profile: Option<String>,
         /// Reviewed generic HTTPS or SSH account when recovering without a record
         #[arg(long, requires = "branch")]
         account: Option<String>,
@@ -270,8 +273,9 @@ impl Files {
             Self::Recovery(Recovery::Extract {
                 record,
                 branch,
-                context,
-                ssh_agent,
+                grant_file,
+                identity_root,
+                profile,
                 account,
                 location,
                 to,
@@ -291,11 +295,15 @@ impl Files {
                     "--location".into(),
                     location.into(),
                 ]);
-                for (flag, value) in [
-                    ("--context", context),
-                    ("--ssh-agent", ssh_agent),
-                    ("--account", account),
+                for (flag, path) in [
+                    ("--grant-file", grant_file),
+                    ("--identity-root", identity_root),
                 ] {
+                    if let Some(path) = path {
+                        args.extend([OsString::from(flag), path.into_os_string()]);
+                    }
+                }
+                for (flag, value) in [("--profile", profile), ("--account", account)] {
                     if let Some(value) = value {
                         args.extend([OsString::from(flag), value.into()]);
                     }
@@ -339,7 +347,11 @@ fn field(value: &Value) -> Result<String, Failure> {
 
 fn version(v: &Value) -> Result<String, Failure> {
     use time::OffsetDateTime;
-    let commit = field(&v["commit"])?;
+    let commit = if v["pending"].is_string() {
+        format!("Pending save {}", field(&v["pending"])?)
+    } else {
+        field(&v["commit"])?
+    };
     let timestamp = v["time"].as_i64().ok_or_else(Failure::protocol)?;
     let saved = OffsetDateTime::from_unix_timestamp(timestamp).map_err(|_| Failure::protocol())?;
     let age = crate::status::age(saved, OffsetDateTime::now_utc());
@@ -549,6 +561,22 @@ pub(crate) async fn recover(args: &[OsString]) -> Result<Record, Failure> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pending_issues_report_the_capture_without_inventing_a_commit() {
+        let version = "c".repeat(64);
+        let report = render(json!({
+            "source":"notes", "location":"local", "revision":1,
+            "version":{"pending":version, "time":1600000000},
+            "result":{"held":1,"excluded":0,"entries":[
+                {"path":{"utf8":{"path":"draft"}},"reason":"oversized","held":true}
+            ]}
+        }))
+        .unwrap();
+        assert!(report.human.contains(&format!("Pending save {version}")));
+        assert!(report.human.contains("Held · oversized · draft"));
+        assert!(report.data["version"]["commit"].is_null());
+    }
 
     #[test]
     fn large_file_revisions_and_recovery_ids_are_decimal_strings_after_rendering() {

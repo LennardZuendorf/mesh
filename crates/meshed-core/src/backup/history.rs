@@ -1,7 +1,14 @@
 //! Device-local file history. The caller owns the source and runner leases.
 //! Only private files, explicitly addressed Git storage and immutable IDs reach Git.
+mod bootstrap;
 mod distinct;
+mod exclusions;
 mod held;
+mod local;
+mod preview;
+pub use preview::IncomingChange;
+mod exchange;
+mod transaction;
 use super::scan::{Inventory, Reason, reserved_git_name};
 use crate::{GitRunner, OperationContext, OperationId, ProcessGitRunner};
 pub(super) use distinct::Distinct;
@@ -55,7 +62,10 @@ pub struct Exposure<P = Vec<Vec<u8>>> {
     pub paths: P,
 }
 
+type Observations = Vec<(String, Option<String>)>;
+
 pub struct History {
+    observations: Option<Observations>,
     path: PathBuf,
     context: OperationContext,
 }
@@ -94,6 +104,7 @@ fn strict_fsck(tree: &str) -> [&str; 6] {
 impl History {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
+            observations: None,
             path: path.into(),
             context: OperationContext {
                 operation_id: OperationId("backup-history".into()),
@@ -143,7 +154,7 @@ impl History {
         self.run(args, None, None).await
     }
 
-    pub(super) async fn tree_rows(
+    pub(crate) async fn tree_rows(
         &self,
         args: &[&str],
     ) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>> + Send + use<>> {
@@ -340,7 +351,17 @@ impl History {
         Ok(true)
     }
 
-    pub async fn capture(&self, root: &File, inventory: &Inventory) -> Result<Save, HistoryError> {
+    /// Store a recoverable working tree without committing or moving HEAD.
+    /// The private tree ref keeps pending bytes reachable across outages.
+    pub async fn pending(&self, root: &File, inventory: &Inventory) -> io::Result<Save> {
+        let save = self.candidate(root, inventory).await?;
+        let name = format!("refs/mesh/pending/{}", save.tree);
+        self.git(&["update-ref", "--no-deref", &name, &save.tree])
+            .await?;
+        Ok(save)
+    }
+
+    pub(crate) async fn candidate(&self, root: &File, inventory: &Inventory) -> io::Result<Save> {
         let previous = self.tip().await?;
         let work = tempfile::tempdir_in(&self.path)?;
         let index = work.path().join("index");
@@ -393,7 +414,7 @@ impl History {
                 reason: reason.as_str().into(),
             })?;
         }
-        let held = held.finish()?;
+        let held = held.finish()?.bind(inventory)?;
         if !held.is_empty()
             && let Some(parent) = previous.as_deref()
         {
@@ -423,7 +444,7 @@ impl History {
             if prior == tree {
                 inventory.recheck(root)?;
                 return Ok(Save {
-                    commit: parent.clone(),
+                    commit: String::new(),
                     tree,
                     time,
                     changed: false,
@@ -437,20 +458,69 @@ impl History {
         super::read::HistoryReader::new(&self.path)
             .objects(&tree)
             .await?;
-        let mut args = vec!["commit-tree", &tree, "-m", "Save files"];
-        if let Some(parent) = previous.as_deref() {
-            args.extend(["-p", parent]);
+        inventory.recheck(root)?;
+        Ok(Save {
+            commit: String::new(),
+            tree,
+            time: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_secs(),
+            changed: true,
+            held,
+        })
+    }
+
+    pub async fn capture(&self, root: &File, inventory: &Inventory) -> Result<Save, HistoryError> {
+        self.check_transaction()?;
+        self.require_recovered()?;
+        let previous = self.tip().await?;
+        let index = self.checked_index(previous.as_deref()).await?;
+        let pending = self.candidate(root, inventory).await?;
+        let bootstrap = previous.is_none() && self.observations.is_some();
+        if bootstrap {
+            self.begin_bootstrap(inventory, &pending, &[], &pending.tree)
+                .await?;
         }
-        let commit = object_id(&self.git(&args).await?)?;
+        let Save {
+            tree,
+            held,
+            changed,
+            time,
+            ..
+        } = pending;
+        if self.tip().await? != previous {
+            return Err(invalid());
+        }
+        if !changed {
+            return Ok(Save {
+                commit: previous.ok_or_else(invalid)?,
+                tree,
+                time,
+                changed,
+                held,
+            });
+        }
+        let commit = if bootstrap {
+            inventory.recheck(root)?;
+            self.commit_result(&tree, EMPTY, None).await?
+        } else {
+            let mut args = vec!["commit-tree", &tree, "-m", "Save files"];
+            if let Some(parent) = previous.as_deref() {
+                args.extend(["-p", parent]);
+            }
+            object_id(&self.git(&args).await?)?
+        };
         let (_, time) = self.commit_info(&commit).await?;
         inventory.recheck(root)?;
-        self.git(&[
-            "update-ref",
-            "--no-deref",
-            DEVICE_REF,
-            &commit,
+        self.advance(
+            root,
             previous.as_deref().unwrap_or(EMPTY),
-        ])
+            &commit,
+            &tree,
+            index,
+            || inventory.recheck(root),
+        )
         .await?;
         Ok(Save {
             commit,
@@ -486,38 +556,40 @@ impl History {
         mut visit: impl FnMut(Vec<u8>) -> io::Result<()>,
     ) -> Result<Exposure<usize>, HistoryError> {
         self.check().await?;
-        let mut next = Some(oid(tip)?.to_owned());
         let mut objects = Distinct::default();
         let mut commits = Distinct::default();
         let mut roots = Distinct::default();
         let mut paths = Distinct::default();
         let mut first = String::new();
-        while let Some(commit) = next.take() {
-            // Device history is linear. Resume the next page from the immutable
-            // parent so a concurrent save cannot move any page boundary.
-            let page = self
-                .git(&["log", "--max-count=256", "--format=%H %T %P", &commit])
+        // A pinned topological traversal includes every merge parent.
+        // Bound each response even for long-lived sources.
+        let mut offset = 0usize;
+        loop {
+            let data = self
+                .git(&[
+                    "log",
+                    "--topo-order",
+                    "--format=%H %T",
+                    "--max-count=512",
+                    &format!("--skip={offset}"),
+                    oid(tip)?,
+                ])
                 .await?;
-            if page.is_empty() {
-                return Err(invalid());
-            }
-            for line in text(&page)?.lines() {
-                let mut fields = line.split(' ');
-                let id = oid(fields.next().ok_or_else(invalid)?)?;
-                let tree = oid(fields.next().ok_or_else(invalid)?)?;
-                next = match fields.next() {
-                    Some("") => None,
-                    Some(parent) => Some(oid(parent)?.to_owned()),
-                    None => return Err(invalid()),
-                };
-                if fields.next().is_some() {
-                    return Err(invalid());
-                }
-                commits.insert(id.as_bytes())?;
+            let page = text(&data)?;
+            for line in page.lines() {
+                let (id, tree) = line.split_once(' ').ok_or_else(invalid)?;
+                commits.insert(oid(id)?.as_bytes())?;
                 objects.insert(id.as_bytes())?;
                 first = id.to_owned();
-                roots.insert(tree.as_bytes())?;
+                roots.insert(oid(tree)?.as_bytes())?;
             }
+            if page.lines().count() < 512 {
+                break;
+            }
+            offset = offset.checked_add(512).ok_or_else(invalid)?;
+        }
+        if first.is_empty() {
+            return Err(invalid());
         }
         commits.ensure_unique()?;
         // A subtree seen in a newer version may once have been the root.

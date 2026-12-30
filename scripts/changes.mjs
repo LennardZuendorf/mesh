@@ -34,7 +34,7 @@ const RULES = [
   // Mesh.app links the core, client and protocol. The CLI and daemon run together in the integration tests.
   [/^crates\/meshed-cli\/src\//, ['rust', 'parity', 'headless']],
   [/^crates\/meshed-daemon\/src\//, ['rust', 'headless']],
-  [/^crates\/meshed-(core|client|protocol)\/src\//, ['rust', 'parity', 'headless', 'app']],
+  [/^crates\/meshed-(core|config|client|protocol)\/src\//, ['rust', 'parity', 'headless', 'app']],
   [/^crates\/meshed-menu-bar\/(src|icons|capabilities)\//, ['rust', 'app']],
 ];
 

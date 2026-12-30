@@ -183,7 +183,22 @@ async fn ignored_survives_subtree() {
     )
     .await
     .unwrap();
-    assert_eq!(phases.len(), 6);
+    assert_eq!(
+        phases
+            .iter()
+            .map(|p| (p.index, p.phase.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "prepared"),
+            (0, "applied"),
+            (1, "prepared"),
+            (1, "displaced"),
+            (1, "applied"),
+            (2, "prepared"),
+            (2, "displaced"),
+            (2, "applied")
+        ]
+    );
     assert_eq!(fs::read(f.root.join("dir/create")).unwrap(), b"old file");
     assert!(!f.root.join("dir/remove").exists());
     assert_eq!(fs::read(f.root.join("dir/restore")).unwrap(), b"original");
@@ -294,8 +309,9 @@ async fn late_editor_survives() {
     .await;
     assert!(result.is_err());
     assert_eq!(phases, ["prepared", "conflict"]);
-    assert_eq!(fs::read(&path).unwrap(), b"selected");
-    assert_eq!(fs::read(f.out.join("0")).unwrap(), b"editor bytes");
+    assert_eq!(fs::read(&path).unwrap(), b"editor bytes");
+    assert_eq!(fs::read(f.out.join("new-0")).unwrap(), b"selected");
+    assert!(!f.out.join("0").exists());
 }
 
 #[tokio::test]
@@ -512,4 +528,132 @@ async fn extraction_rechecks_output_after_staging_before_publication() {
     assert!(result.is_err());
     assert!(!f.out.exists());
     assert_eq!(calls, 2);
+}
+
+#[tokio::test]
+async fn in_place_displacement_checks_the_actual_inode_and_bytes_before_installing() {
+    use std::{cell::Cell, os::unix::fs::MetadataExt};
+    for replace in [true, false] {
+        let f = Fixture::new().await;
+        let path = f.root.join("file");
+        fs::write(&path, "selected").unwrap();
+        let first = f.save().await;
+        fs::write(&path, "pending").unwrap();
+        let tree = f.read(&first).await;
+        let inventory = f.inventory();
+        let plan = preview_in_place(&tree, &f.fd, &inventory, None)
+            .await
+            .unwrap();
+        let competing = f.private.join("competing");
+        fs::write(&competing, "pending").unwrap();
+        let moved = Cell::new(None);
+        let mut phases = Vec::new();
+        let result = apply_in_place(
+            &tree,
+            &f.fd,
+            &inventory,
+            &plan,
+            &f.out,
+            || {
+                // Land after the last content check, immediately before the move.
+                if moved.get().is_none() {
+                    if replace {
+                        fs::rename(&competing, &path)?;
+                    } else {
+                        fs::write(&path, "editor")?;
+                    }
+                    moved.set(Some(fs::metadata(&path)?.ino()));
+                }
+                Ok(())
+            },
+            |progress| {
+                phases.push(progress.phase.clone());
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(phases, ["prepared", "displaced", "conflict"]);
+        assert!(!path.exists());
+        assert_eq!(
+            fs::metadata(f.out.join("0")).unwrap().ino(),
+            moved.get().unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(f.out.join("0")).unwrap(),
+            if replace { "pending" } else { "editor" }
+        );
+        assert_eq!(fs::read(f.out.join("new-0")).unwrap(), b"selected");
+    }
+}
+
+#[tokio::test]
+async fn in_place_displacement_never_clobbers_a_recreated_destination() {
+    let f = Fixture::new().await;
+    let path = f.root.join("file");
+    fs::write(&path, "selected").unwrap();
+    let first = f.save().await;
+    fs::write(&path, "pending").unwrap();
+    let tree = f.read(&first).await;
+    let inventory = f.inventory();
+    let plan = preview_in_place(&tree, &f.fd, &inventory, None)
+        .await
+        .unwrap();
+    let result = apply_in_place(
+        &tree,
+        &f.fd,
+        &inventory,
+        &plan,
+        &f.out,
+        || Ok(()),
+        |p| {
+            if p.phase == "displaced" {
+                assert!(!path.exists());
+                fs::write(&path, "editor")?;
+            }
+            Ok(())
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(fs::read(path).unwrap(), b"editor");
+    assert_eq!(fs::read(f.out.join("0")).unwrap(), b"pending");
+    assert_eq!(fs::read(f.out.join("new-0")).unwrap(), b"selected");
+}
+
+#[tokio::test]
+async fn in_place_restore_rejects_replaced_parent_even_if_file_identity_survives() {
+    let f = Fixture::new().await;
+    let dir = f.root.join("dir");
+    let file = dir.join("note");
+    fs::create_dir(&dir).unwrap();
+    fs::write(&file, "selected").unwrap();
+    let first = f.save().await;
+    fs::write(&file, "pending").unwrap();
+    let tree = f.read(&first).await;
+    let plan = preview_in_place(&tree, &f.fd, &f.inventory(), None)
+        .await
+        .unwrap();
+    let former = dir.with_file_name("former");
+    fs::rename(&dir, &former).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::rename(former.join("note"), &file).unwrap();
+    let inventory = f.inventory();
+    let reviewed_again = preview_in_place(&tree, &f.fd, &inventory, None)
+        .await
+        .unwrap();
+    assert_ne!(plan, reviewed_again);
+    let result = apply_in_place(
+        &tree,
+        &f.fd,
+        &inventory,
+        &plan,
+        &f.out,
+        || Ok(()),
+        |_| Ok(()),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(fs::read(file).unwrap(), b"pending");
+    assert!(!f.out.exists());
 }

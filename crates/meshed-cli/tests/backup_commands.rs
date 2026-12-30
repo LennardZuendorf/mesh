@@ -36,7 +36,7 @@ async fn preview_then_enable() {
     let mut request = p.request().await;
     assert!(request.frame.idempotency_key.is_none());
     let command = request.command();
-    let add = &command["backup"]["preview"]["add"];
+    let add = &command["backup"]["preview"]["synchronize"];
     assert_eq!(add["path"], "/fixture/Notes");
     assert_eq!(add["label"], "Notes");
     assert_eq!(add["destinations"][0]["role"], "primary");
@@ -79,7 +79,7 @@ async fn no_implicit_sync() {
     ]);
     let mut request = p.request().await;
     assert_eq!(
-        request.command()["backup"]["preview"]["add"]["path"],
+        request.command()["backup"]["preview"]["synchronize"]["path"],
         path.to_str().unwrap()
     );
     request.ok(json!({"backup":{"error":"conflict"}})).await;
@@ -251,7 +251,7 @@ async fn preview_preserves_explicit_ssh_login_port_and_reviewed_location() {
     ]);
     let mut request = peer.request().await;
     let command = request.command();
-    let destinations = &command["backup"]["preview"]["add"]["destinations"];
+    let destinations = &command["backup"]["preview"]["synchronize"]["destinations"];
     assert_eq!(
         destinations[0]["location"]["url"],
         "ssh://backup@archive.example:2222/srv/repos/notes.git"

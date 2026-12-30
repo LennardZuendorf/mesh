@@ -608,6 +608,9 @@ pub(crate) fn project_backup_counts(
             Some(a) if a.phase == Phase::Failed || a.reason.is_some() => {
                 blocked = true;
                 let reason = match a.reason {
+                    Some(BackupError::BranchMissing | BackupError::BranchRewritten) => {
+                        "inspection required"
+                    }
                     Some(
                         BackupError::SignInRequired
                         | BackupError::AccessDenied
@@ -673,6 +676,8 @@ pub(crate) fn project_backup_counts(
         state,
         destinations,
         backup: Some(BackupStatus {
+            sync: (source.mode == SourceMode::Sync).then_some(SyncStatus::Idle),
+            pending_save: None,
             label: source.label.clone(),
             commit: save.map(|s| s.commit.clone()),
             saved_at: save.map(|s| s.time),

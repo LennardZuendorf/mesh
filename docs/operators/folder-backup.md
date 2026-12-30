@@ -1,11 +1,14 @@
-# Data Mesh — Save and restore files
+# Data Mesh — Sync folders and recover files
 
-Add a folder or a repository’s working files to your Data Mesh with
-`mesh backup`. Mesh keeps a version history on this computer and sends each
-save to a primary location and any copies. You can reuse the same settings
-for several folders. Each folder gets a separate storage location, history and
-verification record. File backup never pulls incoming changes into your files.
-Adding a source does not enable two-way Git sync, File MCP or File Bridge.
+Use `mesh sync` for two-way synchronization. Ordinary folders keep Git metadata
+in private daemon storage. Every selected branch can supply incoming changes.
+Mesh checks the primary first, then the copies in the reviewed order. New
+locations use `refs/heads/main`. Use `mesh sync upgrade "$SOURCE" --runtime "$RUNTIME"`
+to preview bidirectional consent for a previously enrolled folder. Review
+and enable the preview with the requested access and history confirmations.
+The original branch, including `refs/heads/mesh-device`, stays in use.
+Profiles that use device logins need an isolated grant first. Existing Git
+repositories and folders with separate Git histories require a later handoff.
 
 This guide covers the development build. The published v0.2.1 CLI handles
 [repository sync](operations.md). Keep the first installation, real enrollment
@@ -46,12 +49,9 @@ paths and foreground command to restart. Keep the runtime private. It contains
 the socket, local authentication material, status and operation receipts.
 The state directory holds source claims, private history and restore journals.
 
-The daemon looks for GitHub CLI in the standard Homebrew and system locations.
-For another installation, the person starting the backup writer can specify
-`--github-cli /absolute/path/to/gh`. Use the real executable path in a trusted
-directory outside every source. The daemon checks the path and permissions
-at startup. A destination cannot select an executable. Standalone recovery
-uses the standard locations.
+Keep the matching `mesh-identity` helper alongside the daemon. Use explicit
+[grant references](cli.md#choose-a-destination-once) for network storage.
+Keep all identity material outside enrolled sources.
 
 **If version 1 sync exists**, use `--v1-config /absolute/path/repos.json`
 instead of `--no-v1`. Every writer must understand the shared ownership checks
@@ -62,31 +62,26 @@ does not transfer ownership or change the version 1 schedule.
 
 ## Choose a destination and folder
 
-Follow the [worked example](../../README.md#folder-backup) or the
-[CLI guide](cli.md#choose-a-destination-once) for the full options. For GitHub,
-use an existing GitHub CLI sign-in. Mesh uses `gh api` to check the signed-in
-account and the owner. Use `--context` to select an existing absolute GitHub
-CLI configuration directory. Otherwise Mesh checks the daemon's environment
-in order, using `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/gh` or `$HOME/.config/gh`.
-The first configured location must exist. Mesh saves its resolved path with
-the account. Check both in the preview. On Linux, start the daemon in the
-signed-in user's desktop session if GitHub CLI uses Secret Service. Never
-supply a token or put credentials in a URL.
+Follow the [disposable example](../../README.md#folder-backup) or the
+[CLI guide](cli.md#choose-a-destination-once). Do not put credentials in a URL.
 
 1. Preview a named destination. Check the host, account, owner and file limit.
    Confirm that preview to save the settings.
-2. Preview a folder or an existing working tree with `--primary` and optional
+2. Preview an ordinary folder with `--primary` and optional
    repeated `--copy` arguments. Inspect the locations, readers, exclusions and
-   held files. Use `backup details` to page through paths. Stop here to cancel.
+   held files. For populated branches, review the exact tips and page through
+   the proposed additions, edits, deletions and overlaps with `mesh sync details`.
+   A changed tip requires a new preview. Enabling sync leaves incoming history
+   subject to the [separate review](#review-incoming-changes). Stop here to cancel.
 3. Confirm the folder preview using its ID and revision. Mesh can now create
    a private GitHub repository for each new location. For other servers or a
-   local disk, choose an existing empty location per folder and independently
+   local disk, choose a dedicated location per folder and independently
    review access. A copy never becomes primary automatically.
 
 For generic Git servers, confirm the owner independently. A path can name
 a directory on the server or a subgroup. For example, to back up to
 `ssh://backup@archive.example:2222/srv/repos/notes.git`, set the host to
-`archive.example:2222` and choose the `backup` account and its SSH agent.
+`archive.example:2222` and choose the `backup` account and its dedicated SSH grant.
 The host and any explicit port must match the URL. Servers with a shared
 `git` login can also use that login. In SSH shorthand,
 `backup@archive.example:/srv/notes.git` starts at the server root, while
@@ -101,58 +96,142 @@ you have the operation ID. Otherwise repeat the **identical** command and key
 on the same trusted runtime with its original receipt store. A new key can
 start new work.
 
+## Review incoming changes
+
+Use the source ID from `mesh sync list`. Startup and periodic scans check the
+branches even when the folder is unchanged. For an immediate check, run the
+first command. The second shows a pending review if one exists.
+
+```sh
+mesh sync refresh "$SOURCE" --runtime "$RUNTIME"
+mesh sync review "$SOURCE" --runtime "$RUNTIME" --json
+```
+
+Set `REVIEW` to `data.preview_id`. Check every branch and the retained history.
+Follow each `next_offset` with `--preview "$REVIEW" --offset "$OFFSET"`.
+For an initial import, `path_sources` lists the histories containing each
+path in the corresponding `paths` array. Historical files may have been
+deleted since the first commit. A conflicting initial import requires a local
+edit and a fresh review. For an established conflict inspect the three versions.
+
+```sh
+mesh sync review "$SOURCE" --preview "$REVIEW" --path note.md --runtime "$RUNTIME" --json
+```
+
+The response contains byte arrays. Use `--byte-offset` with `next_byte_offset`
+to continue. For multiple incoming histories, select a reviewed tip with
+`--tip`. Decline using `--decline` or approve after reviewing the effects.
+
+```sh
+mesh sync decide "$SOURCE" --preview "$REVIEW" --key "$KEY" --runtime "$RUNTIME"
+```
+
+When an incoming directory overlaps a local file or vice versa, review each
+listed child path. The `entries` field identifies directories, regular files,
+links and missing entries on each side. Check the executable flag as well as
+the bytes. Move the conflicting local item to safety and refresh the review. Check the
+new import result and confirm it explicitly. Mesh keeps the original
+locations fixed during conflict review. Finish the conflict before adding or
+replacing copies. Renewing credentials for those locations requires fresh
+access approval and confirmation of the original proposal.
+
+For a conflict, stage proposed edits before deciding. Supply one or more JSON
+arrays containing the results for the reviewed paths. Copy the path object from the preview. Use an edited
+regular file outside the source and daemon state, with its SHA-256 in lowercase hex.
+
+```json
+[{"path":{"utf8":{"path":"note.md"}},"result":{"file":{"file":"/absolute/path/to/edited.md","sha256":"<hex digest>","executable":false}}}]
+```
+
+The result string `"delete"` requests deletion. Use a fresh key for each batch.
+Use the new preview ID returned after each batch, including for the final decision.
+After proposing a result for each conflict, inspect every page again.
+The result includes clean changes from the same merge. Use `--path` to check
+each entry’s mode and resulting bytes before confirming the proposal ID.
+A separate deletion review can still follow. A declined deletion leaves sync
+paused until you approve the current review, even if the inputs change.
+
+```sh
+mesh sync propose "$SOURCE" --preview "$REVIEW" --key propose-1 --resolutions "$FILE" --runtime "$RUNTIME"
+mesh sync review "$SOURCE" --path note.md --runtime "$RUNTIME" --json
+mesh sync decide "$SOURCE" --preview "$UPDATED_REVIEW" --proposal "$PROPOSAL" --key confirm-1 --runtime "$RUNTIME"
+```
+
+Use `mesh sync review "$SOURCE" --archived --runtime "$RUNTIME" --json` to
+list saved proposals after the source changed. Read one by adding
+`--preview "$VERSION" --path note.md` with the listed version. Archived
+proposals are read-only and carry no approval.
+
+Approval queues another fetch. A changed input invalidates the decision.
+If another clone pushes during conflict review, `queued_tips` shows the newer
+commits. Inspect the retained parents and proposed bytes, then confirm the
+fresh preview. Mesh finishes that merge before integrating the later commits.
+Declining withdraws the decision if the worker has yet to act on it.
+
+After a lost response, retry the exact command with its original key. Use a
+fresh key for each change. The same client cannot reuse a key across folders
+or between enrollment, sync decisions and restore operations.
+Verify convergence with `mesh status show`.
+
+If a branch disappears, is rewritten or has unrelated history, inspect the
+destination and its last known commit. Mesh blocks publication even when
+the previous tip was still awaiting review. After the
+branch is repaired, refresh the source and review the incoming history again.
+
 ## Capture limits
 
-Select an ordinary folder or the root of a repository's working tree. Mesh
-refuses bare repositories, Git metadata and individual subfolders of a working
-tree. Select the root and exclude unwanted paths so Mesh can check ignore
-rules and staged files. Exclude nested repositories explicitly. If a nested
+Select an ordinary folder. Exclude nested repositories explicitly. If a nested
 repository appears later, [change the exclusions](cli.md#change-exclusions)
-to resume capture with the same source, locations and history. The last
-saved version can still reach a destination while a new scan is blocked.
+to resume capture. Keep every destination separate from the source.
 
-For a working tree, run the daemon as the same user and with the same
-`HOME` and `XDG_CONFIG_HOME` as the repository owner. Mesh asks Git to read
-the source's fetch and push locations, including URL rewrites, before
-accepting a destination. These checks do not contact the remotes. Mesh
-uses separate Git settings for private history and delivery. Keep backup
-storage separate even when two hostnames or SSH aliases reach the same server.
+Mesh checks ignore rules and holds previously protected paths when a remote
+edit would broaden access. Review any proposed inclusion before confirming a
+change. Pending saves survive a connection failure without advancing the branch.
+List saved versions with `mesh sync pending "$SOURCE" --runtime "$RUNTIME" --json`.
+Pass `data.next` as `--cursor` for the next page. To inspect one version, use
+`mesh sync pending "$SOURCE" --version "$VERSION" --path note.md --runtime "$RUNTIME" --json`.
+For files larger than 65,536 bytes, keep the same version and add `--byte-offset`.
+Omit the version to inspect the first part of the current pending file.
 
-Mesh respects `.gitignore` and the repository's `info/exclude`. For working
-trees it uses the repository’s `core.ignoreCase` setting when matching paths,
-including during recovery with locally saved rules. It also checks
-Git’s default user ignore file (`$XDG_CONFIG_HOME/git/ignore` or
-`$HOME/.config/git/ignore`). The config directory, its `git` directory and the
-file must belong to the user running Mesh and must not allow writes by others.
-An explicit `core.excludesFile` can select that file, `/dev/null` or a file
-directly inside the working tree's `.git/info/` directory. Mesh stops the scan
-if it cannot read the rules safely, including when a path uses a symlink or
-points elsewhere. Check your ignore settings before retrying.
+Use `mesh sync issues "$SOURCE" --runtime "$RUNTIME"` to check held paths
+even before the first successful delivery. For a pending file, check
+`content_origin` in the JSON response. A value of `captured` identifies bytes
+from this scan. A value of `retained` means a previous version was preserved.
+Check `held_reason` before using those bytes. Older saves can report `unknown`.
+An empty folder or one containing only excluded files has no version to
+publish until an eligible file appears.
 
 The smallest file limit across the primary and copies applies to every save.
 GitHub.com allows at most 100 MiB per file in this workflow. Mesh holds back
 oversized or unreadable files, hard links and unsafe links. It also holds names
 that collide after Unicode normalization or case folding, end in a space or period, or contain a
-backslash. Mesh preserves safe relative links such as `./notes`.
+backslash. Mesh preserves safe relative links such as `./notes` during sync.
+An in-place restore that would change a link is blocked. Extract a separate
+copy to inspect it.
 
 Git also checks a few special filenames. Mesh can hold an incompatible
 `.gitmodules` or `.gitattributes` entry while saving changes to other files.
-The preview reads metadata and ignore rules. Content checks happen at save
-time, so check the held paths after the first save.
+A connected preview checks branch tips and compares incoming files with
+the working folder in private storage. Check held paths again after the
+first save.
 
 ## Check the result
 
-Run `mesh backup list --runtime "$RUNTIME"` to find the source ID. Use it as
+Run `mesh sync list --runtime "$RUNTIME"` to find the source ID. Use it as
 `SOURCE`. Check the latest local version and each destination separately.
 
 ```sh
-mesh backup status "$SOURCE" --runtime "$RUNTIME"
-mesh backup issues "$SOURCE" --runtime "$RUNTIME"
+mesh sync status "$SOURCE" --runtime "$RUNTIME"
+mesh sync issues "$SOURCE" --runtime "$RUNTIME"
 mesh status watch --runtime "$RUNTIME"
 ```
 
-Status shows when Mesh is saving locally, checking a destination or sending
-a backup. When these overlap, the local save takes priority on screen.
+Status distinguishes a **Pending version** saved on this computer from a
+committed **Local version**. A pending save can exist before the first
+commit, even with every destination offline. Use its ID to inspect a file
+with `mesh sync pending "$SOURCE" --version "$VERSION" --path note.md --runtime "$RUNTIME"`.
+In JSON, `backup.pending_save` contains the ID, save time and held count when
+known. The `pending` flag alone can also mean a review is waiting.
 Compare **Local version** with **Last verified version** for each destination.
 Matching ages alone can hide a newer local save. A failed transfer can leave
 an earlier version verified.
@@ -167,10 +246,8 @@ snapshot changes, start again with no cursor.
   Excluding a path later cannot revoke a previous upload. Each new copy gets
   all retained history, including deleted files. Inspect historical paths before
   confirming a change with `--history`.
-- For missing or revoked access, restore the original account in the chosen
-  GitHub CLI context or reconnect the selected SSH agent. Mesh retries account
-  checks with increasing delays up to 15 minutes. A changed identity needs review.
-  Local saves and independent copies can continue.
+- For missing or revoked access, restore the selected grant. A replacement
+  identity needs review. Pending work stays local until all inputs are available.
 - If creation is uncertain, check the exact owner, location and privacy with
   the provider. Preserve the operation receipt. Mesh does not blindly repeat
   a creation request or remove a repository. Never reuse unexpected storage.
@@ -179,7 +256,7 @@ snapshot changes, start again with no cursor.
   `home`, preview the replacement with the following command.
 
 ```sh
-mesh backup rebind "$SOURCE" --primary "home=$URL" --runtime "$RUNTIME"
+mesh sync rebind "$SOURCE" --primary "home=$URL" --runtime "$RUNTIME"
 ```
 
 Include every copy you want to keep with `--copy`. Choosing just the profile
@@ -195,9 +272,9 @@ from the preview or status as `TARGET`. Omit `--target` to read local history.
 Choose a full version ID as `VERSION`. Omit `--path` to recover the whole tree.
 
 ```sh
-mesh backup history "$SOURCE" --target "$TARGET" --runtime "$RUNTIME"
-mesh backup compare "$SOURCE" --target "$TARGET" --other "$VERSION" --runtime "$RUNTIME"
-mesh backup restore "$SOURCE" --target "$TARGET" --version "$VERSION" \
+mesh sync history "$SOURCE" --target "$TARGET" --runtime "$RUNTIME"
+mesh sync compare "$SOURCE" --target "$TARGET" --other "$VERSION" --runtime "$RUNTIME"
+mesh sync restore "$SOURCE" --target "$TARGET" --version "$VERSION" \
   --path drafts --to "$HOME/recovered-drafts" --key restore-drafts --runtime "$RUNTIME"
 ```
 
@@ -238,7 +315,7 @@ repository identity, device branch and any last verified version. It contains
 neither credentials nor file contents.
 
 ```sh
-mesh backup recovery export "$SOURCE" --target "$TARGET" \
+mesh sync recovery export "$SOURCE" --target "$TARGET" \
   --file "$HOME/notes-recovery.json" --key export-notes --runtime "$RUNTIME"
 ```
 
@@ -247,8 +324,8 @@ account through its usual credential store. Check the record against the
 location you expect. Use the exact URL or local path as `LOCATION`.
 
 ```sh
-mesh backup recovery inspect "$HOME/notes-recovery.json"
-mesh backup recovery extract "$HOME/notes-recovery.json" \
+mesh sync recovery inspect "$HOME/notes-recovery.json"
+mesh sync recovery extract "$HOME/notes-recovery.json" \
   --location "$LOCATION" --to "$HOME/notes-recovered" --no-local-writer
 ```
 
@@ -275,7 +352,7 @@ Without a trusted record, provenance is unknown. Only after independently
 reviewing the location and exact device branch, use
 `recovery extract --branch refs/heads/mesh-device --allow-unknown` with
 `--location`, `--to` and the same writer options. See
-`mesh backup recovery extract --help` for account options.
+`mesh sync recovery extract --help` for account options.
 Choose a separate output directory and inspect recovered files before use.
 
 ### Restore in place
@@ -298,8 +375,8 @@ the plan in numbered private files and records progress in a separate
 journal. Keep these files together until recovery is complete.
 
 ```sh
-mesh backup restore "$SOURCE" --version "$VERSION" --path drafts --in-place --runtime "$RUNTIME"
-mesh backup restore-apply --in-place --preview "$ID" --revision "$REV" \
+mesh sync restore "$SOURCE" --version "$VERSION" --path drafts --in-place --runtime "$RUNTIME"
+mesh sync restore-apply --in-place --preview "$ID" --revision "$REV" \
   --key restore-drafts-1 --runtime "$RUNTIME"
 ```
 
@@ -310,17 +387,19 @@ paths and concurrent edits can block the operation. For an interrupted or
 ambiguous result, preserve the original runtime, history, source and
 `restore-<operation>.json`, every `restore-<operation>.plan-<number>` and
 `restore-<operation>.files` in the state directory. On restart Mesh can
-verify a completed save and finish the receipt. An interrupted exchange
-or a missing or damaged segment requires inspection. Check the operation
+verify a completed save and finish the receipt. During replacement, Mesh
+first moves the old file into recovery and checks its contents and identity.
+An interruption can leave the destination temporarily absent. If the operation
+stops there, or a segment is missing or damaged, inspect the recovery files. Check the operation
 and both versions before making further changes.
 Never replay a file replacement manually to guess whether it ran.
 
 ## Pause or roll back
 
-1. Preview `mesh backup pause "$SOURCE" --runtime "$RUNTIME"` and confirm
+1. Preview `mesh sync pause "$SOURCE" --runtime "$RUNTIME"` and confirm
    with the displayed command. Check for pending changes and outstanding
    delivery. Preserve the last verified recovery record.
-2. To release ownership, preview `mesh backup detach "$SOURCE" --runtime "$RUNTIME"`
+2. To release ownership, preview `mesh sync detach "$SOURCE" --runtime "$RUNTIME"`
    and confirm the displayed change. Detaching preserves local and remote
    history. Export records **before** detaching.
 3. Stop the foreground daemon and allow it to drain. Keep the registry, runtime,

@@ -51,7 +51,7 @@ digest() { # <triple>: the verified digest of that archive
 for triple in $TRIPLES; do
   digest "$triple" >/dev/null
   members=$(tar -tzf "$rel/$name") || die "invalid archive: $name"
-  for binary in mesh meshed meshed-daemon; do
+  for binary in mesh meshed meshed-daemon mesh-identity; do
     printf '%s\n' "$members" | grep -Fxq "$binary" || die "missing $binary in $name"
   done
 done
@@ -93,6 +93,7 @@ class Mesh < Formula
     bin.install "mesh"
     bin.install "meshed"
     bin.install "meshed-daemon"
+    bin.install "mesh-identity"
   end
 
   def caveats
@@ -108,6 +109,7 @@ class Mesh < Formula
     assert_equal "mesh #{version}", shell_output("#{bin}/mesh --version").strip
     assert_equal "meshed #{version}", shell_output("#{bin}/meshed --version").strip
     assert_equal "meshed-daemon #{version}", shell_output("#{bin}/meshed-daemon --version").strip
+    assert_equal "mesh-identity #{version}", shell_output("#{bin}/mesh-identity --version").strip
     (testpath/"repos.json").write <<~JSON
       {"version":1,"repos":[{"id":"example","path":"#{testpath}/work","branch":"main",
       "commitMessage":"chore: save","remotes":[{"name":"origin","url":"#{testpath}/a"},

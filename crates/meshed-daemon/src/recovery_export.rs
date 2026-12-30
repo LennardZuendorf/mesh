@@ -96,7 +96,10 @@ impl RecoveryRecord {
             || !safe_id(&p.profile_id.0)
             || !safe_id(&b.source_id.0)
             || !safe_id(&b.binding_id.0)
-            || b.device_ref != crate::backup::REMOTE_DEVICE_REF
+            || !matches!(
+                b.device_ref.as_str(),
+                crate::backup::REMOTE_DEVICE_REF | "refs/heads/main"
+            )
             || b.revision.0 == 0
             || p.revision.0 == 0
             || p.byte_limit == 0
@@ -294,6 +297,7 @@ async fn recover_selected(
     location: Option<&str>,
     extraction: Option<Extraction<'_>>,
     allow_unknown: bool,
+    identity_root: Option<&Path>,
 ) -> Result<Value> {
     r.validate()?;
     let provenance = if r.version.is_some() {
@@ -314,15 +318,15 @@ async fn recover_selected(
     {
         return Err(BackupError::Unverified);
     }
-    let (base, provider) = private_session()?;
+    let (base, provider) = private_session(identity_root)?;
     let dir = base.path().canonicalize().map_err(|_| BackupError::Io)?;
     if matches!(r.profile.account, Account::Github { .. }) && r.binding.remote_id.is_none() {
         // Explicit unknown-provenance extraction only. Pin the observed identity
         // for the fetch, without adopting the repository for future writes.
-        r.binding.remote_id = provider
-            .inspect_binding(&r.profile, &r.binding)
-            .await?
-            .repository_id;
+        let access = provider.inspect_binding(&r.profile, &r.binding).await?;
+        r.binding.remote_id = Some(access.repository_id.ok_or(BackupError::Unverified)?);
+        r.binding.access.readers = access.readers;
+        r.binding.access.incomplete = access.incomplete;
     }
     let proof = r
         .version
@@ -344,12 +348,16 @@ async fn recover_selected(
     )
 }
 
-fn private_session() -> Result<(tempfile::TempDir, Provider)> {
+fn private_session(identity_root: Option<&Path>) -> Result<(tempfile::TempDir, Provider)> {
     let base = tempfile::Builder::new()
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir()
         .map_err(|_| BackupError::Io)?;
     let provider = Provider::new(&base.path().canonicalize().map_err(|_| BackupError::Io)?);
+    let provider = match identity_root {
+        Some(root) => provider.with_identity_root(root)?,
+        None => provider,
+    };
     Ok((base, provider))
 }
 
@@ -359,10 +367,14 @@ async fn without_record(
     branch: String,
     url: &str,
     account: Option<String>,
-    agent: Option<String>,
-    context: Option<String>,
+    profile_id: Option<String>,
+    grant: Option<Grant>,
+    identity_root: Option<&Path>,
 ) -> Result<RecoveryRecord> {
-    if branch != crate::backup::REMOTE_DEVICE_REF {
+    if !matches!(
+        branch.as_str(),
+        crate::backup::REMOTE_DEVICE_REF | "refs/heads/main"
+    ) {
         return Err(BackupError::Invalid);
     }
     // A standalone read creates no binding and has no registry identity.
@@ -370,7 +382,7 @@ async fn without_record(
     meshed_core::targets::validate_target_fields(id, url, &branch)
         .map_err(|_| BackupError::Invalid)?;
     let (host, owner, transport, account) = if url.starts_with('/') {
-        if agent.is_some() || context.is_some() || account.is_some() {
+        if grant.is_some() || profile_id.is_some() || account.is_some() || identity_root.is_some() {
             return Err(BackupError::Invalid);
         }
         let name = crate::provider::local_user()?;
@@ -383,11 +395,8 @@ async fn without_record(
     } else {
         let remote = meshed_core::backup::transport::parse_remote_location(url)
             .ok_or(BackupError::Invalid)?;
-        let transport = match (remote.ssh_login, agent) {
-            (Some(_), Some(agent)) => Transport::Ssh { agent },
-            (None, None) if account.is_some() => Transport::Https,
-            (None, None) => Transport::GithubCli,
-            _ => return Err(BackupError::Invalid),
+        let transport = Transport::Isolated {
+            grant: grant.ok_or(BackupError::SignInRequired)?,
         };
         // The generic account is only a label for this unverified read.
         // Only GitHub can verify the owner encoded in its repository URL.
@@ -401,19 +410,18 @@ async fn without_record(
                 .to_owned(),
         };
         let account = match account {
-            Some(name) if context.is_none() => Account::Generic { name },
-            Some(_) => return Err(BackupError::Invalid),
+            Some(name) => Account::Generic { name },
             None => Account::Github {
                 user_id: 0,
                 owner_id: 0,
                 login: String::new(),
-                context,
+                context: None,
             },
         };
         (remote.host.to_owned(), owner, transport, account)
     };
     let p = Profile {
-        profile_id: ProfileId("recovery".into()),
+        profile_id: ProfileId(profile_id.unwrap_or_else(|| "recovery".into())),
         revision: Revision(1),
         label: "Recovery".into(),
         host,
@@ -426,7 +434,7 @@ async fn without_record(
     if p.transport != Transport::Local {
         crate::provider::repository_name(&p, &location)?;
     }
-    let (_base, provider) = private_session()?;
+    let (_base, provider) = private_session(identity_root)?;
     let profile = provider.discover(&p).await?;
     let binding = Binding {
         binding_id: TargetId(id.into()),
@@ -441,7 +449,7 @@ async fn without_record(
         device_ref: branch,
         access: AccessPolicy {
             reviewed: true,
-            private: true,
+            private: matches!(profile.account, Account::Github { .. }),
             readers: vec![],
             incomplete: true,
         },
@@ -500,8 +508,8 @@ async fn recover_before(
     } else {
         None
     };
-    let (mut path, mut location, mut account, mut agent, mut context) =
-        (None, None, None, None, None);
+    let (mut path, mut location, mut account) = (None, None, None);
+    let (mut identity_root, mut grant_file, mut profile) = (None, None, None);
     let mut confirmed = false;
     let mut states = Vec::new();
     let mut fresh = false;
@@ -521,8 +529,15 @@ async fn recover_before(
             Some("--account") if account.is_none() && branch.is_some() => {
                 account = Some(next_text(&mut args)?)
             }
-            Some("--ssh-agent") if agent.is_none() => agent = Some(next_text(&mut args)?),
-            Some("--context") if context.is_none() => context = Some(next_text(&mut args)?),
+            Some("--identity-root") if identity_root.is_none() => {
+                identity_root = Some(PathBuf::from(args.next().ok_or(BackupError::Invalid)?))
+            }
+            Some("--grant-file") if grant_file.is_none() => {
+                grant_file = Some(PathBuf::from(args.next().ok_or(BackupError::Invalid)?))
+            }
+            Some("--profile") if profile.is_none() && branch.is_some() => {
+                profile = Some(next_text(&mut args)?)
+            }
             _ => return Err(BackupError::Invalid),
         }
     }
@@ -540,6 +555,25 @@ async fn recover_before(
     if let Some(output) = &extraction {
         drop(output.lock()?);
     }
+    // A record supplies evidence, never authority to access credentials.
+    // The operator must explicitly select an isolated grant on this machine.
+    let grant = if let Some(file) = grant_file {
+        let bytes = meshed_core::config::read_regular_bounded(&file, 16384)
+            .map_err(|_| BackupError::Invalid)?;
+        let mut grant: Grant = serde_json::from_slice(&bytes).map_err(|_| BackupError::Invalid)?;
+        grant.create = false;
+        Some(grant)
+    } else {
+        None
+    };
+    if path.is_none() && (grant.is_some() || identity_root.is_some()) {
+        return Err(BackupError::Invalid);
+    }
+    if let Some(root) = identity_root.as_deref()
+        && (grant.is_none() || path.as_ref().is_some_and(|p| overlaps(p, root)))
+    {
+        return Err(BackupError::UnsafePath);
+    }
     let r = if let Some(branch) = branch {
         if !confirmed || path.is_none() {
             return Err(BackupError::Unverified);
@@ -548,28 +582,38 @@ async fn recover_before(
             branch,
             location.as_deref().ok_or(BackupError::Invalid)?,
             account,
-            agent,
-            context,
+            profile,
+            grant,
+            identity_root.as_deref(),
         )
         .await?
     } else {
         let mut r: RecoveryRecord = read_record(Path::new(&record))?.ok_or(BackupError::Invalid)?;
         r.validate()?;
-        if let Some(new) = context {
-            let Account::Github { context, .. } = &mut r.profile.account else {
+        if r.profile.transport == Transport::Local {
+            if grant.is_some() {
                 return Err(BackupError::Invalid);
+            }
+        } else if path.is_some() {
+            // Keep the recorded account, owner, location and remote ID pinned.
+            // A new local signer or container session is never an implicit login.
+            r.profile.transport = Transport::Isolated {
+                grant: grant.ok_or(BackupError::SignInRequired)?,
             };
-            *context = Some(new);
-        }
-        if let Some(new) = agent {
-            let Transport::Ssh { agent } = &mut r.profile.transport else {
-                return Err(BackupError::Invalid);
-            };
-            *agent = new;
+            if let Account::Github { context, .. } = &mut r.profile.account {
+                *context = None;
+            }
         }
         r
     };
-    recover_selected(r, location.as_deref(), extraction, confirmed).await
+    recover_selected(
+        r,
+        location.as_deref(),
+        extraction,
+        confirmed,
+        identity_root.as_deref(),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -578,30 +622,30 @@ mod tests {
 
     #[tokio::test]
     async fn generic_recovery_without_record_never_treats_the_path_as_owner() {
-        for (url, agent, host) in [
+        for (url, ssh, host) in [
             (
                 "ssh://backup@archive.example/notes.git",
-                Some("/fixture/agent"),
+                true,
                 "archive.example",
             ),
             (
                 "backup@archive.example:/srv/repos/notes.git",
-                Some("/fixture/agent"),
+                true,
                 "archive.example",
             ),
             (
                 "backup@archive.example:srv/repos/notes.git",
-                Some("/fixture/agent"),
+                true,
                 "archive.example",
             ),
             (
                 "ssh://backup@archive.example:2222/srv/repos/notes.git",
-                Some("/fixture/agent"),
+                true,
                 "archive.example:2222",
             ),
             (
                 "https://archive.example:8443/srv/repos/notes.git",
-                None,
+                false,
                 "archive.example:8443",
             ),
         ] {
@@ -609,7 +653,22 @@ mod tests {
                 "refs/heads/mesh-device".into(),
                 url,
                 Some("backup".into()),
-                agent.map(str::to_owned),
+                Some("recovery".into()),
+                Some(Grant {
+                    generation: 1,
+                    create: false,
+                    api: None,
+                    git: if ssh {
+                        GitIdentity::Ssh {
+                            key_id: "a".repeat(64),
+                            host_key: "b".repeat(64),
+                        }
+                    } else {
+                        GitIdentity::Https {
+                            credential_id: "test".into(),
+                        }
+                    },
+                }),
                 None,
             )
             .await
@@ -618,6 +677,7 @@ mod tests {
             assert_eq!(record.binding.location.url, url);
             assert_eq!(record.profile.host, host);
             assert_eq!(record.binding.owner, "backup");
+            assert!(!record.binding.access.private);
             assert!(record.version.is_none());
             assert!(record.binding.remote_id.is_none());
         }

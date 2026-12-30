@@ -290,6 +290,10 @@ fn git_path(base: &Path, filename: &str, prefix: &str) -> io::Result<PathBuf> {
 /// Read Git's local directory indirections without running Git against a
 /// potentially claimed root. Only absence of .git denotes an ordinary folder.
 pub fn common_dir(root: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(git_location(root)?.map(|git| git.common_dir))
+}
+
+pub fn git_location(root: &Path) -> io::Result<Option<crate::source::GitLocation>> {
     let root = root.canonicalize()?;
     let dotgit = root.join(".git");
     let git = match fs::symlink_metadata(&dotgit) {
@@ -309,5 +313,5 @@ pub fn common_dir(root: &Path) -> io::Result<Option<PathBuf>> {
     {
         return Err(invalid());
     }
-    Ok(Some(common))
+    Ok(Some(crate::source::GitLocation::new(git, common)))
 }

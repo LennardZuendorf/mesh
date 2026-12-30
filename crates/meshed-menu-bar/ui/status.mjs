@@ -66,19 +66,22 @@ export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
   if (repo.backup) {
     const backup = repo.backup;
     const activity = {
-      Committing: 'Saving locally', Pushing: 'Sending backup',
+      Committing: 'Saving locally', Pushing: backup.sync ? 'Sending changes' : 'Sending backup',
       Verifying: 'Checking destination', Queued: 'Save queued',
     }[repo.phase];
     if (activity && !repo.stale) parts.push(activity);
-    const saved = formatVerification(backup.savedAtMs, nowMs);
-    parts.push(saved ? `Saved locally ${saved.age}` : backup.version ? 'Save time unavailable' : 'No local save');
+    const capture = backup.pendingSave ?? backup;
+    const saved = formatVerification(capture.savedAtMs, nowMs);
+    parts.push(saved ? `Saved locally ${saved.age}` : capture.version ? 'Save time unavailable' : 'No local save');
+    if (backup.pendingSave) parts.push(`Pending version ${capture.version}`);
     if (backup.version) parts.push(`Local version ${backup.version}`);
+    if (backup.sync) parts.push(backup.sync);
     if (backup.polling) parts.push('Watcher unavailable, checking periodically');
-    else if (backup.problem) parts.push('Local save blocked');
-    else if (backup.pending) parts.push('Local changes pending');
-    if (backup.held) parts.push(`${backup.held} held`);
-    parts.push(backup.excluded == null ? 'Exclusions unknown' : `${backup.excluded} excluded`);
-    parts.push('Remote access off');
+    else if (backup.problem) parts.push(backup.sync ? 'Sync blocked' : 'Local save blocked');
+    else if (backup.pending && !backup.sync) parts.push('Local changes pending');
+    if (capture.held) parts.push(`${capture.held} held`);
+    parts.push(capture.excluded == null ? 'Exclusions unknown' : `${capture.excluded} excluded`);
+    parts.push(backup.sync ? 'Remote file access off' : 'Remote access off');
   } else if (repo.phase && !scheduled) parts.push(repo.phase);
   parts.push(repo.enabledCount === 0 ? 'No enabled destinations' : `${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
   if (!repo.stale) {
@@ -104,16 +107,21 @@ export function attentionText(model) {
 export function statusAnnouncement(next, previous) {
   const summaryChanged = !previous || next.scheduled !== previous.scheduled || next.connected !== previous.connected ||
     next.aggregate !== previous.aggregate || next.attentionCount !== previous.attentionCount;
+  const bounded = value => String(value).slice(0, 100);
+  const oldRepos = new Map(previous?.repositories.map(repo => [repo.key, repo]));
+  const changed = next.connected && next.repositories.find(repo =>
+    !repo.stale && repo.backup?.sync && repo.backup.sync !== oldRepos.get(repo.key)?.backup?.sync);
+  const sync = changed && `${bounded(changed.name)}: ${changed.backup.sync}`;
   if (summaryChanged) {
     const { source, summary } = statusHeading(next);
     const parts = [source || 'Unavailable'];
     if (summary !== parts[0]) parts.push(summary);
     if (next.attentionCount > 0) parts.push(attentionText(next));
+    if (sync) parts.push(sync);
     return parts.join('. ');
   }
-  const bounded = value => String(value).slice(0, 100);
+  if (sync) return sync;
   const report = repo => (next.scheduled ? 'Last report · ' : '') + bounded(repo.name);
-  const oldRepos = new Map(previous.repositories.map(repo => [repo.key, repo]));
   for (const repo of next.repositories) {
     const old = oldRepos.get(repo.key);
     oldRepos.delete(repo.key);
@@ -121,7 +129,8 @@ export function statusAnnouncement(next, previous) {
       const phase = !next.scheduled && repo.phase && repo.phase !== 'Idle' ? ', ' + repo.phase : '';
       return `${report(repo)}: ${repo.state}${phase}${repo.stale ? ', stale' : ''}`;
     }
-    if (repo.backup && ['held', 'problem', 'pending', 'savedAtMs', 'version'].some(key => repo.backup[key] !== old.backup?.[key])) {
+    if (repo.backup && (['held', 'problem', 'pending', 'savedAtMs', 'version'].some(key => repo.backup[key] !== old.backup?.[key]) ||
+        ['held', 'savedAtMs', 'version'].some(key => repo.backup.pendingSave?.[key] !== old.backup?.pendingSave?.[key]))) {
       return `${bounded(repo.name)}: ${repositorySummary(repo)}`;
     }
     const oldDestinations = new Map(old.destinations.map(destination => [destination.key, destination]));

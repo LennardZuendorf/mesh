@@ -102,21 +102,21 @@ jobs:
         run: cargo test --workspace --locked --target "$TRIPLE"
       - name: Build
         run: cargo build --release --locked -p meshed-cli -p meshed-daemon --target "$TRIPLE"
-      - name: Package and verify all three binaries
+      - name: Package and verify all four binaries
         shell: bash
         run: |
           set -euo pipefail
           name="mesh-$VERSION-$TRIPLE"
           stage="$RUNNER_TEMP/$name"
           mkdir -p "$stage/docs/assets" dist
-          cp "target/$TRIPLE/release/mesh" "target/$TRIPLE/release/meshed" "target/$TRIPLE/release/meshed-daemon" "$stage/"
+          cp "target/$TRIPLE/release/mesh" "target/$TRIPLE/release/meshed" "target/$TRIPLE/release/meshed-daemon" "target/$TRIPLE/release/mesh-identity" "$stage/"
           cp README.md LICENSE "$stage/"
           cp docs/assets/{icon.svg,icon-light.svg,backup.svg} "$stage/docs/assets/"
-          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon README.md LICENSE docs/assets
+          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon mesh-identity README.md LICENSE docs/assets
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           tar -C "$check" -xzf "dist/$name.tar.gz"
-          for binary in mesh meshed meshed-daemon; do
+          for binary in mesh meshed meshed-daemon mesh-identity; do
             if [ "$TRIPLE" != x86_64-apple-darwin ] || [ "$(uname -m)" = x86_64 ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
               out=$("$check/$binary" --version)
               [ "$out" = "$binary $VERSION" ] || { echo "::error::$name/$binary reports '$out'"; exit 1; }

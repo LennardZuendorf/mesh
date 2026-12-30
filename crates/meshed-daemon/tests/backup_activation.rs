@@ -618,6 +618,8 @@ async fn copy_discloses_over_one_hundred_thousand_deleted_paths_in_bounded_pages
             &"0".repeat(40),
         ],
     );
+    // Mirror an installed save. The hand-built ref alone has no matching index.
+    git(&history, &["read-tree", "refs/heads/mesh/device"]);
     drop(runner);
     let queue = CaptureQueue::new(f.service.owner.clone());
     let tip = queue.run_one(&source_id).await.unwrap();
@@ -993,3 +995,220 @@ async fn shared_profile_requires_explicit_locations_if_copy_sorts_first() {
     );
     assert_eq!(f.service.registry().unwrap(), before);
 }
+
+#[tokio::test]
+async fn exclusion_approval_after_restart_only_releases_reviewed_names() {
+    use meshed_core::backup::scan::{ScanPolicy, scan};
+    let f = Fixture::new();
+    let actor = start(&f).await;
+    let root = f.path("a/Notes");
+    fs::create_dir(root.join("nested")).unwrap();
+    let rule = root.join("nested/.gitignore");
+    fs::write(&rule, "*.local\n").unwrap();
+    fs::write(root.join("nested/review.local"), "sensitive bytes").unwrap();
+    fs::write(root.join("nested/deny.local"), "retained").unwrap();
+    let denied = meshed_protocol::RelativePath::from_bytes(b"nested/deny.local");
+    let (review, enable) = prepare(
+        &f,
+        &actor,
+        Change::Synchronize {
+            path: root.to_str().unwrap().into(),
+            label: "Notes".into(),
+            exclusions: vec![denied.clone()],
+            destinations: vec![f.destination("a", Role::Primary)],
+        },
+    )
+    .await;
+    command(&f, &actor, enable, Some("enable")).await.unwrap();
+    let id = review.sources[0].source_id.clone();
+    let history = f.path(&format!("state/history-{}", id.0));
+    let source = fs::File::open(&root).unwrap();
+    let retained = || {
+        let reg = f.service.registry().unwrap();
+        let mut policy = meshed_daemon::enrollment::policy(&reg, &reg.sources[&id.0]).unwrap();
+        let inventory = scan(&source, &policy).unwrap();
+        History::new(&history)
+            .retain_exclusions(&inventory, &mut policy)
+            .unwrap();
+        policy
+    };
+    fs::remove_file(&rule).unwrap();
+    drop(actor);
+    let actor = restart(&f);
+    actor.recover_backups().await.unwrap();
+    assert!(
+        retained()
+            .exclusions
+            .contains(&b"nested/review.local".to_vec())
+    );
+    let (unchanged, _) = prepare(
+        &f,
+        &actor,
+        Change::Resume {
+            source_id: id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(unchanged.included, 0);
+    let change = Change::Exclusions {
+        source_id: id.clone(),
+        exclusions: vec![denied],
+    };
+    let (review, confirm) = prepare(&f, &actor, change.clone()).await;
+    let details = BackupCommand::Details {
+        preview_id: review.preview_id.clone(),
+        cursor: None,
+    };
+    let CommandResultV1::Backup(BackupReply::Details(page)) =
+        command(&f, &actor, details, None).await.unwrap()
+    else {
+        panic!()
+    };
+    let paths = page
+        .entries
+        .iter()
+        .map(|d| d.path.decode().unwrap())
+        .collect::<Vec<_>>();
+    assert!(paths.contains(&b"nested/review.local".to_vec()));
+    assert!(paths.contains(&b"nested/.gitignore".to_vec()));
+    assert!(
+        !serde_json::to_string(&page)
+            .unwrap()
+            .contains("sensitive bytes")
+    );
+    assert!(
+        retained()
+            .exclusions
+            .contains(&b"nested/review.local".to_vec())
+    );
+    // A changed retained rule invalidates the review even with no live changes.
+    fs::write(&rule, "other-*.secret\n").unwrap();
+    retained();
+    fs::remove_file(&rule).unwrap();
+    assert!(matches!(
+        command(&f, &actor, confirm, Some("stale")).await.unwrap(),
+        CommandResultV1::Backup(BackupReply::Error(BackupError::Stale))
+    ));
+    let (_, confirm) = prepare(&f, &actor, change).await;
+    let result = command(&f, &actor, confirm.clone(), Some("approve"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&result,CommandResultV1::Operation(op) if op.state==OperationState::Succeeded)
+    );
+    drop(actor);
+    let actor = restart(&f);
+    actor.recover_backups().await.unwrap();
+    assert_eq!(
+        command(&f, &actor, confirm, Some("approve")).await.unwrap(),
+        result
+    );
+    fs::write(root.join("nested/later.local"), "still protected").unwrap();
+    fs::write(root.join("nested/other-new.secret"), "still protected").unwrap();
+    let policy: ScanPolicy = retained();
+    let pending = History::new(&history)
+        .pending(&source, &scan(&source, &policy).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture::git(&history, &["ls-tree", "-r", "--name-only", &pending.tree]),
+        "nested/review.local"
+    );
+    // Seeing the same rule again withdraws the release, even if later removed.
+    fs::write(&rule, "*.local\n").unwrap();
+    retained();
+    fs::remove_file(&rule).unwrap();
+    assert!(
+        retained()
+            .exclusions
+            .contains(&b"nested/review.local".to_vec())
+    );
+}
+
+#[tokio::test]
+async fn interrupted_sync_enrollment_recovers_reviewed_rules_before_first_scan() {
+    use meshed_core::backup::scan::scan;
+    let f = Fixture::new();
+    let actor = start(&f).await;
+    let folder = f.path("a/Notes");
+    let rule = folder.join(".gitignore");
+    fs::write(&rule, "*.secret\n").unwrap();
+    let (review, confirm) = prepare(
+        &f,
+        &actor,
+        Change::Synchronize {
+            path: folder.to_str().unwrap().into(),
+            label: "Notes".into(),
+            exclusions: vec![],
+            destinations: vec![f.destination("a", Role::Primary)],
+        },
+    )
+    .await;
+    let fault = f.path(&format!(
+        "state/provision-{}.json",
+        review.bindings[0].binding_id.0
+    ));
+    fs::create_dir(&fault).unwrap();
+    assert_eq!(
+        command(&f, &actor, confirm, Some("enable")).await,
+        Err(ApiErrorV1::Internal)
+    );
+    drop(actor);
+    fs::rename(&fault, f.path("fault")).unwrap();
+    fs::remove_file(rule).unwrap();
+    fs::write(folder.join("new.secret"), "must remain hidden").unwrap();
+    let actor = restart(&f);
+    actor.recover_backups().await.unwrap();
+    let id = &review.sources[0].source_id;
+    let reg = f.service.registry().unwrap();
+    let mut policy = meshed_daemon::enrollment::policy(&reg, &reg.sources[&id.0]).unwrap();
+    let root = fs::File::open(&folder).unwrap();
+    let inv = scan(&root, &policy).unwrap();
+    let history = History::new(f.path(&format!("state/history-{}", id.0)));
+    assert!(history.retain_exclusions(&inv, &mut policy).unwrap());
+    assert_eq!(policy.exclusions, vec![b"new.secret".to_vec()]);
+}
+
+#[tokio::test]
+async fn reviewed_upgrade_initializes_missing_index_for_the_pinned_backup_tip() {
+    use meshed_core::backup::scan::{ScanPolicy, scan};
+    let f = Fixture::new();
+    let actor = start(&f).await;
+    let (review, enable) = prepare(&f, &actor, f.add("a")).await;
+    command(&f, &actor, enable, Some("enable")).await.unwrap();
+    let id = review.sources[0].source_id.clone();
+    let base = f.path(&format!("state/history-{}", id.0));
+    let history = History::new(&base);
+    let root = fs::File::open(f.path("a/Notes")).unwrap();
+    let policy = ScanPolicy::default();
+    fs::write(f.path("a/Notes/file"), "saved").unwrap();
+    let inventory = scan(&root, &policy).unwrap();
+    let saved = history.capture(&root, &inventory).await.unwrap();
+    // The #41 backup writer kept a branch but no persistent index.
+    fs::rename(base.join("index"), f.path("old-index")).unwrap();
+    let (review, upgrade) = prepare(
+        &f,
+        &actor,
+        Change::Upgrade {
+            source_id: id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(review.exposure[0].tip, saved.commit);
+    assert!(!base.join("index").exists());
+    let result = command(&f, &actor, upgrade, Some("upgrade")).await.unwrap();
+    assert!(
+        matches!(&result, CommandResultV1::Operation(op) if op.state == OperationState::Succeeded),
+        "{result:?}"
+    );
+    assert_eq!(
+        f.service.registry().unwrap().sources[&id.0].mode,
+        SourceMode::Sync
+    );
+    assert!(base.join("index").is_file());
+    assert_eq!(history.tip().await.unwrap(), Some(saved.commit));
+    history.sync_evidence(&inventory, &policy).await.unwrap();
+}
+
+#[path = "fixtures/incoming.rs"]
+mod incoming;

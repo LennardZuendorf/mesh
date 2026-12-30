@@ -26,7 +26,41 @@ pub enum Transport {
     GithubCli,
     Https,
     Ssh { agent: String },
+    Isolated { grant: Grant },
     Local,
+}
+
+/// A replacement signer or authority needs a new generation. Ordinary renewal
+/// preserves the identity. IDs never contain paths, tokens or private keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub generation: u64,
+    pub git: GitIdentity,
+    pub api: Option<GithubAuthority>,
+    pub create: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum GitIdentity {
+    GithubHttps,
+    Ssh { key_id: String, host_key: String },
+    Https { credential_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum GithubAuthority {
+    App {
+        app_id: u64,
+        installation_id: u64,
+        signer_id: String,
+    },
+    Container {
+        account_id: u64,
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +91,10 @@ impl Profile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum SourceMode {
+    /// Previously issued consent only covered outbound copies.
     Backup,
+    /// The user reviewed changes arriving from all selected branches.
+    Sync,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +157,8 @@ pub enum BackupError {
     Conflict,
     Unavailable,
     MonitoringUnavailable,
+    BranchMissing,
+    BranchRewritten,
     Unauthorized,
     IdentityMismatch,
     AccessDenied,
@@ -149,6 +188,15 @@ pub enum Change {
         path: String,
         exclusions: Vec<RelativePath>,
         destinations: Vec<Destination>,
+    },
+    Synchronize {
+        label: String,
+        path: String,
+        exclusions: Vec<RelativePath>,
+        destinations: Vec<Destination>,
+    },
+    Upgrade {
+        source_id: RootId,
     },
     Rebind {
         source_id: RootId,
@@ -231,6 +279,7 @@ pub struct DetailPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum BackupCommand {
+    Sync(Box<SyncCommand>),
     Files(Box<FileCommand>),
     ListProfiles,
     ListSources,
@@ -245,6 +294,7 @@ pub enum BackupCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum BackupReply {
+    Sync(serde_json::Value),
     Files(serde_json::Value),
     Profiles(Vec<Profile>),
     Sources(Vec<Source>),
@@ -252,6 +302,71 @@ pub enum BackupReply {
     Operation(OperationSnapshot),
     Details(DetailPage),
     Error(BackupError),
+}
+
+/// Administrative sync requests. A decision is bound to the exact preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum SyncCommand {
+    /// Without a path, enumerate immutable local saves newest first.
+    /// A version is an opaque per-source save ID, never a caller-supplied Git ref.
+    Pending {
+        source_id: RootId,
+        path: Option<RelativePath>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        #[serde(default)]
+        byte_offset: u64,
+    },
+    Inspect {
+        #[serde(default)]
+        archived: bool,
+        source_id: RootId,
+        path: Option<RelativePath>,
+        #[serde(default)]
+        preview_id: Option<String>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        byte_offset: u64,
+        #[serde(default)]
+        tip: Option<String>,
+    },
+    Decide {
+        source_id: RootId,
+        preview_id: String,
+        decline: bool,
+        proposal: Option<String>,
+        resolutions: Vec<FileResolution>,
+    },
+    Refresh {
+        source_id: RootId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileResolution {
+    pub path: RelativePath,
+    /// Delete requests a deletion. A missing field must never imply deletion.
+    pub result: ResolutionValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum ResolutionValue {
+    File {
+        file: String,
+        sha256: String,
+        executable: bool,
+    },
+    Delete,
+    Write {
+        contents: Vec<u8>,
+        executable: bool,
+    },
 }
 
 pub const MAX_PAGE_BYTES: usize = 256 * 1024;
@@ -297,7 +412,48 @@ impl DetailPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    Idle,
+    Pending,
+    RemoteHistory,
+    RecreateBranch,
+    Import,
+    Conflict,
+    Deletion,
+    Declined,
+}
+impl SyncStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Idle => "Two-way sync",
+            Self::Pending => "Sync pending",
+            Self::RemoteHistory => "Review incoming history",
+            Self::RecreateBranch => "Review branch creation",
+            Self::Import => "Review overlapping files",
+            Self::Conflict => "Resolve conflicting edits",
+            Self::Deletion => "Review incoming deletions",
+            Self::Declined => "Changes declined",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSave {
+    /// Opaque version accepted by the pending inspection command.
+    pub version: String,
+    pub saved_at: Option<u64>,
+    pub held: Option<usize>,
+    pub excluded: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncStatus>,
+    /// Private capture awaiting reconciliation. Commit evidence stays separate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_save: Option<PendingSave>,
     pub label: String,
     pub commit: Option<String>,
     pub saved_at: Option<u64>,

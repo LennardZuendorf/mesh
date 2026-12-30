@@ -125,6 +125,15 @@ pub struct TargetValidationReport {
     pub common_dir: std::path::PathBuf,
     pub targets: Vec<TargetValidationEvidence>,
 }
+/// Legacy targets carry URLs, without a reviewed binding or credential grant.
+/// Reject the entire preview before consulting Git, even for mixed lists.
+pub fn require_local_preview(targets: &[TargetValidationSpec]) -> Result<(), String> {
+    if targets.iter().any(|t| !Path::new(&t.url).is_absolute()) {
+        return Err("Connected previews require reviewed destination grants".into());
+    }
+    Ok(())
+}
+
 pub async fn validate_targets(
     config: &Config,
     repository: &Repository,
@@ -133,6 +142,7 @@ pub async fn validate_targets(
     context: &OperationContext,
     targets: &[TargetValidationSpec],
 ) -> Result<TargetValidationReport, String> {
+    require_local_preview(targets)?;
     crate::legacy::validate_ordered(config, repository, state_dir, lease, context, targets).await
 }
 

@@ -2,7 +2,7 @@
 use crate::{
     activation::BindingPermit,
     backup::{read_record, write_record},
-    provider::{GitPolicy, Provider, repository_name, validate_location},
+    provider::{GitPolicy, Provider, Transfer, repository_name, validate_location},
 };
 use meshed_core::backup::transport::TransportTarget;
 use meshed_protocol::{TargetId, backup::*};
@@ -15,6 +15,7 @@ pub struct Provisioner {
     provider: Provider,
 }
 
+#[derive(Clone)]
 pub struct ReadyTarget {
     pub remote_id: Option<u64>,
     pub identity: Option<(u64, u64)>,
@@ -89,6 +90,10 @@ impl Intent {
         allowed.revision = p.revision;
         allowed.label.clone_from(&p.label);
         allowed.byte_limit = p.byte_limit;
+        if crate::provider::replacing_grant(original, p)? {
+            allowed.transport.clone_from(&p.transport);
+            allowed.account.clone_from(&p.account);
+        }
         if let (Account::Github { context, .. }, Account::Github { context: new, .. }) =
             (&mut allowed.account, &p.account)
         {
@@ -196,6 +201,37 @@ impl Provisioner {
         b: &Binding,
         permit: &BindingPermit,
     ) -> Result<ReadyTarget, BackupError> {
+        self.prepare(p, b, permit, None).await
+    }
+
+    /// The caller must pass the tip from the reviewed enrollment. Never
+    /// turn an absent existing ref into a request to create storage.
+    pub async fn ensure_existing(
+        &self,
+        p: &Profile,
+        b: &Binding,
+        permit: &BindingPermit,
+        approved_tip: &str,
+    ) -> Result<ReadyTarget, BackupError> {
+        if !matches!(approved_tip.len(), 40 | 64)
+            || !approved_tip.bytes().all(|v| v.is_ascii_hexdigit())
+            || approved_tip.bytes().all(|v| v == b'0')
+        {
+            return Err(BackupError::Invalid);
+        }
+        if matches!(p.account, Account::Github { .. }) && b.remote_id.is_none() {
+            return Err(BackupError::Unverified);
+        }
+        self.prepare(p, b, permit, Some(approved_tip)).await
+    }
+
+    async fn prepare(
+        &self,
+        p: &Profile,
+        b: &Binding,
+        permit: &BindingPermit,
+        approved: Option<&str>,
+    ) -> Result<ReadyTarget, BackupError> {
         let file = path(&self.state, b, permit)?;
         validate_location(p, &b.location)?;
         let github = matches!(p.account, Account::Github { .. });
@@ -231,6 +267,9 @@ impl Provisioner {
         if github && record.remote_id.is_none() {
             if !access.missing {
                 return Err(BackupError::Collision);
+            }
+            if !self.provider.can_create(p) {
+                return Err(BackupError::AccessDenied);
             }
             let name = repository_name(p, &b.location)?;
             if record.phase != Phase::Planned
@@ -275,18 +314,32 @@ impl Provisioner {
         {
             return Err(BackupError::IdentityMismatch);
         }
-        if record.phase != Phase::Ready {
-            self.provider.check_empty(p, &b.location).await?;
-            record.phase = Phase::Ready;
-            write_record(&file, &record)?;
-        }
-        Ok(ReadyTarget {
+        let ready = ReadyTarget {
             remote_id: record.remote_id,
             identity: record.local,
             location: b.location.clone(),
             device_ref: b.device_ref.clone(),
-            policy: self.provider.transport(p, &b.location)?,
-        })
+            policy: self.provider.bound_policy(p, b, record.remote_id)?,
+        };
+        if let Some(tip) = approved {
+            let target = ready.clone().into_transport();
+            let probe = Transfer::new(&self.state).await?;
+            let found = probe
+                .transport
+                .read_device(&target)
+                .await
+                .map_err(|_| BackupError::Unavailable)?;
+            if found.as_deref() != Some(tip) {
+                return Err(BackupError::Stale);
+            }
+        } else if record.phase != Phase::Ready {
+            self.provider.check_empty(p, &b.location).await?;
+        }
+        if record.phase != Phase::Ready {
+            record.phase = Phase::Ready;
+            write_record(&file, &record)?;
+        }
+        Ok(ready)
     }
 }
 
@@ -326,7 +379,7 @@ pub fn transport_target(
     if p.profile_id != b.profile_id || p.revision != b.profile_revision || p.owner != b.owner {
         return Err(BackupError::IdentityMismatch);
     }
-    let policy = provider.transport(p, &b.location)?;
+    let policy = provider.bound_policy(p, b, b.remote_id)?;
     let identity = if p.transport == Transport::Local {
         Some(crate::provider::local_repository(Path::new(
             &b.location.url,

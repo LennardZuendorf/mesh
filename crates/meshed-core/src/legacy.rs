@@ -861,6 +861,15 @@ pub(crate) async fn validate_ordered(
     if rewrite.status.code() != Some(1) {
         return Err("Git URL rewrites are unsupported for target validation".into());
     }
+    // Even an absolute file path can be a named remote in the source.
+    // Advertise from an empty directory with only local transport enabled.
+    let scratch = tempfile::tempdir_in(state_dir).map_err(|_| "Cannot isolate target preview")?;
+    let local_transport = RepoGit {
+        runner: &ProcessGitRunner::isolated(),
+        repo: scratch.path(),
+        timeout: g.timeout,
+        context,
+    };
     let mut ids = BTreeSet::new();
     let mut evidence = Vec::new();
     for target in targets {
@@ -891,8 +900,15 @@ pub(crate) async fn validate_ordered(
         let url = &target.url;
         let mut namespace_args = args(&["ls-remote", "--refs", "--"]);
         namespace_args.push(url.into());
-        let advertised_refs = g
-            .checked(&namespace_args, None, &[])
+        let advertised_refs = local_transport
+            .checked(
+                &namespace_args,
+                None,
+                &[
+                    ("GIT_ALLOW_PROTOCOL".into(), "file".into()),
+                    ("GIT_NO_LAZY_FETCH".into(), "1".into()),
+                ],
+            )
             .await
             .map_err(|_| "Target advertisement failed")?;
         for line in advertised_refs

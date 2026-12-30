@@ -2,30 +2,36 @@
 type: tech-topic
 parent: tech.md
 scope: conflict resolution
-covers: automatic resolution for enrolled folders, conflict copies, records, undo, live edits
-updated: 2026-12-23
+covers: shared conflict policy, deletion guard, conflict copies, records, undo, live edits
+updated: 2026-12-28
 ---
 
 # Mesh — Conflict resolution
 
-This contract applies to enrolled folders, and to [enrolled repositories](tech.md#enrolled-repositories) where the user turned automatic resolution on. All other repositories [stop on conflict](tech.md#captured-tip-reconciliation-and-publication--r4). It serves the [product promise](product.md#automatic-conflict-resolution) that no version is discarded.
+Every enrolled source [stops on unresolved conflicts](tech.md#capture-and-delivery) unless the user opts into the later automatic resolution feature. Preserve both inputs and the Git operation state. Never publish an unresolved result. Apply the same rules regardless of where Git metadata lives. The [deletion guard](#deletion-guard) also applies without automatic resolution.
 
 ## Contract
 
-Each merge has two sides: the **device** and the **remote** change. The remote side is the [gateway branch](tech-cloud.md#destinations-and-branch-ownership), an outdated live edit or, for a repository, one configured remote. Several incoming tips are merged one after another. The base is their last common version.
+Each merge has a local side and one incoming tip from a configured branch, the optional [gateway branch](tech-cloud.md#destinations-and-branch-ownership) or a stale live edit. Integrate pinned inputs in deterministic order. Use their common base. Manual recovery is available from the first release. The [automatic procedure](#order-of-work) requires a later opt-in.
+
+### Manual recovery
+
+The first release provides CLI recovery for every source. Persist a Mesh-owned conflict record with exact parent commits, affected paths, base, both versions, index and operation markers. Expose read-only inspection after restart. Preview the user's supplied result for each path, including any explicit deletion. Keep both inputs recoverable. Never choose a side automatically.
+
+Confirm against the preview, owner, revisions and content hashes. Under exclusion fetch all required tips again, check the operation is still Mesh-owned and reject stale edits. Preserve the proposal on failure. Only this narrow recovery operation may finalize a pending Mesh merge. Apply reviewed paths through the guarded file protocol, preserve unrelated work and require normal hooks and signing. Journal completion by operation ID. Resume the ordinary cycle from fresh observations before publication. Leave foreign operations untouched.
 
 ### Order of work
 
-1. Commit pending device changes, so every input to the merge is already in history.
+1. For sync, validate all required inputs and commit eligible local changes under the [shared contract](tech.md#capture-and-delivery). For a live edit, pin the submitted and current versions.
 2. Compute the merge in the object database with `git merge-tree`. This touches neither the folder nor the index.
 3. Resolve each remaining path with the table below and build the complete result tree.
 4. Record the intended result durably, then update only the changed paths in the folder.
 5. Before replacing a path, confirm that it still matches the captured device version. If it does not, capture it and restart from step 1.
-6. Create a merge commit with both histories as parents, then advance the device branch.
+6. Create the merge commit with both histories as parents and advance the local synchronized branch only after revalidation.
 
 An interruption at any step resumes from the recorded result or restarts from committed inputs.
 
-A repository also requires a clean index before step 2. Keep its hooks, signing and ignored files intact, and update its index together with the folder.
+Require a clean index before step 2 for sync. Preserve hooks, signing and ignored files. Keep the index consistent with the working folder, including when stored externally.
 
 ### Resolution table
 
@@ -53,7 +59,9 @@ Save the copy beside the original as `name (conflict, remote, YYYY-MM-DD HH.MM).
 
 ### Deletion guard
 
-A remote change that deletes an unusually large share of a folder waits for the user's approval. Local backup and delivery to the copies continue meanwhile. The feature design sets the threshold.
+For every source, pause before applying a remote deletion above the reviewed threshold, including a fast-forward. Retain the proposed tree and both versions. Bind approval to the affected paths and exact inputs. Continue saving local work while waiting, but withhold publication of the unresolved result. Recompute the preview if inputs change. Until a threshold is set, every incoming deletion needs review.
+
+Persist a distinct deletion request before mutation even for a clean fast-forward with no conflict. The CLI can list, preview, decline, approve and resume it after restart. Bind the decision to the exact deleted paths and recoverable versions, owner, local tree, index, working bytes, target result and all remote revisions. Declining keeps files intact and sync paused. Reacquire exclusion and refresh all inputs before applying. Invalidate changed previews and never reuse a decision for a different result. Resume through the guarded file protocol and the ordinary sync cycle. No automatic resolution is required.
 
 ### Records, review and undo
 
@@ -61,7 +69,7 @@ The merge commit lists each resolved path with its rule and the base, device and
 
 ### Live edits
 
-A write names the revision its author started from. If the file changed since, use that revision as the base, the current file as the device side and the submitted content as the remote side, then apply the same table. The result tells the caller whether its content was applied, merged or saved as a copy. A caller can ask for refusal instead of a merge.
+Without opt-in, refuse stale edits. A write names the revision its author started from. If the file changed since, use that revision as the base, the current file as the device side and the submitted content as the remote side, then apply the same table. The result tells the caller whether its content was applied, merged or saved as a copy. A caller can ask for refusal instead of a merge.
 
 ## Verification
 

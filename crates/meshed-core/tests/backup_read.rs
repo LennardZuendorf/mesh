@@ -346,6 +346,8 @@ async fn capture_and_extract_past_the_git_output_limit() {
     );
     let old = git(&f.private, &["commit-tree", &tree, "-m", "fixture"], b"");
     git(&f.private, &["update-ref", "HEAD", &old], b"");
+    // Match a completed capture, which installs both the branch tip and its index.
+    git(&f.private, &["read-tree", &old], b"");
     fs::write(f.root.join("big"), "oversized").unwrap();
     fs::write(f.root.join("new"), "ok").unwrap();
     let root = File::open(&f.root).unwrap();

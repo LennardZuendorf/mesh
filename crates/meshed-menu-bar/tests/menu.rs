@@ -464,6 +464,8 @@ fn backup_projection_distinguishes_local_partial_and_stale() {
     copy.role = Some(Role::Copy);
     let mut row = repo("notes", State::Partial, vec![copy, primary]);
     row.backup = Some(BackupStatus {
+        pending_save: None,
+        sync: None,
         label: "My Notes".into(),
         commit: Some("a".repeat(40)),
         saved_at: Some(100),
@@ -494,4 +496,65 @@ fn backup_projection_distinguishes_local_partial_and_stale() {
     let cached = projector.project(&FeedState::Unavailable { last: Some(status) });
     assert!(cached.repositories[0].stale);
     assert!(cached.repositories[0].destinations.iter().all(|d| d.stale));
+}
+
+#[test]
+fn sync_review_and_pending_work_keep_specific_labels_and_previous_receipts() {
+    use meshed_protocol::backup::{BackupStatus, SyncStatus};
+    let mut target = destination(
+        "personal",
+        ResultV1::Blocked,
+        None,
+        Some("review destination"),
+    );
+    target.last_verified_sha = Some("b".repeat(40));
+    let mut row = repo("notes", State::Blocked, vec![target]);
+    for sync in [
+        SyncStatus::Idle,
+        SyncStatus::Pending,
+        SyncStatus::RemoteHistory,
+        SyncStatus::Import,
+        SyncStatus::RecreateBranch,
+        SyncStatus::Conflict,
+        SyncStatus::Deletion,
+        SyncStatus::Declined,
+    ] {
+        row.backup = Some(BackupStatus {
+            pending_save: Some(meshed_protocol::backup::PendingSave {
+                version: "c".repeat(64),
+                saved_at: Some(200),
+                held: Some(2),
+                excluded: Some(3),
+            }),
+            sync: Some(sync.clone()),
+            label: "Notes".into(),
+            commit: Some("a".repeat(40)),
+            saved_at: Some(100),
+            pending: true,
+            held: 1,
+            excluded: None,
+            problem: None,
+        });
+        let model = StatusProjector::default().project(&current(State::Blocked, vec![row.clone()]));
+        let item = &model.repositories[0];
+        let backup = item.backup.as_ref().unwrap();
+        let label = if sync == SyncStatus::Idle {
+            "Sync pending"
+        } else {
+            sync.label()
+        };
+        assert_eq!(backup.sync, Some(label));
+        let capture = backup.pending_save.as_ref().unwrap();
+        assert_eq!(capture.version, "c".repeat(64));
+        assert_eq!(capture.saved_at_ms, Some(200000));
+        assert_eq!(capture.held, Some(2));
+        assert_eq!(capture.excluded, Some(3));
+        assert_eq!(backup.version, Some("a".repeat(40)));
+        assert_eq!(item.destinations[0].outcome, "Blocked");
+        assert_eq!(
+            item.destinations[0].last_verified_version,
+            Some("b".repeat(40))
+        );
+        assert_eq!(model.attention_count, Some(1));
+    }
 }

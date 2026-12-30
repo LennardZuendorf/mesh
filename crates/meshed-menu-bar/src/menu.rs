@@ -41,7 +41,19 @@ pub struct RepositoryView {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PendingSaveView {
+    pub version: String,
+    pub saved_at_ms: Option<i64>,
+    pub held: Option<usize>,
+    pub excluded: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_save: Option<PendingSaveView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<&'static str>,
     pub version: Option<String>,
     pub saved_at_ms: Option<i64>,
     pub pending: bool,
@@ -71,7 +83,7 @@ pub struct StatusProjector {
     destinations: HashMap<(String, String), String>,
     next_key: u64,
 }
-fn label(state: &AggregateStateV1) -> &'static str {
+pub(crate) fn label(state: &AggregateStateV1) -> &'static str {
     match state {
         AggregateStateV1::Synchronized => "Synchronized",
         AggregateStateV1::Running => "Running",
@@ -111,6 +123,13 @@ fn priority(d: &DestinationStatusV1) -> bool {
             DeliveryResultV1::Failed | DeliveryResultV1::Blocked
         )
 }
+fn save_time_ms(value: Option<u64>) -> Option<i64> {
+    value
+        .and_then(|t| i64::try_from(t).ok())
+        .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok())
+        .map(|t| t.unix_timestamp() * 1000)
+}
+
 fn backup_version(id: Option<&str>) -> Option<String> {
     id.filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_owned)
@@ -277,12 +296,24 @@ impl StatusProjector {
                             "Repository",
                         ),
                         backup: r.backup.as_ref().map(|b| BackupView {
+                            // Incoming reviews also set pending. Only supply a
+                            // generic label when the daemon has no more specific status.
+                            sync: b.sync.as_ref().map(|s| match s {
+                                meshed_protocol::backup::SyncStatus::Idle if b.pending => {
+                                    "Sync pending"
+                                }
+                                _ => s.label(),
+                            }),
                             version: backup_version(b.commit.as_deref()),
-                            saved_at_ms: b
-                                .saved_at
-                                .and_then(|t| i64::try_from(t).ok())
-                                .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok())
-                                .map(|t| t.unix_timestamp() * 1000),
+                            saved_at_ms: save_time_ms(b.saved_at),
+                            pending_save: b.pending_save.as_ref().and_then(|p| {
+                                Some(PendingSaveView {
+                                    version: backup_version(Some(&p.version))?,
+                                    saved_at_ms: save_time_ms(p.saved_at),
+                                    held: p.held,
+                                    excluded: p.excluded,
+                                })
+                            }),
                             pending: b.pending,
                             held: b.held,
                             excluded: b.excluded,

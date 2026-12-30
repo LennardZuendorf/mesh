@@ -6,7 +6,7 @@ use crate::{
 use meshed_core::backup::{history::Save, scan::Inventory};
 use meshed_protocol::{
     RelativePath, RootId,
-    backup::{Account, MAX_PAGE_BYTES, Role, Source},
+    backup::{Account, MAX_PAGE_BYTES, Role, Source, SourceMode},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
@@ -148,6 +148,7 @@ impl Registry {
                 || !ids.insert(id)
                 || !text(&s.label, 256)
                 || !absolute_clean(&s.path)
+                || (s.mode == SourceMode::Sync && s.common_dir.is_some())
                 || s.ino == 0
                 || !identities.insert((s.dev, s.ino))
                 || roots
@@ -187,7 +188,12 @@ impl Registry {
             if !safe_id(id)
                 || id != &b.binding_id.0
                 || !ids.insert(id)
-                || b.device_ref != REMOTE_DEVICE_REF
+                || (b.device_ref != REMOTE_DEVICE_REF
+                    && !(b.device_ref == "refs/heads/main"
+                        && self
+                            .sources
+                            .get(&b.source_id.0)
+                            .is_some_and(|s| s.mode == SourceMode::Sync)))
                 || b.revision.0 == 0
                 || !self.sources.contains_key(&b.source_id.0)
                 || b.profile_revision != p.revision
@@ -338,10 +344,10 @@ pub fn read_save(state: &Path, id: &RootId) -> Result<Option<SaveSummary>, Backu
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Issue {
-    path: RelativePath,
-    reason: String,
-    held: bool,
+pub(crate) struct Issue {
+    pub(crate) path: RelativePath,
+    pub(crate) reason: String,
+    pub(crate) held: bool,
 }
 
 struct PolicyStream<T>(T, sha2::Sha256);

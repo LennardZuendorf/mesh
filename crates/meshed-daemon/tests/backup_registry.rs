@@ -343,3 +343,135 @@ fn capacity_limits_span_sync_and_backup() {
     }
     assert!(matches!(registry.check(), Err(RegistryError::Capacity)));
 }
+
+#[test]
+fn old_sources_remain_unresolved_without_inbound_and_grant_review() {
+    let mut registry = backups();
+    let id = RootId("home".into());
+    registry.sources.get_mut("home").unwrap().source.paused = false;
+    let input = serde_json::to_vec(&registry).unwrap();
+    let reopened = Registry::parse(&input).unwrap();
+    let all = reopened.normalized_sources().unwrap();
+    let old = &all["home"];
+    assert_eq!(old.bindings[0].target_ref, "refs/heads/mesh-device");
+    assert_eq!(old.bindings[0].profile.as_ref().unwrap().generation, None);
+    assert_eq!(all["repo"].bindings[0].role, None);
+    assert!(reopened.sync_targets(&id).is_err());
+    assert_eq!(serde_json::to_vec(&reopened).unwrap(), input);
+    registry.sources.get_mut("home").unwrap().source.mode = SourceMode::Sync;
+    assert!(registry.sync_targets(&id).is_err());
+}
+
+#[test]
+fn primary_precedes_ordered_copies_and_stale_grants_stop_the_cycle() {
+    let mut registry = backups();
+    let id = RootId("home".into());
+    let source = &mut registry.sources.get_mut("home").unwrap().source;
+    source.paused = false;
+    source.mode = SourceMode::Sync;
+    let profile = registry.profiles.get_mut("archive").unwrap();
+    profile.transport = Transport::Isolated {
+        grant: Grant {
+            generation: 7,
+            git: GitIdentity::Ssh {
+                key_id: "a".repeat(64),
+                host_key: "b".repeat(64),
+            },
+            api: None,
+            create: false,
+        },
+    };
+    for name in ["b", "a"] {
+        let mut b = registry.bindings["dest-home"].clone();
+        b.binding_id = TargetId(name.into());
+        b.role = Role::Copy;
+        b.location.url = format!("ssh://git@example.test/team/{name}.git");
+        registry.bindings.insert(name.into(), b);
+    }
+    let reopened = Registry::parse(&serde_json::to_vec(&registry).unwrap()).unwrap();
+    assert_eq!(
+        reopened.sync_targets(&id).unwrap(),
+        ["dest-home", "a", "b"].map(|name| TargetId(name.into()))
+    );
+    let source = &reopened.normalized_sources().unwrap()["home"];
+    assert_eq!(
+        source.bindings[1].profile.as_ref().unwrap().generation,
+        Some(7)
+    );
+    let ids = |names: [&str; 3]| names.map(|s| TargetId(s.into())).to_vec();
+    for invalid in [
+        ids(["dest-home", "b", "b"]),
+        ids(["a", "b", "dest-work"]),
+        vec![],
+    ] {
+        assert!(registry.set_sync_order("home", invalid).is_err());
+    }
+    registry
+        .set_sync_order("home", ids(["b", "dest-home", "a"]))
+        .unwrap();
+    let mut reordered = Registry::parse(&serde_json::to_vec(&registry).unwrap()).unwrap();
+    assert_eq!(
+        reordered.sync_targets(&id).unwrap(),
+        ids(["dest-home", "b", "a"])
+    );
+    assert_eq!(reordered.bindings, reopened.bindings);
+    reordered.sync_order.get_mut("home").unwrap().pop();
+    assert!(Registry::parse(&serde_json::to_vec(&reordered).unwrap()).is_err());
+    registry.bindings.get_mut("b").unwrap().profile_revision = Revision(5);
+    assert!(registry.sync_targets(&id).is_err());
+}
+
+#[test]
+fn active_v1_claim_blocks_only_the_same_remote_ref_and_preserves_a_paused_import() {
+    use meshed_daemon::ownership::{Ownership, identify};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    for path in ["runtime", "logs", "state", "notes", "active"] {
+        fs::create_dir(dir.join(path)).unwrap();
+    }
+    fs::set_permissions(dir.join("state"), fs::Permissions::from_mode(0o700)).unwrap();
+    let owner = Ownership::new(
+        dir.join("state"),
+        dir.join("registry"),
+        dir.join("runtime"),
+        dir.join("logs"),
+        Some(dir.join("v1.json")),
+    )
+    .unwrap();
+    let lock = meshed_core::acquire_lock(&owner.state.join("runner.lock"))
+        .unwrap()
+        .unwrap();
+    let mut before = legacy();
+    let imported = before.repositories.get_mut("repo").unwrap();
+    imported.source = dir.join("active").to_string_lossy().to_string();
+    imported.paused = true;
+    fs::write(&owner.registry, serde_json::to_vec(&before).unwrap()).unwrap();
+    fs::set_permissions(&owner.registry, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut after = backups();
+    after.repositories = before.repositories.clone();
+    after.v2_sha256 = before.upgrade_v2().unwrap().v2_sha256;
+    let claim = identify("home", &dir.join("notes")).unwrap();
+    let record = after.sources.get_mut("home").unwrap();
+    record.source.path = claim.root.to_string_lossy().to_string();
+    record.dev = claim.dev;
+    record.ino = claim.ino;
+    RegistryStore::new(owner.registry.clone())
+        .commit_backups(&before, &after)
+        .unwrap();
+    owner
+        .publish(&lock, after.revision, after.source_claims())
+        .unwrap();
+    let configure = |branch: &str| {
+        fs::write(dir.join("v1.json"),serde_json::to_vec(&serde_json::json!({
+        "version":1,"repos":[{"id":"repo","path":dir.join("active"),"branch":branch,"commitMessage":"chore: sync",
+        "remotes":[{"name":"origin","url":"https://example.test/team/home"},{"name":"mirror","url":"https://example.test/team/legacy"}]}]
+    })).unwrap()).unwrap()
+    };
+    configure("main");
+    let worker = owner.admit(&lock, &claim).unwrap();
+    configure("mesh-device");
+    assert!(worker.recheck().is_err());
+    drop(worker);
+    assert!(owner.admit(&lock, &claim).is_err());
+}

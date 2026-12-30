@@ -1,8 +1,12 @@
 //! Single-ref Git operations with no implicit refs, merges or remote configuration.
+mod guard;
+mod ssh;
 use crate::{
     GitRunner, OperationContext, OperationId, ProcessGitRunner, legacy::exact_advertised_oid,
     targets::validate_target_fields,
 };
+pub use guard::ExpectedRef;
+pub use ssh::{pinned_bytes, run_transport};
 use std::{
     ffi::OsString,
     fs,
@@ -215,16 +219,16 @@ impl Transport {
         t.check()?;
         let mut args = t.args.clone();
         args.extend(tail.iter().map(OsString::from));
-        let out = ProcessGitRunner::isolated()
-            .run(
-                &self.path,
-                &args,
-                Duration::from_secs(120),
-                None,
-                &t.env,
-                &self.context,
-            )
-            .await;
+        let mut env = t.env.clone();
+        env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+        let out = run_transport(
+            &self.path,
+            &args,
+            Duration::from_secs(120),
+            &env,
+            &self.context,
+        )
+        .await;
         t.check()?;
         let out = out.map_err(|_| TransportError::Unavailable)?;
         if !out.status.success() {
@@ -235,7 +239,17 @@ impl Transport {
 
     pub async fn read_device(&self, t: &TransportTarget) -> Result<Option<String>, TransportError> {
         let out = self
-            .run(t, &["ls-remote", "--refs", "--", &t.url, &t.device_ref])
+            .run(
+                t,
+                &[
+                    "ls-remote",
+                    "--symref",
+                    "--refs",
+                    "--",
+                    &t.url,
+                    &t.device_ref,
+                ],
+            )
             .await?;
         parse_device(&out, &t.device_ref)
     }
@@ -282,7 +296,7 @@ impl Transport {
             ],
         )
         .await?;
-        if self.run(t, &["cat-file", "-t", expected]).await? != b"commit\n"
+        if self.private_git(&["cat-file", "-t", expected]).await? != b"commit\n"
             || self.read_device(t).await?.as_deref() != Some(expected)
         {
             return Err(TransportError::Changed);

@@ -77,7 +77,16 @@ impl Actor {
                 if matches!(command, BackupCommand::ListProfiles) {
                     BackupReply::Profiles(reg.profiles.values().cloned().collect())
                 } else {
-                    BackupReply::Sources(reg.sources.values().map(|r| r.source.clone()).collect())
+                    BackupReply::Sources(
+                        reg.sources
+                            .values()
+                            .map(|r| {
+                                let mut source = r.source.clone();
+                                source.paused |= source.mode == SourceMode::Backup;
+                                source
+                            })
+                            .collect(),
+                    )
                 },
             )));
         }
@@ -110,6 +119,24 @@ impl Actor {
                         .map(BackupReply::Files),
                 )),
             },
+            BackupCommand::Sync(command) => {
+                let _active = self.lifecycle.admit()?;
+                if matches!(&*command, SyncCommand::Decide { .. }) {
+                    let key = key.as_ref().ok_or(ApiErrorV1::InvalidRequest)?;
+                    let payload = crate::sync_cycle::digest(&*command)
+                        .map_err(|_| ApiErrorV1::InvalidRequest)?;
+                    self.state.lock().await.operations.reserve_decision(
+                        &ctx.client_id,
+                        key,
+                        payload,
+                    )?;
+                }
+                Ok(reply(
+                    crate::sync_cycle::request(&service, &ctx.client_id, key, *command)
+                        .await
+                        .map(BackupReply::Sync),
+                ))
+            }
             BackupCommand::Preview(change) => Ok(reply(
                 e.preview(&ctx, change)
                     .await
@@ -422,22 +449,17 @@ impl Actor {
             return Ok(());
         };
         let e = &service.enrollment;
-        let q = Arc::new(CaptureQueue::new(e.owner.clone()));
-        let mut jobs = std::collections::HashMap::<
-            meshed_protocol::TargetId,
-            tokio::task::JoinHandle<()>,
-        >::new();
         let delivery = Arc::new(Delivery::new(
             e.owner.clone(),
             e.provider.clone(),
             service.permits.clone(),
         ));
+        let q = Arc::new(CaptureQueue::with_delivery(e.owner.clone(), delivery));
         let (halt, rx) = tokio::sync::watch::channel(false);
-        let mut cursor = None;
         let scanner = tokio::spawn(q.clone().run(rx));
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut failed = 'worker: loop {
+        let mut failed = loop {
             if *stop.borrow() {
                 break false;
             }
@@ -451,14 +473,11 @@ impl Actor {
                     break false;
                 }
             }
-            for (_, job) in jobs.extract_if(|_, job| job.is_finished()) {
-                if job.await.is_err() {
-                    break 'worker true;
-                }
-            }
             let Ok(reg) = e.registry() else { break true };
+            for id in service.refresh.lock().unwrap().drain() {
+                q.signal(id, crate::watch::ScanCause::Resume);
+            }
             let mut rows = Vec::new();
-            let mut ready = Vec::new();
             for s in reg.sources.values() {
                 let id = &s.source_id;
                 let status = q.status(id);
@@ -479,23 +498,6 @@ impl Actor {
                             continue;
                         }
                     };
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    // A scan failure blocks a new save, not delivery of the
-                    // last durable tip. Delivery rechecks the owner, active
-                    // binding and exact history tree under the runner lock.
-                    if !s.paused
-                        && !jobs.contains_key(key)
-                        && let Some(save) = save
-                        && status.tip.as_ref() == Some(&save.commit)
-                        && attempt
-                            .as_ref()
-                            .is_none_or(|a| a.due(&reg.profiles[&b.profile_id.0], b, save, now))
-                    {
-                        ready.push((key.0.clone(), save.clone()));
-                    }
                     attempts.extend(attempt);
                 }
                 let held = summary.as_ref().map_or(0, |s| s.held);
@@ -506,17 +508,29 @@ impl Actor {
                     &attempts,
                     &unreadable,
                     held,
-                    |key| jobs.get(key).is_some_and(|job| !job.is_finished()),
+                    |_| status.running,
                 );
-                if !s.paused && status.running {
+                if !s.paused && status.running && row.phase == RepositoryPhaseV1::Idle {
                     row.phase = RepositoryPhaseV1::Committing;
                 } else if !s.paused && status.pending && row.phase == RepositoryPhaseV1::Idle {
                     row.phase = RepositoryPhaseV1::Queued;
                 }
                 if let Some(local) = &mut row.backup {
                     local.pending = !s.paused
-                        && (status.pending || status.tip.is_none() || status.tip != local.commit);
+                        && (status.pending
+                            || (status.tip.is_none() && !status.completed_empty)
+                            || status.tip != local.commit);
                     local.excluded = summary.as_ref().and_then(|s| s.excluded);
+                    if s.mode == SourceMode::Sync {
+                        match crate::sync_cycle::status(&e.owner, id, reg.revision) {
+                            Ok((sync, pending_save)) => {
+                                local.pending |= !s.paused && sync != SyncStatus::Idle;
+                                local.sync = Some(sync);
+                                local.pending_save = pending_save;
+                            }
+                            Err(err) => problem = Some(err),
+                        }
+                    }
                     local.problem = problem;
                     if !s.paused && problem.is_some() {
                         row.state = AggregateStateV1::Blocked;
@@ -524,18 +538,13 @@ impl Actor {
                         row.state = AggregateStateV1::Pending;
                     }
                 }
+                if s.mode == SourceMode::Backup {
+                    row.state = AggregateStateV1::Paused;
+                    if let Some(local) = &mut row.backup {
+                        local.pending = false;
+                    }
+                }
                 rows.push(row);
-            }
-            rotate_ready(&mut ready, &mut cursor, 32 - jobs.len());
-            for (id, version) in ready {
-                let job = delivery.clone();
-                let dest = meshed_protocol::TargetId(id);
-                jobs.insert(
-                    dest.clone(),
-                    tokio::spawn(async move {
-                        let _ = job.attempt(&dest, &version).await;
-                    }),
-                );
             }
             if self.publish_backup_rows(reg.revision, rows).await.is_err() {
                 break true;
@@ -546,55 +555,10 @@ impl Actor {
         }
         let _ = halt.send(true);
         failed |= scanner.await.is_err();
-        for handle in jobs.into_values() {
-            failed |= handle.await.is_err();
-        }
         if failed {
             self.state.lock().await.status_failed = true;
             return Err(ApiErrorV1::Internal);
         }
         Ok(())
-    }
-}
-
-// Keep the last dispatched ID even when it is still running or detached.
-// Restarting at the first key on each tick would let retries monopolize slots.
-fn rotate_ready<T>(ready: &mut Vec<(String, T)>, cursor: &mut Option<String>, slots: usize) {
-    ready.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    if let Some(last) = cursor.as_ref() {
-        let start = ready.partition_point(|(id, _)| id <= last);
-        ready.rotate_left(start);
-    }
-    ready.truncate(slots);
-    if let Some((id, _)) = ready.last() {
-        *cursor = Some(id.clone());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn retries_do_not_starve_later_sources() {
-        let mut cursor = None;
-        let start = || {
-            (0..35)
-                .map(|id| (format!("target-{id:02}"), id))
-                .collect::<Vec<_>>()
-        };
-        let mut first = start();
-        super::rotate_ready(&mut first, &mut cursor, 32);
-        assert_eq!(first.len(), 32);
-        assert_eq!(first.last().unwrap().1, 31);
-        let mut next = start();
-        // Thirty-one earlier jobs are still in flight. One failed job is
-        // immediately eligible again. The later sources must run first.
-        next.retain(|(_, id)| *id == 0 || *id >= 32);
-        super::rotate_ready(&mut next, &mut cursor, 1);
-        assert_eq!(next[0].1, 32);
-        for id in [33, 34, 0] {
-            let mut next = start();
-            super::rotate_ready(&mut next, &mut cursor, 1);
-            assert_eq!(next[0].1, id);
-        }
     }
 }

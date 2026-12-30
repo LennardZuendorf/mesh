@@ -20,9 +20,9 @@ fn fixture() -> (TempDir, OffsetDateTime) {
     let job = home.join("Library/LaunchAgents/com.lennarddib.repo-sync.plist");
     fs::create_dir_all(job.parent().unwrap()).unwrap();
     let value =
-        meshed_core::validate_config(serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap())
+        meshed_config::validate_config(serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap())
             .unwrap();
-    let contents = meshed_core::render_launch_agent(
+    let contents = meshed_config::render_launch_agent(
         &home.join(".local/share/repo-sync/meshed"),
         &cfg,
         &home.join(".local/state/repo-sync"),
@@ -442,4 +442,43 @@ fn custom_job_and_truncated_other_row_never_supply_success() {
     )
     .unwrap();
     assert_eq!(read_status(h, t).aggregate, "Unavailable");
+}
+
+#[test]
+fn offline_evidence_matches_the_menu_and_contains_no_raw_logs_or_paths() {
+    use meshed_client::scheduled::{Problem, read};
+    use meshed_protocol::{AggregateStateV1, DeliveryResultV1};
+    let (dir, now) = fixture();
+    let home = dir.path();
+    let previous = now - Duration::minutes(15);
+    let output =
+        history(previous, OK) + &cycle(now, "origin OK SHA\nmirror FAILED: sensitive text");
+    fs::write(log(home), &output).unwrap();
+    let evidence = read(home, now).unwrap();
+    assert_eq!(evidence.aggregate, AggregateStateV1::Partial);
+    let row = &evidence.repositories[0];
+    assert_eq!(row.repository_id.0, "brain");
+    assert_eq!(row.state, AggregateStateV1::Partial);
+    assert_eq!(row.destinations[0].result, DeliveryResultV1::Delivered);
+    let mirror = &row.destinations[1];
+    assert_eq!(mirror.target_id.0, "mirror");
+    assert_eq!(mirror.result, DeliveryResultV1::Failed);
+    assert_eq!(mirror.reason, Some(Problem::DeliveryFailed));
+    let menu = read_status(home, now);
+    assert_eq!(menu.aggregate, "Partial");
+    assert_eq!(
+        menu.repositories[0].destinations[1].verified_at_ms,
+        mirror.delivered_at_ms
+    );
+    assert_eq!(
+        mirror.delivered_at_ms,
+        Some((previous.unix_timestamp_nanos() / 1_000_000) as i64)
+    );
+    let facts = format!("{evidence:?}");
+    for secret in ["private", "sensitive", "aaaaaaa"] {
+        assert!(!facts.contains(secret));
+    }
+    assert_eq!(fs::read_to_string(log(home)).unwrap(), output);
+    fs::write(home.join(".config/repo-sync/repos.json"), "{}").unwrap();
+    assert!(read(home, now).is_none());
 }
