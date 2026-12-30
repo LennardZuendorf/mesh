@@ -1,4 +1,4 @@
-"""Render the local single-Mac cask or a stable two-architecture release cask."""
+"""Render an Apple Silicon cask for a local beta or a stable release."""
 
 import argparse
 import hashlib
@@ -7,7 +7,6 @@ import re
 import tempfile
 
 ARM = "aarch64-apple-darwin"
-INTEL = "x86_64-apple-darwin"
 
 
 def verified_digest(image, sums):
@@ -23,37 +22,32 @@ def main():
     parser.add_argument("dist", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("version")
-    parser.add_argument("--local", choices=[ARM, INTEL])
+    parser.add_argument("--local", choices=[ARM])
     args = parser.parse_args()
     version = args.version
     pattern = r"[0-9]+\.[0-9]+\.[0-9]+" + (r"-beta\.[0-9]+" if args.local else "")
     if not re.fullmatch(pattern, version):
         parser.error("Use a stable version for publication or a beta version with --local")
 
-    def image(target):
-        return args.dist / f"Mesh-{version}-{target}.dmg"
-
+    dmg = args.dist / f"Mesh-{version}-{ARM}.dmg"
     if args.local:
-        dmg = image(args.local)
-        digest = verified_digest(dmg, dmg.with_suffix(".dmg.sha256").read_text())
-        arch = "arm64" if args.local == ARM else "x86_64"
-        pins = f'  sha256 "{digest}"\n  url "{dmg.absolute().as_uri()}"\n  depends_on arch: :{arch}'
+        sums = dmg.with_suffix(".dmg.sha256").read_text()
+        url = dmg.absolute().as_uri()
     else:
         sums = (args.dist / "SHA256SUMS").read_text()
-        arm = verified_digest(image(ARM), sums)
-        intel = verified_digest(image(INTEL), sums)
-        pins = f'''  arch arm: "{ARM}", intel: "{INTEL}"
-  sha256 arm:   "{arm}",
-         intel: "{intel}"
-  url "https://github.com/LennardZuendorf/mesh/releases/download/v#{{version}}/Mesh-#{{version}}-#{{arch}}.dmg"'''
+        url = ("https://github.com/LennardZuendorf/mesh/releases/download/"
+               f"v#{{version}}/Mesh-#{{version}}-{ARM}.dmg")
+    digest = verified_digest(dmg, sums)
 
     cask = f'''cask "mesh-app" do
   version "{version}"
-{pins}
+  sha256 "{digest}"
+  url "{url}"
   name "Mesh"
   desc "Read-only menu bar status for scheduled Mesh backups"
   homepage "https://github.com/LennardZuendorf/mesh"
 
+  depends_on arch: :arm64
   depends_on formula: "LennardZuendorf/tap/mesh"
   app "Mesh.app"
 

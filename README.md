@@ -24,8 +24,8 @@ outside the folder.
 
 ## Install
 
-The command is called `meshed`. It runs on macOS and Linux, on arm64 and x86_64, and needs
-`/usr/bin/git`.
+Mesh releases support Apple silicon Macs and Linux on arm64 and x86_64.
+The sync command `meshed` requires `/usr/bin/git`.
 
 Install the released CLI with Homebrew.
 

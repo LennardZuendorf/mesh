@@ -15,7 +15,7 @@ sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' '
 make_dist() { # <dir> <version>
   mkdir -p "$1"
   : >"$1/SHA256SUMS"
-  for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+  for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
     name=mesh-$2-$triple.tar.gz
     mkdir -p "$1/stage"
     printf '%s\n' "$triple" >"$1/stage/mesh"
@@ -25,18 +25,25 @@ make_dist() { # <dir> <version>
   done
 }
 
-# A stable release renders one formula with four verified pins.
+# A stable release renders one formula with three verified pins.
 make_dist "$scratch/ok" 1.2.3
 if sh "$render" "$scratch/ok" "$scratch/out" 2>"$scratch/err"; then pass render-ok; else fail render-ok "$(cat "$scratch/err")"; fi
 formula=$scratch/out/Formula/mesh.rb
 if [ "$(find "$scratch/out" -type f | wc -l)" -eq 1 ] && [ -f "$formula" ]; then pass only-formula; else fail only-formula "$(find "$scratch/out" -type f)"; fi
-if [ "$(grep -c 'releases/download/v1.2.3/mesh-1.2.3-' "$formula")" -eq 4 ]; then pass four-urls; else fail four-urls "url count"; fi
+if [ "$(grep -c 'releases/download/v1.2.3/mesh-1.2.3-' "$formula")" -eq 3 ]; then pass three-urls; else fail three-urls "url count"; fi
 ok=1
-for triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
   expected=$(sum "$scratch/ok/mesh-1.2.3-$triple.tar.gz")
   grep -A1 "mesh-1.2.3-$triple.tar.gz\"" "$formula" | grep -q "sha256 \"$expected\"" || ok=0
 done
 if [ "$ok" -eq 1 ]; then pass pins-match; else fail pins-match "a sha256 is not the archive's"; fi
+if sed -n '/^  on_macos do$/,/^  end$/p' "$formula" | grep -q '^    depends_on arch: :arm64$' &&
+   ! grep -q 'x86_64-apple-darwin' "$formula" &&
+   [ "$(grep -c 'depends_on arch:' "$formula")" -eq 1 ]; then
+  pass apple-silicon-only
+else
+  fail apple-silicon-only "expected an arm64 requirement only on macOS"
+fi
 if grep -q 'homepage "https://github.com/LennardZuendorf/mesh"' "$formula"; then pass homepage; else fail homepage "wrong homepage"; fi
 if grep -q 'bin.install "mesh"' "$formula" && grep -q '/mesh --version' "$formula"; then pass installs-mesh; else fail installs-mesh "missing mesh or version test"; fi
 if grep -q 'bin.install "meshed"' "$formula"; then pass installs-meshed; else fail installs-meshed "no bin.install"; fi
@@ -66,9 +73,12 @@ refuses missing-daemon "$scratch/old" 'missing meshed-daemon'
 make_dist "$scratch/old-helper" 1.2.3 meshed-daemon README.md
 refuses missing-helper "$scratch/old-helper" 'missing mesh-identity'
 
-make_dist "$scratch/bad-hash" 1.2.3
-printf 'changed\n' >"$scratch/bad-hash/mesh-1.2.3-x86_64-apple-darwin.tar.gz"
-refuses bad-hash "$scratch/bad-hash" 'checksum mismatch'
+for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+  bad=$scratch/bad-hash-$triple
+  cp -R "$scratch/ok" "$bad"
+  printf 'changed\n' >"$bad/mesh-1.2.3-$triple.tar.gz"
+  refuses "bad-hash-$triple" "$bad" 'checksum mismatch'
+done
 
 make_dist "$scratch/missing" 1.2.3
 rm "$scratch/missing/mesh-1.2.3-aarch64-unknown-linux-musl.tar.gz"
@@ -83,9 +93,13 @@ cat "$scratch/two-b/SHA256SUMS" >>"$scratch/two/SHA256SUMS"
 cp "$scratch/two-b"/*.tar.gz "$scratch/two/"
 refuses two-versions "$scratch/two" 'exactly one'
 
-make_dist "$scratch/three" 1.2.3
-grep -v 'x86_64-apple-darwin' "$scratch/three/SHA256SUMS" >"$scratch/three/S" && mv "$scratch/three/S" "$scratch/three/SHA256SUMS"
-refuses three-archives "$scratch/three" 'exactly four'
+make_dist "$scratch/incomplete" 1.2.3
+grep -v 'x86_64-unknown-linux-musl' "$scratch/ok/SHA256SUMS" >"$scratch/incomplete/SHA256SUMS"
+refuses two-archives "$scratch/incomplete" 'exactly three'
+
+make_dist "$scratch/extra" 1.2.3
+printf '%s  mesh-1.2.3-x86_64-apple-darwin.tar.gz\n' "$(sum "$scratch/extra/mesh-1.2.3-aarch64-apple-darwin.tar.gz")" >>"$scratch/extra/SHA256SUMS"
+refuses intel-mac-archive "$scratch/extra" 'exactly three'
 
 mkdir -p "$scratch/nosums"
 refuses no-sums "$scratch/nosums" 'missing'
