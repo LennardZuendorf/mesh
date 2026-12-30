@@ -43,6 +43,14 @@ class BackupFixture(Fixture):
 
         until(ready, 30)
 
+    def offline_scan_complete(self, row):
+        # The pending save survives restart. Only the new scan reports why
+        # delivery is blocked after it has released the source.
+        backup = row["backup"]
+        return (row["phase"] == "idle" and row["state"] == "blocked"
+                and backup["problem"] == "unavailable" and backup["pending"]
+                and backup.get("sync") == "pending" and not (self.state / "runner.lock").exists())
+
     def wait_for_review(self, source, kind, *, declined=False, seconds=45):
         # Review reads share the runner with every folder's startup scan.
         # A declined deletion keeps its review kind but changes its sync status.
@@ -514,11 +522,14 @@ def exercise(f):
             return next(row for row in cli("status", "show")["repositories"] if row["id"] == source)
 
         def offline_save(expected):
-            tree = json.loads(pending.read_bytes())["pending"]
+            manifest = json.loads(pending.read_bytes())
+            tree = manifest["pending"]
             if not tree or f.git(history, "show", tree + ":draft") != expected:
                 return None
             row = notes_row()
-            if not row["backup"]["pending"] or row["backup"].get("sync") != "pending":
+            if not f.offline_scan_complete(row):
+                return None
+            if row["backup"].get("pending_save", {}).get("version") != manifest["pending_version"]:
                 return None
             assert row["backup"]["version"] == first and row["state"] != "synchronized", row
             assert f.git(history, "rev-parse", "HEAD").decode() == first
@@ -601,6 +612,10 @@ def exercise(f):
     print("ok backup_first", project_id, project, flush=True)
     f.config.write_bytes(config)
     with f.serve("writer"):
+        # Restoring the configuration lets the sibling publish its edit too.
+        project_ref = other["bindings"][0]["device_ref"]
+        updated = until(lambda: (v := tip(stores[2], project_ref)) and v != project and v, 30)
+        f.wait_for_rescan(project_id, updated)
         until(lambda: offline_save(b"saved offline") == local, 30)
         assert cli("backup", "history", source)["version"]["commit"] == first
         archive_offline.rename(stores[1])
@@ -738,7 +753,7 @@ def unborn(f):
         row, = cli("status", "show")["repositories"]
         backup = row["backup"]
         current = backup.get("pending_save")
-        if not current or row["phase"] != "idle" or backup.get("sync") != "pending":
+        if not current or not f.offline_scan_complete(row):
             return None
         if current["version"] == previous:
             return None
@@ -820,6 +835,7 @@ def overlapping_import(f):
     f.git(f.root, "clone", "--bare", peer, remote)
     remote.chmod(0o700)
     with f.serve("writer"):
+        f.wait_for_rescan(sid, f.tip(bare, "refs/heads/main"))
         start = cli("sync", "preview", second, "--primary", f"disk={remote}", "--reviewed-access")
         sid = start["sources"][0]["source_id"]
         reused = f.query("sync", "enable", "--preview", start["preview_id"],
@@ -1025,15 +1041,16 @@ def bidirectional(f):
         refusal = ["sync", "decide", source, "--preview", proposed["preview_id"],
                    "--key", "declined", "--decline"]
         assert not cli(*refusal)["accepted"]
-        assert not cli(*refusal)["accepted"]
     with f.serve("writer"):
         declined = f.wait_for_review(source, "deletion", declined=True)
+        assert not cli(*refusal)["accepted"]
         assert declined["declined"] and (notes / "incoming").exists()
         assert os.readlink(notes / "shortcut") == "./note"
         decision = ["sync", "decide", source, "--preview", declined["preview_id"],
                     "--key", "delete-file"]
         assert cli(*decision)["accepted"]
         until(lambda: converged() == deleted, 45)
+        f.wait_for_rescan(source, deleted)
         assert not (notes / "incoming").exists()
         assert not os.path.lexists(notes / "shortcut")
         assert (notes / "note").read_text() == "first\n"
@@ -1110,6 +1127,7 @@ def bidirectional(f):
                   "--key", "manual-result", "--proposal", proposed["proposal"]]
         assert cli(*answer)["accepted"]
         merged = until(converged, 45)
+        f.wait_for_rescan(source, merged)
         assert f.git(primary, "rev-parse", merged + "^2").decode() == remote
         assert f.git(primary, "rev-parse", merged + "^1").decode() == resumed["local"]
         assert f.git(primary, "show", merged + ":note") == proposal.read_bytes()
