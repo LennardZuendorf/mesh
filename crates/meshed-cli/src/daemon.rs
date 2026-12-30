@@ -173,7 +173,7 @@ async fn once(
     prepared: Option<CommandV1>,
 ) -> Result<Record, Failure> {
     match action {
-        Action::Backup(b) => crate::backup::run(path, b, known).await,
+        Action::Backup(b) => crate::backup::run(path, b, known, prepared).await,
         Action::Recovery(args) => crate::files::recover(args).await,
         Action::StatusShow => read(path, CommandV1::Status, None, 5).await,
         Action::RepoShow { repo } => read(path, CommandV1::Status, Some(repo), 5).await,
@@ -271,10 +271,24 @@ pub async fn run(options: DaemonArgs) -> u8 {
             "Daemon work may continue. Inspect any known receipt before retrying.",
         )
     };
+    // Keep ownership outside select so dropping the setup future cannot
+    // orphan the helper. It needs SIGTERM and time to remove its container.
+    let mut helper = None;
     let result = tokio::select! {
         _=interrupt.recv()=>Err(stopped(130)),
         _=terminate.recv()=>Err(stopped(143)),
-        result=execute(&options,&mut known,prepared)=>result
+        result=async {
+            let prepared = match &options.action {
+                Action::Backup(b) => crate::backup::prepare_setup(b, &mut helper).await?,
+                _ => prepared,
+            };
+            execute(&options,&mut known,prepared).await
+        }=>result
+    };
+    // Allow 30s each for Docker create, ownership inspection and removal.
+    let result = match helper {
+        Some(mut child) => finish_login(&mut child, result, Duration::from_secs(100)).await,
+        None => result,
     };
     match result {
         Ok(exit) => exit,
@@ -296,3 +310,42 @@ pub async fn run(options: DaemonArgs) -> u8 {
         }
     }
 }
+
+async fn finish_login(
+    child: &mut tokio::process::Child,
+    mut result: Result<u8, Failure>,
+    grace: Duration,
+) -> Result<u8, Failure> {
+    use tokio::io::AsyncWriteExt;
+    let deadline = Instant::now() + grace;
+    if matches!(result, Ok(0)) {
+        // execute has validated the preview, saved any requested grant and
+        // flushed the output. Only now may the helper release the session.
+        if let Some(mut pipe) = child.stdin.take()
+            && pipe.write_all(b"1").await.is_ok()
+            && matches!(timeout_at(deadline, child.wait()).await, Ok(Ok(status)) if status.success())
+        {
+            return result;
+        }
+        // Output was already delivered. Do not write a second JSON record.
+        eprintln!(
+            "Could not confirm the dedicated login. Run setup again before using this grant."
+        );
+        result = Ok(5);
+    }
+    if let Some(pid) = child.id() {
+        // The unreaped child still owns this PID.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        if !matches!(timeout_at(deadline, child.wait()).await, Ok(Ok(_))) {
+            let _ = child.kill().await;
+            if let Err(failure) = &mut result {
+                failure.next = "Could not verify login cleanup. Check the local container runtime before retrying.";
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+#[path = "../tests/wizard/login_timeout.rs"]
+mod login_timeout;

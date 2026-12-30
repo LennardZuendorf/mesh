@@ -13,6 +13,12 @@ async fn main() -> ExitCode {
             }
         }
         [action] if action == "store" || action == "erase" => {}
+        [action, profile, generation, image] if action == "guided-login" => {
+            if let Err(err) = provider::guided_login(profile, generation, image).await {
+                eprintln!("Dedicated GitHub login failed ({err:?}).");
+                return ExitCode::FAILURE;
+            }
+        }
         [action, profile, generation, image] if action == "login" => {
             match provider::login(profile, generation, image).await {
                 Ok((session_id, account_id)) => println!(

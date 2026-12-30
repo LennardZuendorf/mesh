@@ -457,6 +457,9 @@ impl Enrollment {
         c: &Confirmation,
     ) -> Result<Arc<Review>> {
         let (change, review) = self.lookup(ctx, &c.preview_id)?;
+        if c.category != Some(change.category()) {
+            return Err(BackupError::Invalid);
+        }
         if review.preview.revision != c.expected_revision || self.registry()? != review.before {
             return Err(BackupError::Stale);
         }

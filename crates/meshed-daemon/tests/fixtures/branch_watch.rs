@@ -32,6 +32,7 @@ async fn enroll_with(
         .await
         .unwrap();
     let confirmation = Confirmation {
+        category: Some(meshed_protocol::backup::ConfirmationCategory::Folder),
         preview_id: preview.preview_id,
         expected_revision: preview.revision,
         access: true,

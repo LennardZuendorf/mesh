@@ -1226,6 +1226,34 @@ async fn bootstrap_empty_bindings_are_journaled_and_cannot_replace_a_populated_b
     assert!(!f.db.join("mesh-bootstrap").exists());
 }
 
+fn index_stages(db: &Path) -> Vec<PathBuf> {
+    fs::read_dir(db)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .as_encoded_bytes()
+                .starts_with(b"index-")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn successful_publications_remove_only_their_own_index_stage() {
+    let f = Fixture::new().await;
+    let unrelated = f.db.join("index-unrelated");
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("previous"), "keep").unwrap();
+    for edit in ["first", "second", "third"] {
+        fs::write(f.work.join("note"), edit).unwrap();
+        f.save().await;
+        assert_eq!(git(&f.db, &["show", "HEAD:note"]), edit);
+        assert_eq!(index_stages(&f.db), std::slice::from_ref(&unrelated));
+        assert_eq!(fs::read(unrelated.join("previous")).unwrap(), b"keep");
+    }
+}
+
 #[tokio::test]
 async fn bootstrap_empty_rechecks_bindings_after_the_first_index_is_installed() {
     let f = Fixture::new().await;
@@ -1245,6 +1273,7 @@ async fn bootstrap_empty_rechecks_bindings_after_the_first_index_is_installed() 
     assert!(bound("primary").capture(&f.root, &inventory).await.is_err());
     assert!(f.db.join("index").is_file());
     assert!(f.db.join("mesh-updating").is_file());
+    assert_eq!(index_stages(&f.db).len(), 1);
     fs::rename(f.db.join("packed-refs"), f.db.join("fixture-refs")).unwrap();
     assert!(
         bound("replacement")
@@ -1259,6 +1288,7 @@ async fn bootstrap_empty_rechecks_bindings_after_the_first_index_is_installed() 
         .unwrap();
     assert_eq!(git(&f.db, &["show", "HEAD:local"]), "mine");
     assert!(!f.db.join("mesh-updating").exists());
+    assert!(index_stages(&f.db).is_empty());
     assert!(!f.db.join("mesh-bootstrap").exists());
 }
 

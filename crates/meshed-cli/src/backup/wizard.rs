@@ -154,9 +154,13 @@ impl GithubSetup {
         Ok(self)
     }
 
-    async fn login(&self, image: &str) -> Result<GithubAuthority, Failure> {
+    async fn login(
+        &self,
+        image: &str,
+        helper_child: &mut Option<tokio::process::Child>,
+    ) -> Result<GithubAuthority, Failure> {
         use std::{os::unix::fs::MetadataExt, process::Stdio};
-        use tokio::io::AsyncReadExt;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
         let failed = || {
             Failure::new(
                 5,
@@ -179,24 +183,31 @@ impl GithubSetup {
             return Err(failed());
         }
         // The helper owns login cancellation, timeout and container cleanup.
-        let mut child = tokio::process::Command::new(helper)
-            .env_clear()
-            .current_dir("/")
-            .env("PATH", "/usr/bin:/bin")
-            .args(["login", &self.name, &self.generation.to_string(), image])
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| failed())?;
+        let child = helper_child.insert(
+            tokio::process::Command::new(helper)
+                .env_clear()
+                .current_dir("/")
+                .env("PATH", "/usr/bin:/bin")
+                .args([
+                    "guided-login",
+                    &self.name,
+                    &self.generation.to_string(),
+                    image,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|_| failed())?,
+        );
         let mut data = Vec::new();
-        child
-            .stdout
-            .take()
-            .ok_or_else(failed)?
-            .take(1025)
-            .read_to_end(&mut data)
+        // A single bounded line transfers the reference. The helper stays
+        // alive until finish_login acknowledges delivery or cancels setup.
+        let output = child.stdout.take().ok_or_else(failed)?;
+        BufReader::new(output.take(1025))
+            .read_until(b'\n', &mut data)
             .await
             .map_err(|_| failed())?;
-        if !child.wait().await.map_err(|_| failed())?.success() || data.len() > 1024 {
+        if data.last() != Some(&b'\n') || data.len() > 1024 {
             return Err(failed());
         }
         match serde_json::from_slice(&data).map_err(|_| failed())? {
@@ -211,7 +222,10 @@ impl GithubSetup {
         }
     }
 
-    pub(super) async fn command(&self) -> Result<CommandV1, Failure> {
+    pub(super) async fn command(
+        &self,
+        helper_child: &mut Option<tokio::process::Child>,
+    ) -> Result<CommandV1, Failure> {
         let owner = self
             .owner
             .as_ref()
@@ -242,7 +256,7 @@ impl GithubSetup {
                 session_id: session_id.clone(),
             },
             (Some(Method::Container), (None, None, None), (None, None, Some(image))) => {
-                self.login(image).await?
+                self.login(image, helper_child).await?
             }
             _ => {
                 return Err(Failure::input(
@@ -367,7 +381,7 @@ impl GithubSetup {
             "Confirm each exact repository and its readers in mesh sync preview before enabling sync.".to_owned(),
             recovery.clone(),
         ];
-        let setup = json!({
+        let mut setup = json!({
             "method":method,
             "principal_id":user_id.to_string(),
             "owner_id":owner_id.to_string(),
@@ -388,6 +402,7 @@ impl GithubSetup {
                 safe(&path.to_string_lossy())
             ));
         }
+        revisions(&mut setup);
         record.data["setup"] = setup;
         record.human = format!("{}\n\n{}", lines.join("\n"), record.human);
         Ok(record)

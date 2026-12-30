@@ -24,7 +24,7 @@ async fn guided_answers_build_a_preview_and_can_cancel_before_login() {
             .unwrap();
         assert_eq!(answers.next(), None);
         let CommandV1::Backup(BackupCommand::Preview(Change::Profile(profile))) =
-            result.command().await.unwrap()
+            result.command(&mut None).await.unwrap()
         else {
             panic!()
         };

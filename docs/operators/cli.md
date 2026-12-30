@@ -31,10 +31,17 @@ A failed destination can retain an earlier verification. Compare the latest resu
 ## Sync files
 
 Use the authenticated CLI and daemon from the same development build.
-See the [disposable local example](../../README.md#folder-backup) before
+Confirm destination previews with `mesh destination apply` and folder changes
+with `mesh sync enable`. The writer rejects a mismatched or missing category.
+Older receipts remain readable. Check the original receipt before retrying a
+change after an upgrade.
+See the [disposable local example](../../README.md#data-mesh) before
 testing any network profiles. Live setup and enrollment need separate approval.
 
 ### Choose a destination once
+
+For a first GitHub destination, follow [Set up a GitHub App](../github-app.md)
+to register the App, install it on one private repository and verify a sync.
 
 For GitHub, run `mesh destination setup home --runtime "$RUNTIME"`. Review the App installation or the dedicated container login, owner and requested permissions. Creation needs `--create`. Use `--save-grant` with a new absolute file path to keep the verified public references for recovery.
 
@@ -75,8 +82,13 @@ Reuse the destination ID to preview an edit. Check the affected sources before a
 
 ### Check the source and enable sync
 
+For an existing private GitHub repository, set `OWNER` and `REPO` to its
+owner and short repository name. Check who can read it before passing
+`--reviewed-access`. For a profile approved to create storage, use
+`--primary home` to request a new private repository instead.
+
 ```sh
-mesh sync preview "$HOME/Documents/Notes" --primary home --exclude cache --runtime "$RUNTIME"
+mesh sync preview "$HOME/Documents/Notes" --primary "home=https://github.com/$OWNER/$REPO.git" --exclude cache --reviewed-access --runtime "$RUNTIME"
 mesh sync details --preview "$ID" --runtime "$RUNTIME"
 ```
 

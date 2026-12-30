@@ -2,7 +2,8 @@
 //! daemon through its private Unix socket, never through an inherited context.
 //! The reviewed image starts its own Secret Service at /run/mesh/bus.
 use super::*;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
+use tokio::{io::AsyncReadExt, net::unix::pipe::Receiver};
 
 // Only absence permits trying a second packaged client. Never consult PATH
 // or a user's container context. The socket and inspected session stay fixed.
@@ -92,6 +93,7 @@ fn checked_container(
 }
 
 async fn inspect(
+    cmd: Command,
     ctx: &OperationContext,
     profile: &str,
     generation: u64,
@@ -100,20 +102,44 @@ async fn inspect(
     if !credentials::digest(id) {
         return Err(BackupError::Invalid);
     }
-    let mut cmd = docker()?;
-    cmd.args(["container", "inspect", id]);
+    let info = container_info(cmd, ctx, id).await?;
+    checked_container(&info, profile, generation, id)
+}
+
+async fn container_info(
+    mut cmd: Command,
+    ctx: &OperationContext,
+    target: &str,
+) -> Result<Value, BackupError> {
+    cmd.args(["container", "inspect", target]);
     let data = credentials::invoke(cmd, None, ctx)
         .await
         .map_err(|_| BackupError::Unavailable)?;
-    let info: Vec<Value> = serde_json::from_slice(&data).map_err(|_| BackupError::Unverified)?;
-    if info.len() != 1 {
-        return Err(BackupError::Unverified);
+    let [info]: [Value; 1] = serde_json::from_slice(&data).map_err(|_| BackupError::Unverified)?;
+    Ok(info)
+}
+
+async fn remove_container(
+    runtime: &impl Fn() -> Result<Command, BackupError>,
+    ctx: &OperationContext,
+    id: &str,
+) -> Result<(), BackupError> {
+    if !credentials::digest(id) {
+        return Err(BackupError::Invalid);
     }
-    checked_container(&info[0], profile, generation, id)
+    let mut cmd = runtime()?;
+    cmd.args(["rm", "--force", id]);
+    credentials::invoke(cmd, None, ctx)
+        .await
+        .map_err(|_| BackupError::Unavailable)?;
+    Ok(())
 }
 
 fn gh(id: &str) -> Result<Command, BackupError> {
-    let mut cmd = docker()?;
+    Ok(gh_command(docker()?, id))
+}
+
+fn gh_command(mut cmd: Command, id: &str) -> Command {
     cmd.args([
         "exec",
         "-i",
@@ -130,7 +156,7 @@ fn gh(id: &str) -> Result<Command, BackupError> {
         "NO_COLOR=1",
         "/usr/bin/gh",
     ]);
-    Ok(cmd)
+    cmd
 }
 
 fn keyring_login(data: &Value) -> Result<&str, BackupError> {
@@ -156,8 +182,12 @@ fn keyring_login(data: &Value) -> Result<&str, BackupError> {
         .ok_or(BackupError::Unverified)
 }
 
-async fn verify(ctx: &OperationContext, id: &str) -> Result<(String, u64), BackupError> {
-    let mut status = gh(id)?;
+async fn verify(
+    ctx: &OperationContext,
+    id: &str,
+    runtime: &impl Fn() -> Result<Command, BackupError>,
+) -> Result<(String, u64), BackupError> {
+    let mut status = gh_command(runtime()?, id);
     status.args([
         "auth",
         "status",
@@ -169,7 +199,7 @@ async fn verify(ctx: &OperationContext, id: &str) -> Result<(String, u64), Backu
     let out = credentials::invoke(status, None, ctx).await?;
     let data: Value = serde_json::from_slice(&out).map_err(|_| BackupError::Unverified)?;
     let login = keyring_login(&data)?;
-    let mut user = gh(id)?;
+    let mut user = gh_command(runtime()?, id);
     user.args(["api", "--hostname", "github.com", "/user"]);
     let out = credentials::invoke(user, None, ctx).await?;
     let user: Value = serde_json::from_slice(&out).map_err(|_| BackupError::Unverified)?;
@@ -195,8 +225,8 @@ async fn session<'a>(
         return Err(BackupError::Invalid);
     };
     let ctx = provider.context();
-    inspect(&ctx, &p.profile_id.0, g.generation, session_id).await?;
-    let (actual, id) = verify(&ctx, session_id).await?;
+    inspect(docker()?, &ctx, &p.profile_id.0, g.generation, session_id).await?;
+    let (actual, id) = verify(&ctx, session_id, &docker).await?;
     if id != account_id || (!login.is_empty() && login != &actual) {
         return Err(BackupError::IdentityMismatch);
     }
@@ -251,25 +281,77 @@ pub async fn login(
     generation: &str,
     image: &str,
 ) -> Result<(String, u64), BackupError> {
+    interactive_login(profile, generation, image, None).await
+}
+
+/// The wizard supplies a private pipe on stdin. Only gh reads the terminal.
+pub async fn guided_login(profile: &str, generation: &str, image: &str) -> Result<(), BackupError> {
+    use std::os::fd::AsFd;
+    let ack = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(Receiver::from_owned_fd)
+        .map_err(|_| BackupError::Invalid)?;
+    interactive_login(profile, generation, image, Some(ack))
+        .await
+        .map(|_| ())
+}
+
+async fn interactive_login(
+    profile: &str,
+    generation: &str,
+    image: &str,
+    ack: Option<Receiver>,
+) -> Result<(String, u64), BackupError> {
     let generation = generation
         .parse::<u64>()
         .map_err(|_| BackupError::Invalid)?;
     if !component(profile)
         || generation == 0
         || !pinned(image)
-        || !std::io::stdin().is_terminal()
+        || (ack.is_none() && !std::io::stdin().is_terminal())
         || !std::io::stderr().is_terminal()
     {
         return Err(BackupError::Invalid);
     }
+    let tty = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|_| BackupError::Unavailable)?;
+    login_with(profile, generation, image, docker, tty, ack).await
+}
+
+const CLEANUP_WARNING: &str =
+    "Could not verify login cleanup. Check the local container runtime before retrying.";
+
+async fn login_with(
+    profile: &str,
+    generation: u64,
+    image: &str,
+    runtime: impl Fn() -> Result<Command, BackupError>,
+    tty: fs::File,
+    ack: Option<Receiver>,
+) -> Result<(String, u64), BackupError> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| BackupError::Unavailable)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(|_| BackupError::Unavailable)?;
+    let deadline = tokio::time::sleep(Duration::from_secs(600));
     let ctx = OperationContext {
         operation_id: OperationId("container-login".into()),
         cancellation: Default::default(),
     };
-    let mut cmd = docker()?;
+    // Finish the bounded create even on interruption. No process runs
+    // until we hold the full ID, so a failed create cannot strand a login.
+    let name = format!("mesh-login-{}", crate::backup::random_id()?);
+    let marker = crate::backup::random_id()?;
+    let mut cmd = runtime()?;
     cmd.args([
-        "run",
-        "--detach",
+        "create",
+        "--name",
+        &name,
+        "--label",
+        &format!("mesh.login={marker}"),
         "--rm",
         "--pull=never",
         "--read-only",
@@ -289,16 +371,61 @@ pub async fn login(
         &format!("mesh.generation={generation}"),
         image,
     ]);
-    let bytes = credentials::invoke(cmd, None, &ctx).await?;
-    let id = std::str::from_utf8(&bytes)
-        .map_err(|_| BackupError::Invalid)?
-        .trim();
-    if !credentials::digest(id) {
-        return Err(BackupError::Invalid);
-    }
+    let created = credentials::invoke(cmd, None, &ctx)
+        .await
+        .and_then(|bytes| {
+            let id = std::str::from_utf8(&bytes)
+                .map_err(|_| BackupError::Invalid)?
+                .trim();
+            if !credentials::digest(id) {
+                return Err(BackupError::Invalid);
+            }
+            Ok(id.to_owned())
+        });
+    let id = match created {
+        Ok(id) => id,
+        Err(error) => {
+            // Docker may have created the object before the client timed out.
+            // Discover it by name, but never remove by a reusable name.
+            // Share one command budget across discovery attempts, leaving
+            // the CLI's remaining cleanup budget for removal by full ID.
+            let discover = async {
+                let mut delay = Duration::from_millis(100);
+                loop {
+                    match container_info(runtime()?, &ctx, &name).await {
+                        Err(BackupError::Unavailable) => {
+                            tokio::time::sleep(delay).await;
+                            delay = (delay * 2).min(Duration::from_secs(2));
+                        }
+                        result => return result,
+                    }
+                }
+            };
+            let cleanup = if let Ok(Ok(info)) = tokio::time::timeout(TIMEOUT, discover).await
+                && info["Name"] == format!("/{name}")
+                && info["Config"]["Labels"]["mesh.login"] == marker
+                && let Some(id) = info["Id"].as_str()
+            {
+                remove_container(&runtime, &ctx, id).await
+            } else {
+                Err(BackupError::Unverified)
+            };
+            if cleanup.is_err() {
+                eprintln!("{CLEANUP_WARNING}");
+            }
+            return Err(error);
+        }
+    };
+    let id = id.as_str();
+    let guided = ack.is_some();
+    let mut ack = ack;
+    let mut interactive = None;
     let start = async {
-        inspect(&ctx, profile, generation, id).await?;
-        let mut cmd = gh(id)?;
+        let mut start = runtime()?;
+        start.args(["start", id]);
+        credentials::invoke(start, None, &ctx).await?;
+        inspect(runtime()?, &ctx, profile, generation, id).await?;
+        let mut cmd = gh_command(runtime()?, id);
         cmd.kill_on_drop(true).args([
             "auth",
             "login",
@@ -309,32 +436,69 @@ pub async fn login(
             "https",
             "--skip-ssh-key",
         ]);
-        let tty = fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/tty")
-            .map_err(|_| BackupError::Unavailable)?;
-        cmd.stdout(tty);
-        if !cmd
-            .status()
+        if guided {
+            cmd.stdin(tty.try_clone().map_err(|_| BackupError::Unavailable)?);
+        }
+        let child = interactive.insert(
+            cmd.stdout(tty)
+                .spawn()
+                .map_err(|_| BackupError::Unavailable)?,
+        );
+        if !child
+            .wait()
             .await
             .map_err(|_| BackupError::Unavailable)?
             .success()
         {
             return Err(BackupError::SignInRequired);
         }
-        let (_, account) = verify(&ctx, id).await?;
+        let (_, account) = verify(&ctx, id, &runtime).await?;
         Ok((id.to_owned(), account))
     };
-    let outcome = tokio::select! {
-        result=start=>result,
-        _=tokio::signal::ctrl_c()=>Err(BackupError::Unavailable),
-        _=tokio::time::sleep(Duration::from_secs(600))=>Err(BackupError::Unavailable),
+    let mut outcome = tokio::select! {
+        biased;
+        _ = interrupt.recv() => Err(BackupError::Unavailable),
+        _ = terminate.recv() => Err(BackupError::Unavailable),
+        _ = deadline => Err(BackupError::Unavailable),
+        // Until verification sends the reference, neither EOF nor a byte
+        // is a valid acknowledgement. Cancel before starting any more work.
+        _ = async {
+            if let Some(pipe) = &mut ack {
+                let _ = pipe.read_u8().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => Err(BackupError::Unavailable),
+        result = start => result,
     };
-    if outcome.is_err()
-        && let Ok(mut stop) = docker()
-    {
-        stop.args(["stop", "--time", "2", id]);
-        let _ = credentials::invoke(stop, None, &ctx).await;
+    if let (Ok((session_id, account_id)), Some(mut pipe)) = (&outcome, ack) {
+        let reference =
+            serde_json::json!({"container":{"session_id":session_id,"account_id":account_id}});
+        // A missing acknowledgement (including CLI exit) revokes this login.
+        let delivered = writeln!(std::io::stdout(), "{reference}").is_ok()
+            && tokio::select! {
+                biased;
+                _ = interrupt.recv() => false,
+                _ = terminate.recv() => false,
+                // Allow the maximum CLI request timeout plus connection and output time.
+                _ = tokio::time::sleep(Duration::from_secs(86_400 + 60)) => false,
+                byte = pipe.read_u8() => matches!(byte, Ok(b'1')),
+            };
+        if !delivered {
+            outcome = Err(BackupError::Unavailable);
+        }
+    }
+    if outcome.is_err() {
+        if let Some(mut child) = interactive
+            && child.id().is_some()
+        {
+            let _ = child.kill().await;
+        }
+        // Also remove containers cancelled before 'start' completed.
+        if let Err(error) = remove_container(&runtime, &ctx, id).await {
+            eprintln!("{CLEANUP_WARNING}");
+            return Err(error);
+        }
     }
     outcome
 }

@@ -18,15 +18,20 @@ fn queue(f: &Fixture) -> CaptureQueue {
 }
 
 async fn start(f: &Fixture) -> RootId {
-    let service = open(f);
     let change = Change::Synchronize {
         label: "Offline notes".into(),
         path: f.path("a/Notes").display().to_string(),
         exclusions: vec![],
         destinations: vec![f.destination("a", Role::Primary)],
     };
+    apply(f, change).await
+}
+
+async fn apply(f: &Fixture, change: Change) -> RootId {
+    let service = open(f);
     let p = service.enrollment.preview(&f.ctx, change).await.unwrap();
     let confirm = Confirmation {
+        category: Some(meshed_protocol::backup::ConfirmationCategory::Folder),
         preview_id: p.preview_id,
         expected_revision: p.revision,
         access: true,
@@ -76,6 +81,68 @@ async fn read(
         byte_offset: 0,
     };
     request(&open(f), &f.ctx.client_id, None, cmd).await
+}
+
+#[tokio::test]
+async fn paused_source_keeps_saved_versions_readable_without_resuming_sync() {
+    let f = Fixture::new();
+    let id = start(&f).await;
+    queue(&f).run_one(&id).await.unwrap();
+    fs::rename(f.path("storage/a"), f.path("storage/offline")).unwrap();
+    fs::write(f.path("a/Notes/draft"), "saved").unwrap();
+    assert!(queue(&f).run_one(&id).await.is_err());
+    apply(
+        &f,
+        Change::Pause {
+            source_id: id.clone(),
+        },
+    )
+    .await;
+
+    let list = read(&f, &id, None, None).await.unwrap();
+    let version = list["saves"][0]["version"].as_str().unwrap();
+    let saved = read(&f, &id, Some("draft"), Some(version)).await.unwrap();
+    assert_eq!(saved["contents"], json!(b"saved"));
+    let refresh = SyncCommand::Refresh {
+        source_id: id.clone(),
+    };
+    assert_eq!(
+        request(&open(&f), &f.ctx.client_id, None, refresh).await,
+        Err(BackupError::Invalid)
+    );
+    fs::write(f.path("a/Notes/.gitignore"), "draft\n").unwrap();
+    assert!(read(&f, &id, Some("draft"), Some(version)).await.is_err());
+}
+
+#[tokio::test]
+async fn cached_pending_pages_still_require_the_version_and_current_access() {
+    let f = Fixture::new();
+    let id = start(&f).await;
+    queue(&f).run_one(&id).await.unwrap();
+    fs::rename(f.path("storage/a"), f.path("storage/offline")).unwrap();
+    fs::write(f.path("a/Notes/draft"), [7; 11]).unwrap();
+    assert!(queue(&f).run_one(&id).await.is_err());
+    let service = open(&f);
+    let read_page = |version, byte_offset| {
+        let cmd = SyncCommand::Pending {
+            source_id: id.clone(),
+            path: Some(RelativePath::from_bytes(b"draft")),
+            version,
+            cursor: None,
+            byte_offset,
+        };
+        request(&service, &f.ctx.client_id, None, cmd)
+    };
+    let first = read_page(None, 0).await.unwrap();
+    let version = first["version"].as_str().unwrap().to_owned();
+    assert_eq!(first["contents"].as_array().unwrap().len(), 11);
+    assert!(read_page(None, 8).await.is_err());
+    assert_eq!(
+        read_page(Some(version.clone()), 8).await.unwrap()["contents"],
+        json!([7, 7, 7])
+    );
+    fs::write(f.path("a/Notes/.gitignore"), "draft\n").unwrap();
+    assert!(read_page(Some(version), 8).await.is_err());
 }
 
 #[tokio::test]

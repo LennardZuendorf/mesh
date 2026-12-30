@@ -919,6 +919,7 @@ async fn sha256_storage_is_rejected_at_preview_and_confirmation() {
         BackupError::Unsupported
     );
     let confirm = BackupCommand::Confirm(Confirmation {
+        category: Some(meshed_protocol::backup::ConfirmationCategory::Folder),
         preview_id: p.preview_id,
         expected_revision: p.revision,
         access: true,

@@ -249,7 +249,25 @@ impl History {
         }
         fs::remove_file(self.path.join("mesh-updating"))?;
         live.sync_all()?;
-        Ok(())
+
+        // The journal is durably retired. Only discard this transaction's
+        // pinned files. An unchanged index can leave "next" in place.
+        let opened = private.metadata()?;
+        let current = scratch.symlink_metadata()?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(invalid());
+        }
+        for (name, expected) in [("previous", update.prior), ("next", Some(update.intended))] {
+            let path = scratch.join(name);
+            if let Some(actual) = digest(&path)? {
+                if Some(actual) != expected {
+                    return Err(invalid());
+                }
+                fs::remove_file(path)?;
+            }
+        }
+        fs::remove_dir(scratch)?;
+        live.sync_all()
     }
 
     /// Bind one cycle to all enabled destinations in configured order, including
@@ -270,6 +288,7 @@ impl History {
                 operation_id: self.context.operation_id.clone(),
                 cancellation: self.context.cancellation.clone(),
             },
+            ranges: self.ranges.clone(),
             observations: Some(rows),
         })
     }

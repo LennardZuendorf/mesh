@@ -24,7 +24,7 @@ mod standard_git;
 mod transfer;
 pub(crate) use transfer::Transfer;
 
-pub use container_gh::login;
+pub use container_gh::{guided_login, login};
 pub use standard_git::credential_operation;
 
 const TIMEOUT: Duration = Duration::from_secs(30);

@@ -55,7 +55,7 @@ async fn preview_then_enable() {
     assert_eq!(req.frame.idempotency_key.as_ref().unwrap().0, "review-1");
     assert_eq!(
         req.command(),
-        json!({"backup":{"confirm":{"preview_id":ID,"expected_revision":7,"access":true,"history":false}}})
+        json!({"backup":{"confirm":{"category":"folder","preview_id":ID,"expected_revision":7,"access":true,"history":false}}})
     );
     success(&mut req).await;
     let record = Peer::finish(child, 0).await;
@@ -407,4 +407,26 @@ async fn exclusions_require_explicit_replacement_or_clear() {
         args.extend(flags);
         Peer::finish(peer.run(&args), 2).await;
     }
+}
+
+#[tokio::test]
+async fn destination_apply_requires_a_destination_preview() {
+    let peer = Peer::new();
+    let child = peer.run(&[
+        "destination",
+        "apply",
+        "--preview",
+        ID,
+        "--revision",
+        "7",
+        "--key",
+        "configure",
+    ]);
+    let mut request = peer.request().await;
+    assert_eq!(
+        request.command()["backup"]["confirm"]["category"],
+        "destination"
+    );
+    success(&mut request).await;
+    Peer::finish(child, 0).await;
 }

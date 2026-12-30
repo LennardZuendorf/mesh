@@ -64,7 +64,10 @@ async fn app_setup_verifies_installation_then_exports_an_importable_grant() {
     req.ok(reply(profile, 31)).await;
     let result = Peer::finish(child, 0).await;
     assert_eq!(result["kind"], "preview");
-    assert_eq!(result["data"]["setup"]["grant"], grant);
+    let mut displayed = grant.clone();
+    displayed["api"]["app"]["app_id"] = json!("17");
+    displayed["api"]["app"]["installation_id"] = json!("31");
+    assert_eq!(result["data"]["setup"]["grant"], displayed);
     assert_eq!(result["data"]["setup"]["principal_id"], "31");
     assert_eq!(result["data"]["setup"]["owner_id"], "74");
     assert!(
@@ -218,4 +221,54 @@ async fn verified_setup_never_overwrites_a_previous_grant() {
         "invalid_input"
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), "previous");
+}
+
+#[tokio::test]
+async fn github_ids_stay_exact_in_setup_and_preview_json() {
+    let p = Peer::new();
+    let id = "9007199254740993";
+    for (method, flags, keys) in [
+        (
+            "app",
+            vec![
+                "--app-id",
+                id,
+                "--installation-id",
+                id,
+                "--signer-id",
+                DIGEST,
+            ],
+            vec!["app_id", "installation_id"],
+        ),
+        (
+            "container",
+            vec!["--account-id", id, "--session-id", DIGEST],
+            vec!["account_id"],
+        ),
+    ] {
+        let mut args = vec![
+            "destination",
+            "setup",
+            "home",
+            "--method",
+            method,
+            "--owner",
+            "example",
+        ];
+        args.extend(flags);
+        let child = p.run(&args);
+        let mut req = p.request().await;
+        let profile = req.command()["backup"]["preview"]["profile"].clone();
+        req.ok(reply(profile, id.parse().unwrap())).await;
+        let result = Peer::finish(child, 0).await;
+        let data = &result["data"];
+        for grant in [
+            &data["setup"]["grant"],
+            &data["profiles"][0]["transport"]["isolated"]["grant"],
+        ] {
+            for key in &keys {
+                assert_eq!(grant["api"][method][*key], id);
+            }
+        }
+    }
 }

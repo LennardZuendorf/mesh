@@ -50,6 +50,7 @@ pub struct Activation {
     pub enrollment: Enrollment,
     pub permits: BindingPermits,
     pub(crate) refresh: Mutex<HashSet<RootId>>,
+    pub(crate) ranges: meshed_core::backup::read::RangeCache,
     pub(crate) restores: crate::restore::RestoreCache,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -199,6 +200,7 @@ impl Activation {
         Self {
             enrollment: Enrollment::new(owner, provider),
             permits: BindingPermits::default(),
+            ranges: Default::default(),
             restores: Default::default(),
             refresh: Default::default(),
         }

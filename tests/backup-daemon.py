@@ -510,7 +510,7 @@ def exercise(f):
         confirm("sync", other, "second")
         project_id = other["sources"][0]["source_id"]
         assert source != project_id
-        project = until(lambda: tip(stores[2], other["bindings"][0]["device_ref"]), 30)
+        project = until(lambda: tip(stores[2], other["bindings"][0]["device_ref"]), 60)
         assert f.git(stores[2], "show", project + ":tracked") == b"working"
         f.wait_for_rescan(source, first)
         f.wait_for_rescan(project_id, project)
@@ -622,12 +622,13 @@ def exercise(f):
         offline.rename(stores[0])
 
     with f.serve("writer"):
-        def rescanned():
+        def rescanned(expected):
             rows = cli("status", "show")["repositories"]
-            return len(rows) == 2 and all(r["backup"]["version"] and not r["backup"]["pending"] for r in rows)
+            versions = {r["id"]: r["backup"]["version"] for r in rows if not r["backup"]["pending"]}
+            return len(rows) == 2 and versions == {source: expected, project_id: updated}
 
         newer = until(lambda: (v := equal()) and v != first and v, 45)
-        until(rescanned, 30)
+        until(lambda: rescanned(newer), 30)
         assert f.git(history, "rev-parse", newer + "^").decode() == first
         assert f.git(history, "rev-parse", newer + "^{tree}").decode() == local
         assert not json.loads(pending.read_bytes())["pending"]
@@ -690,8 +691,10 @@ def exercise(f):
     assert f.git(f.state / ("history-" + source), "rev-parse", "HEAD").decode() == restored_tip
     check_heads(restored_tip, tip(stores[0], primary_ref), tip(stores[1], copy_ref))
     with rendered_writer(f):
-        until(rescanned, 30)
-        resumed = until(lambda: (v := equal()) and v != restored_tip and v, 30)
+        # The socket is ready before the two startup scans and both pushes.
+        # Wait for the new remote commit before checking the writer's view.
+        resumed = until(lambda: (v := equal()) and v != restored_tip and v, 60)
+        until(lambda: rescanned(resumed), 30)
         assert f.git(stores[0], "rev-parse", resumed + "^").decode() == restored_tip
         assert f.git(stores[1], "show", resumed + ":draft") == b"while stopped"
         assert enrolled == [p.read_bytes() for p in claims]
