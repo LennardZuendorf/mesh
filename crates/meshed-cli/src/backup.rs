@@ -307,8 +307,9 @@ impl Options {
     }
 }
 impl Confirm {
-    fn split(self) -> (Connection, Action) {
+    fn split(self, category: ConfirmationCategory) -> (Connection, Action) {
         let command = BackupCommand::Confirm(Confirmation {
+            category: Some(category),
             preview_id: self.preview,
             expected_revision: Revision(self.revision),
             access: self.access,
@@ -325,7 +326,7 @@ impl Destinations {
     pub(crate) fn into_action(self) -> Parsed {
         Ok(match self {
             Self::List(o) => o.with(BackupCommand::ListProfiles),
-            Self::Apply(c) => c.split(),
+            Self::Apply(c) => c.split(ConfirmationCategory::Destination),
             Self::Setup { setup, options } => {
                 let setup = setup.prepare(options.connection.json)?;
                 (
@@ -469,7 +470,7 @@ impl Backups {
     pub(crate) fn into_action(self) -> Parsed {
         let (options, change) = match self {
             Self::List(o) => return Ok(o.with(BackupCommand::ListSources)),
-            Self::Enable(c) => return Ok(c.split()),
+            Self::Enable(c) => return Ok(c.split(ConfirmationCategory::Folder)),
             Self::Status { source, options } => {
                 return Ok((
                     options.connection,
@@ -787,18 +788,25 @@ fn unknown() -> Failure {
     )
 }
 
+pub(crate) async fn prepare_setup(
+    b: &BackupAction,
+    helper: &mut Option<tokio::process::Child>,
+) -> Result<Option<CommandV1>, Failure> {
+    match &b.input {
+        Input::Setup(setup) => setup.command(helper).await.map(Some),
+        Input::Command(_) => Ok(None),
+    }
+}
+
 pub(crate) async fn run(
     path: &Path,
     b: &BackupAction,
     known: &mut Option<String>,
+    prepared: Option<CommandV1>,
 ) -> Result<Record, Failure> {
-    let generated;
     let command = match &b.input {
         Input::Command(command) => command.as_ref(),
-        Input::Setup(setup) => {
-            generated = setup.command().await?;
-            &generated
-        }
+        Input::Setup(_) => prepared.as_ref().ok_or_else(Failure::protocol)?,
     };
     let req = request(command.clone(), b.key.as_deref());
     if serde_json::to_vec(&ClientFrameV1::Request(req.clone()))
@@ -927,6 +935,9 @@ pub(crate) fn revisions(value: &mut Value) {
                         | "profile_revision"
                         | "user_id"
                         | "owner_id"
+                        | "app_id"
+                        | "installation_id"
+                        | "account_id"
                         | "remote_id"
                         | "repository_id"
                 ) && v.is_number()
@@ -1035,7 +1046,10 @@ fn human_preview(change: &Change, p: &Preview) -> Vec<String> {
         || p.history
         || matches!(
             change,
-            Change::Synchronize { .. } | Change::Upgrade { .. } | Change::Rebind { .. }
+            Change::Synchronize { .. }
+                | Change::Upgrade { .. }
+                | Change::Rebind { .. }
+                | Change::Exclusions { .. }
         )
     {
         lines.push(format!(

@@ -1,4 +1,4 @@
-"""Build and smoke-test a native, ad hoc signed Mesh preview on macOS."""
+"""Build and smoke-test an ad hoc signed Mesh preview on Apple Silicon."""
 
 import argparse
 from datetime import datetime, timezone
@@ -140,7 +140,7 @@ def build_binary(package, name, *options):
 
 
 def scheduled_dmg(stage, target, binary, version):
-    triple = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}[platform.machine()]
+    triple = "aarch64-apple-darwin"
     volume = stage / "volume"
     app = volume / "Mesh.app"
     assemble(app, binary, version, cli=build_binary("meshed-cli", "meshed"))
@@ -167,8 +167,8 @@ def main():
     parser.add_argument("--scheduled", action="store_true",
                         help="Package the scheduled-log reader as a local beta DMG and cask")
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        raise SystemExit("Mesh.app requires a macOS build host")
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        raise SystemExit("Mesh.app requires a native Apple Silicon macOS build host")
     run("npm", "ci", "--ignore-scripts", cwd=CRATE / "ui")
     run("npm", "run", "build", cwd=CRATE / "ui")
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",

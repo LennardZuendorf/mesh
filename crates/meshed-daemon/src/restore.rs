@@ -691,6 +691,9 @@ impl Activation {
         ctx: &ActorContext,
         c: &Confirmation,
     ) -> Result<FetchedRestore> {
+        if c.category.is_some() {
+            return Err(BackupError::Invalid);
+        }
         let review = self
             .restores
             .0

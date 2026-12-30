@@ -549,6 +549,20 @@ fn different_authority(earlier: &[BindingPin], latest: &[BindingPin]) -> bool {
 }
 
 impl Review {
+    fn incoming_tip<'a>(&'a self, requested: Option<&'a String>) -> Result<Option<&'a String>> {
+        if let Some(preview) = &self.preview {
+            if requested.is_some_and(|tip| tip != &preview.incoming) {
+                return Err(BackupError::Invalid);
+            }
+            return Ok(Some(&preview.incoming));
+        }
+        let selected = requested.or(self.tips.first());
+        if selected.is_some_and(|tip| !self.exposure.iter().any(|e| &e.tip == tip)) {
+            return Err(BackupError::Invalid);
+        }
+        Ok(selected)
+    }
+
     fn renewed_bindings(
         &self,
         current: &[Observation],
@@ -698,11 +712,12 @@ pub(crate) async fn request(
     let source = registry
         .sources
         .get(&id.0)
-        .filter(|s| s.mode == SourceMode::Sync && !s.paused)
+        .filter(|s| s.mode == SourceMode::Sync)
         .ok_or(BackupError::Invalid)?;
     let path = record(owner, &id);
     let mut state: State = pages::load(&path)?;
-    let history = History::new(owner.state.join(format!("history-{}", id.0)));
+    let history = History::new(owner.state.join(format!("history-{}", id.0)))
+        .with_range_cache(service.ranges.clone());
     if matches!(&command, SyncCommand::Pending { .. }) {
         pending::migrate(&owner.state, &id, &mut state)?;
         return pending::inspect(
@@ -710,7 +725,12 @@ pub(crate) async fn request(
         )
         .await;
     }
-    let permit = admit_for_review(owner, &runner, source).await?;
+    let admit = || async {
+        if source.paused {
+            return Err(BackupError::Invalid);
+        }
+        admit_for_review(owner, &runner, source).await
+    };
     let queue = || -> Result<()> {
         service
             .refresh
@@ -720,6 +740,7 @@ pub(crate) async fn request(
         Ok(())
     };
     if matches!(&command, SyncCommand::Inspect { archived: true, .. }) {
+        let permit = admit().await?;
         let mut rules = policy(&registry, source)?;
         let mut current = scan(&permit.root, &rules).map_err(invalid)?;
         if history
@@ -737,6 +758,7 @@ pub(crate) async fn request(
     match command {
         SyncCommand::Pending { .. } => Err(BackupError::Invalid),
         SyncCommand::Refresh { .. } => {
+            let _permit = admit().await?;
             queue()?;
             Ok(json!({"queued":true}))
         }
@@ -748,6 +770,7 @@ pub(crate) async fn request(
             tip,
             ..
         } => {
+            let permit = admit().await?;
             let Some(review) = &mut state.review else {
                 if expected.is_some() {
                     return Err(BackupError::Stale);
@@ -898,26 +921,17 @@ pub(crate) async fn request(
                 if !paths.contains(&bytes.as_slice()) {
                     return Err(BackupError::Invalid);
                 }
-                let history = History::new(owner.state.join(format!("history-{}", id.0)));
+                let incoming = review.incoming_tip(tip.as_ref())?;
                 let mut selected = Vec::new();
                 if let Some(p) = &review.preview {
-                    selected.extend([
-                        ("base", p.base.as_ref()),
-                        ("local", Some(&p.local)),
-                        ("incoming", Some(&p.incoming)),
-                        ("result", review.result_tree.as_ref()),
-                    ]);
+                    selected.extend([("base", p.base.as_ref()), ("local", Some(&p.local))]);
                 } else {
-                    let selected_tip = tip.as_ref().or(review.tips.first());
-                    if selected_tip.is_some_and(|t| !review.exposure.iter().any(|e| &e.tip == t)) {
-                        return Err(BackupError::Invalid);
-                    }
-                    selected.extend([
-                        ("local", state.pending.as_ref()),
-                        ("incoming", selected_tip),
-                        ("result", review.result_tree.as_ref()),
-                    ]);
+                    selected.push(("local", state.pending.as_ref()));
                 }
+                selected.extend([
+                    ("incoming", incoming),
+                    ("result", review.result_tree.as_ref()),
+                ]);
                 let mut longest = 0;
                 for (key, tree) in selected {
                     let mode = match tree {
@@ -1020,6 +1034,8 @@ pub(crate) async fn request(
                 }
                 return Ok(result);
             }
+            // A recorded decision needs no live folder. New work still does.
+            let permit = admit().await?;
             let review = state.review.as_mut().ok_or(BackupError::Stale)?;
             if review.revision != registry.revision
                 || digest((client, &review.nonce))? != preview_id
@@ -1072,65 +1088,82 @@ pub(crate) async fn request(
                         return Err(BackupError::Stale);
                     }
                     answer.resolutions = review.proposed.clone();
-                }
-                for file in resolutions {
-                    let path = file.path.decode().map_err(|_| BackupError::Invalid)?;
-                    if !p.paths.contains(&path) {
-                        return Err(BackupError::Invalid);
+                } else {
+                    let mut positions = p
+                        .paths
+                        .iter()
+                        .enumerate()
+                        .map(|(index, path)| (path.as_slice(), index))
+                        .collect::<std::collections::HashMap<_, _>>();
+                    let mut ordered = BTreeMap::new();
+                    for old in review.proposed.drain(..) {
+                        let index = positions
+                            .get(old.path.as_slice())
+                            .ok_or(BackupError::Invalid)?;
+                        ordered.insert(*index, old);
                     }
-                    let (contents, blob, executable) = match file.result {
-                        ResolutionValue::Delete => (None, None, false),
-                        ResolutionValue::File {
-                            file,
-                            sha256,
-                            executable,
-                        } => {
-                            let input = std::path::Path::new(&file);
-                            if !input.is_absolute()
-                                || input.canonicalize().ok().as_deref() != Some(input)
-                                || owner.protected(input)
-                                || input.starts_with(&source.path)
-                            {
-                                return Err(BackupError::UnsafePath);
+                    // Consume each decoded path once per batch before staging any blobs.
+                    // Earlier batches remain replaceable through the ordered map.
+                    let mut batch = Vec::with_capacity(resolutions.len());
+                    for file in resolutions {
+                        let path = file.path.decode().map_err(|_| BackupError::Invalid)?;
+                        let index = positions
+                            .remove(path.as_slice())
+                            .ok_or(BackupError::Invalid)?;
+                        batch.push((index, path, file.result));
+                    }
+                    for (index, path, result) in batch {
+                        let (contents, blob, executable) = match result {
+                            ResolutionValue::Delete => (None, None, false),
+                            ResolutionValue::File {
+                                file,
+                                sha256,
+                                executable,
+                            } => {
+                                let input = std::path::Path::new(&file);
+                                if !input.is_absolute()
+                                    || input.canonicalize().ok().as_deref() != Some(input)
+                                    || owner.protected(input)
+                                    || input.starts_with(&source.path)
+                                {
+                                    return Err(BackupError::UnsafePath);
+                                }
+                                let proposed =
+                                    meshed_core::config::open_regular(input).map_err(invalid)?;
+                                let history =
+                                    History::new(owner.state.join(format!("history-{}", id.0)));
+                                let oid = history
+                                    .stage_resolution(proposed, &sha256, limit)
+                                    .await
+                                    .map_err(invalid)?;
+                                (None, Some(oid), executable)
                             }
-                            let proposed =
-                                meshed_core::config::open_regular(input).map_err(invalid)?;
-                            let history =
-                                History::new(owner.state.join(format!("history-{}", id.0)));
-                            let oid = history
-                                .stage_resolution(proposed, &sha256, limit)
-                                .await
-                                .map_err(invalid)?;
-                            (None, Some(oid), executable)
-                        }
-                        ResolutionValue::Write {
-                            contents,
-                            executable,
-                        } => {
-                            check_inline(Some(&contents), limit)?;
-                            (Some(contents), None, executable)
-                        }
-                    };
-                    answer.resolutions.push(Resolution {
-                        path,
-                        contents,
-                        blob,
-                        executable,
-                    });
+                            ResolutionValue::Write {
+                                contents,
+                                executable,
+                            } => {
+                                check_inline(Some(&contents), limit)?;
+                                (Some(contents), None, executable)
+                            }
+                        };
+                        ordered.insert(
+                            index,
+                            Resolution {
+                                path,
+                                contents,
+                                blob,
+                                executable,
+                            },
+                        );
+                    }
+                    review.proposed = ordered.into_values().collect();
                 }
-            } else if !resolutions.is_empty() {
+            } else if staging || proposal.is_some() {
                 return Err(BackupError::Invalid);
             }
             if staging {
                 review.nonce = staged_nonce;
-                for r in answer.resolutions {
-                    review.proposed.retain(|old| old.path != r.path);
-                    review.proposed.push(r);
-                }
                 let paths = &review.preview.as_ref().ok_or(BackupError::Invalid)?.paths;
-                review
-                    .proposed
-                    .sort_by_key(|r| paths.iter().position(|p| p == &r.path));
                 review.pages.clear();
                 if review.proposed.len() == paths.len() {
                     let (tree, changes) = history

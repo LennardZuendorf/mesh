@@ -72,6 +72,17 @@ fn decline_retracts_only_the_queued_decision_and_allows_renewal() {
 }
 
 #[test]
+fn conflict_review_rejects_a_different_incoming_tip() {
+    let mut review = saved_review(ReviewKind::Conflict, "pending");
+    let other = "another".to_owned();
+    review.tips.push(other.clone());
+    let original = &review.tips[0];
+    assert_eq!(review.incoming_tip(None), Ok(Some(original)));
+    assert_eq!(review.incoming_tip(Some(original)), Ok(Some(original)));
+    assert_eq!(review.incoming_tip(Some(&other)), Err(BackupError::Invalid));
+}
+
+#[test]
 fn grant_renewal_retains_the_original_tip_across_restart() {
     let mut review = saved_review(ReviewKind::Conflict, "pending");
     let id = meshed_protocol::TargetId("primary".into());
@@ -182,3 +193,6 @@ fn repeated_conflicts_survive_a_subsequent_deletion_preview() {
         Some(b"second".as_slice())
     );
 }
+
+#[path = "../../tests/sync/staging.rs"]
+mod staging;

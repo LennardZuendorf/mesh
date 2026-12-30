@@ -55,7 +55,7 @@ async fn preview_then_enable() {
     assert_eq!(req.frame.idempotency_key.as_ref().unwrap().0, "review-1");
     assert_eq!(
         req.command(),
-        json!({"backup":{"confirm":{"preview_id":ID,"expected_revision":7,"access":true,"history":false}}})
+        json!({"backup":{"confirm":{"category":"folder","preview_id":ID,"expected_revision":7,"access":true,"history":false}}})
     );
     success(&mut req).await;
     let record = Peer::finish(child, 0).await;
@@ -373,8 +373,8 @@ async fn exclusion_changes_preview_the_entire_list_and_require_confirmation() {
             json!({"backup":{"preview":{"exclusions":{"source_id":"notes","exclusions":paths}}}})
         );
         req.ok(json!({"backup":{"preview":{"preview_id":ID,"revision":7,
-            "sources":[{"source_id":"notes","label":"Notes","path":"/fixture/Notes","mode":"backup","exclusions":paths,"paused":false}],
-            "profiles":[],"bindings":[],"effects":[],"exposure":[],"included":3,"bytes":42,"excluded":0,"held":0,"history":false,"access":false}}})).await;
+            "sources":[{"source_id":"notes","label":"Notes","path":"/fixture/Notes","mode":"sync","exclusions":paths,"paused":false}],
+            "profiles":[],"bindings":[],"effects":["Allow 1 previously protected file."],"exposure":[],"included":3,"bytes":42,"excluded":0,"held":0,"history":false,"access":true}}})).await;
         let output = child.wait_with_output().await.unwrap();
         assert!(output.status.success());
         let human = String::from_utf8(output.stdout).unwrap();
@@ -383,6 +383,13 @@ async fn exclusion_changes_preview_the_entire_list_and_require_confirmation() {
                 && human.contains(&format!("mesh backup enable --preview {ID} --revision 7")),
             "{human}"
         );
+        assert!(
+            human.contains(&format!(
+                "mesh sync details --preview {ID} --runtime \"$RUNTIME\""
+            )),
+            "{human}"
+        );
+        assert!(human.contains("--access"), "{human}");
         if paths == json!([]) {
             assert!(human.contains("Clear all"), "{human}");
         } else {
@@ -407,4 +414,26 @@ async fn exclusions_require_explicit_replacement_or_clear() {
         args.extend(flags);
         Peer::finish(peer.run(&args), 2).await;
     }
+}
+
+#[tokio::test]
+async fn destination_apply_requires_a_destination_preview() {
+    let peer = Peer::new();
+    let child = peer.run(&[
+        "destination",
+        "apply",
+        "--preview",
+        ID,
+        "--revision",
+        "7",
+        "--key",
+        "configure",
+    ]);
+    let mut request = peer.request().await;
+    assert_eq!(
+        request.command()["backup"]["confirm"]["category"],
+        "destination"
+    );
+    success(&mut request).await;
+    Peer::finish(child, 0).await;
 }

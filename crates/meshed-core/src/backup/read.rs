@@ -8,7 +8,7 @@ use crate::{GitRunner, OperationContext, OperationId, ProcessGitRunner};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::OsString,
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
@@ -17,6 +17,7 @@ use std::{
         fs::{FileExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -663,8 +664,69 @@ impl VerifiedTree {
     }
 }
 
+// A review can alternate between base, local, incoming, result and proposal.
+// Keep only unlinked, read-only files. Never cache path resolution or access.
+const RANGE_SLOTS: usize = 5;
+const MAX_CACHED_BLOB: u64 = 100 * 1024 * 1024;
+
+#[derive(Clone, Default)]
+pub struct RangeCache(Arc<tokio::sync::Mutex<VecDeque<CachedBlob>>>);
+
+struct CachedBlob {
+    path: PathBuf,
+    id: String,
+    size: u64,
+    file: File,
+}
+
+impl RangeCache {
+    pub(super) async fn read(
+        &self,
+        path: &Path,
+        object: &Object,
+        offset: u64,
+    ) -> io::Result<(Vec<u8>, u64)> {
+        let mut entries = self.0.lock().await;
+        let entry = if let Some(index) = entries
+            .iter()
+            .position(|e| e.path == path && e.id == object.id && e.size == object.size)
+        {
+            entries.remove(index).ok_or_else(invalid)?
+        } else {
+            CachedBlob {
+                path: path.to_owned(),
+                id: object.id.clone(),
+                size: object.size,
+                file: HistoryReader::new(path).unpack(object).await?,
+            }
+        };
+        let mut bytes = vec![0; object.size.saturating_sub(offset).min(65536) as usize];
+        entry
+            .file
+            .read_exact_at(&mut bytes, offset.min(object.size))?;
+        if object.size <= MAX_CACHED_BLOB {
+            if entries.len() == RANGE_SLOTS {
+                entries.pop_front();
+            }
+            entries.push_back(entry);
+        }
+        Ok((bytes, object.size))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static EXTRACTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[path = "../../tests/fixtures/range_cache.rs"]
+mod range_cache_tests;
+
 impl HistoryReader {
     pub(super) async fn unpack(&self, object: &Object) -> io::Result<File> {
+        #[cfg(test)]
+        EXTRACTIONS.set(EXTRACTIONS.get() + 1);
         let scratch = tempfile::tempdir_in(&self.path)?;
         let name = self
             .git(scratch.path(), &["unpack-file", &object.id])

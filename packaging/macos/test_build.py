@@ -97,28 +97,42 @@ class PackageTests(unittest.TestCase):
         image.with_suffix(".dmg.sha256").write_text(line)
         cask = self.render("0.2.2-beta.5", "--local", "aarch64-apple-darwin")
         self.assertIn(image.as_uri(), cask)
+        self.assertIn("depends_on arch: :arm64", cask)
         self.assertIn(line.split()[0], cask)
         self.assertIn('depends_on formula: "LennardZuendorf/tap/mesh"', cask)
         self.assertIn('app "Mesh.app"', cask)
         self.assertNotIn("binary ", cask)
         self.assertNotIn("postflight", cask)
 
-    def test_stable_cask_requires_both_native_images(self):
-        _, arm = self.image("1.2.3", "aarch64-apple-darwin")
-        image, intel = self.image("1.2.3", "x86_64-apple-darwin")
-        (self.work / "SHA256SUMS").write_text(arm + intel)
+    def test_stable_cask_pins_only_the_apple_silicon_image(self):
+        image, arm = self.image("1.2.3", "aarch64-apple-darwin")
+        (self.work / "SHA256SUMS").write_text(arm)
         image.write_bytes(b"tampered")
         self.render("1.2.3", fail=True)
-        self.image("1.2.3", "x86_64-apple-darwin")
+        self.image("1.2.3", "aarch64-apple-darwin")
         cask = self.render("1.2.3")
         self.assertIn(arm.split()[0], cask)
-        self.assertIn(intel.split()[0], cask)
+        self.assertIn("depends_on arch: :arm64", cask)
+        self.assertIn("/v#{version}/Mesh-#{version}-aarch64-apple-darwin.dmg", cask)
+        self.assertNotIn("x86_64", cask)
         self.assertNotIn("file:", cask)
+
+    def test_local_cask_rejects_intel_even_with_a_valid_checksum(self):
+        image, line = self.image("0.2.2-beta.5", "x86_64-apple-darwin")
+        image.with_suffix(".dmg.sha256").write_text(line)
+        self.render("0.2.2-beta.5", "--local", "x86_64-apple-darwin", fail=True)
+
+    def test_non_native_host_stops_before_building(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(sys, "argv", ["build.py"]), \
+                patch.object(build.platform, "machine", return_value="x86_64"), \
+                patch.object(build, "run") as run:
+            with self.assertRaisesRegex(SystemExit, "Apple Silicon"):
+                build.main()
+            run.assert_not_called()
 
     def test_beta_cannot_render_a_public_cask(self):
         _, arm = self.image("0.2.2-beta.5", "aarch64-apple-darwin")
-        _, intel = self.image("0.2.2-beta.5", "x86_64-apple-darwin")
-        (self.work / "SHA256SUMS").write_text(arm + intel)
+        (self.work / "SHA256SUMS").write_text(arm)
         self.render("0.2.2-beta.5", fail=True)
 
 

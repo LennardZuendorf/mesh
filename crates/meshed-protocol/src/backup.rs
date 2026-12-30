@@ -217,9 +217,28 @@ pub enum Change {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationCategory {
+    Destination,
+    Folder,
+}
+
+impl Change {
+    pub fn category(&self) -> ConfirmationCategory {
+        match self {
+            Self::Profile(_) => ConfirmationCategory::Destination,
+            _ => ConfirmationCategory::Folder,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Confirmation {
+    /// Absent on restore requests and pre-category operation receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<ConfirmationCategory>,
     pub preview_id: String,
     pub expected_revision: Revision,
     pub history: bool,

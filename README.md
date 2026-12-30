@@ -8,7 +8,7 @@
 [![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5C5C66?labelColor=2A2A30)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Data Mesh](#data-mesh) · [Operations](docs/operators/operations.md)
+[Install](#install) · [Quick start](#quick-start) · [Configuration](#configuration) · [Schedule](#run-it-on-a-schedule) · [Data Mesh](#data-mesh) · [GitHub App](docs/github-app.md) · [Docs](#documentation)
 
 Mesh is for a folder you edit locally while other people, or agents, merge pull requests on
 either of its two remotes. Each run commits your changes, merges what is new on both remotes
@@ -24,8 +24,8 @@ outside the folder.
 
 ## Install
 
-The command is called `meshed`. It runs on macOS and Linux, on arm64 and x86_64, and needs
-`/usr/bin/git`.
+Mesh releases support Apple silicon Macs and Linux on arm64 and x86_64.
+The sync command `meshed` requires `/usr/bin/git`.
 
 Install the released CLI with Homebrew.
 
@@ -191,7 +191,8 @@ Deletions and conflicts wait for [review](docs/operators/folder-backup.md#review
 
 **Development build only.** Existing Git repositories keep their installed
 writer until the [release and handoff checks](docs/spec/plan.md#verification-and-release-gates)
-pass. Use `mesh destination setup` for guided GitHub setup. Real-account acceptance is pending.
+pass. To sync with a private GitHub repository, follow the
+[GitHub App setup guide](docs/github-app.md). Real-account acceptance is pending.
 
 [Build from source](#build-from-source) and [start the local daemon](docs/operators/folder-backup.md#start-a-local-daemon).
 Use an isolated account for this disposable example. Keep `RUNTIME` set in
@@ -291,11 +292,13 @@ mesh --help
 
 ## Documentation
 
-- [Data Mesh setup and recovery](docs/operators/folder-backup.md)
-- [CLI and terminal dashboard](docs/operators/cli.md)
+- [Data Mesh](docs/operators/folder-backup.md) — start a writer, sync folders and recover files
+- [GitHub App setup](docs/github-app.md) — register the App, choose permissions and verify your first sync
+- [Command line](docs/operators/cli.md) — configure destinations and use the terminal dashboard
 - [Roadmap](https://github.com/LennardZuendorf/mesh/issues/14)
 - [Repository sync operations and recovery](docs/operators/operations.md)
 - [Menu bar app setup](packaging/macos/README.md)
+- [Pre-release QA](docs/operators/pre-release-qa.md)
 - [Product and technical specification](SPEC.md)
 
 ## Contributing

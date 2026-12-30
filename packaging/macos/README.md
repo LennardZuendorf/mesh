@@ -12,7 +12,7 @@ The scheduled build reads version 1 sync results from the existing scheduled wri
 It does not start a daemon, change the LaunchAgent or run Git. Closing the menu
 bar leaves the schedule running.
 
-Build on a Mac with the pinned Rust toolchain,
+Build on an Apple Silicon Mac with the pinned Rust toolchain,
 Python 3, Node.js 24 with npm and Xcode command line tools. The packaging
 script installs the locked UI dependencies and builds the React frontend.
 Before running Cargo directly on macOS, run `npm --prefix crates/meshed-menu-bar/ui ci --ignore-scripts`
@@ -34,7 +34,7 @@ For the default Cargo target directory, check the image and install the app
 through a fresh local Homebrew tap. Stop if the tap already exists.
 
 ```sh
-(cd target && shasum -a 256 -c Mesh-*-apple-darwin.dmg.sha256)
+(cd target && shasum -a 256 -c Mesh-*-aarch64-apple-darwin.dmg.sha256)
 brew tap-new --no-git mesh-local/beta &&
   cp -n target/Casks/mesh-app.rb "$(brew --repository mesh-local/beta)/Casks/" &&
   brew trust --cask mesh-local/beta/mesh-app &&
@@ -58,7 +58,7 @@ The app has no uninstall hook for backup data or the schedule.
 
 The app is not part of the GitHub releases or the shared tap. The script
 `python3 packaging/homebrew/render_cask.py DIST OUT VERSION` renders a public
-cask from a directory that holds both native DMGs and their `SHA256SUMS`.
+cask from the Apple Silicon DMG and its entry in `SHA256SUMS`.
 
 ### Reading scheduled reports
 
@@ -97,21 +97,21 @@ each Data Mesh destination. Compare the primary and copies separately. Closing
 the panel leaves the daemon running. The [Data Mesh guide](../../docs/operators/folder-backup.md)
 covers the private runtime and the distinction between local saves and verified delivery.
 
-Run `python3 packaging/macos/build.py` from the repository root on a Mac with
+Run `python3 packaging/macos/build.py` from the repository root on an Apple Silicon Mac with
 the pinned Rust toolchain, Python 3, Node.js 24 with npm and Xcode command line tools. The packaging
 script installs the locked UI dependencies and builds the React frontend.
 Before running Cargo directly on macOS, run `npm --prefix crates/meshed-menu-bar/ui ci --ignore-scripts`
 and `npm --prefix crates/meshed-menu-bar/ui run build` from the repository root. The build uses
 the locked release profile and Tauri's custom protocol. It needs no Tauri CLI.
 
-The script prints the path to `Mesh-<version>-<architecture>.zip` in Cargo's
+The script prints the path to `Mesh-<version>-arm64.zip` in Cargo's
 target directory. It extracts the zip into temporary storage, verifies the
 ad hoc signature, architecture, accessory metadata and icon, then runs the
 packaged executable with `--check-assets`. This checks the embedded panel files
 and version without creating a window or connecting to a daemon.
 
-The `e2e (macos)` CI job retains its native Intel preview for seven days. Build locally
-for Apple Silicon. These are test packages. Developer ID signing, notarization,
+The `e2e (macos)` CI job builds the Apple Silicon preview on `macos-15` and
+retains it for seven days. These are test packages. Developer ID signing, notarization,
 public releases and installation are separate steps. Leave Gatekeeper enabled.
 
 ### Isolated desktop acceptance

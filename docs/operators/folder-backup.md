@@ -62,7 +62,8 @@ does not transfer ownership or change the version 1 schedule.
 
 ## Choose a destination and folder
 
-Follow the [disposable example](../../README.md#folder-backup) or the
+Follow the [disposable example](../../README.md#data-mesh),
+[GitHub App walkthrough](../github-app.md) or the
 [CLI guide](cli.md#choose-a-destination-once). Do not put credentials in a URL.
 
 1. Preview a named destination. Check the host, account, owner and file limit.

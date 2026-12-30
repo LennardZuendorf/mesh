@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: Data Mesh destinations and File Bridge
 covers: destinations, branch ownership, gateway, routing, authorization, offline changes
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 # Mesh — Data Mesh destinations and File Bridge

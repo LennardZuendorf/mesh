@@ -186,3 +186,63 @@ fn check_and_render_ignore_repo_and_escape_paths() {
     assert!(text.contains("<key>Label</key><string>com.lennarddib.repo-sync</string>"));
     assert!(text.contains("scheduler-error.log"));
 }
+
+#[test]
+fn legacy_paths_keep_unix_bytes_and_text_options_require_utf8() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let (dir, config) = fixture();
+    let raw = OsStr::from_bytes(b"private-\xff");
+    let mesh = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mesh"));
+        cmd.env_clear()
+            .env("HOME", dir.path())
+            .current_dir(dir.path());
+        cmd
+    };
+
+    let checked = mesh()
+        .args(["--check", "--config", &config, "--state-dir"])
+        .arg(raw)
+        .arg("--log-dir")
+        .arg(raw)
+        .output()
+        .unwrap();
+    assert_eq!(checked.stdout, b"Configuration OK: brain\n");
+    assert!(checked.status.success());
+
+    // A replacement-character fallback would incorrectly accept this decoy.
+    let path = dir.path().join(raw);
+    fs::copy(&config, dir.path().join(raw.to_string_lossy().as_ref())).unwrap();
+    let checked = mesh()
+        .args(["--check", "--config"])
+        .arg(raw)
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    assert!(checked.stdout.is_empty());
+
+    // Some filesystems reject non-UTF-8 names before the CLI can read them.
+    if fs::copy(&config, &path).is_ok() {
+        let checked = mesh()
+            .args(["--check", "--config"])
+            .arg(raw)
+            .output()
+            .unwrap();
+        assert_eq!(checked.stdout, b"Configuration OK: brain\n");
+        assert!(checked.status.success());
+    }
+    for (args, message) in [
+        (vec!["--check", "--repo"], "Expected a UTF-8 repository ID"),
+        (vec!["--check"], "Expected a UTF-8 option name"),
+        (
+            vec!["--render-launch-agent", "--config", &config, "--state-dir"],
+            "Launch agent paths must be UTF-8",
+        ),
+    ] {
+        let failed = mesh().args(args).arg(raw).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        assert_eq!(failed.stderr, format!("mesh: {message}\n").as_bytes());
+    }
+}

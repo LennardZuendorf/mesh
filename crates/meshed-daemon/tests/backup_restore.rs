@@ -77,6 +77,7 @@ async fn review(f: &Fixture, a: &Activation, s: Selection) -> Confirmation {
     assert_eq!(p["edits"][0]["change"], "replace");
     assert_eq!(fs::read(f.path("a/Notes/note")).unwrap(), b"pending");
     Confirmation {
+        category: None,
         preview_id: p["preview_id"].as_str().unwrap().into(),
         expected_revision: Revision(p["revision"].as_u64().unwrap()),
         history: false,
@@ -93,6 +94,21 @@ async fn restore_adds_version() {
     let dir = f.path(&format!("state/history-{}", s.source.0));
     let c = review(&f, &service, s.clone()).await;
     assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1");
+    for category in [
+        ConfirmationCategory::Folder,
+        ConfirmationCategory::Destination,
+    ] {
+        let wrong = Confirmation {
+            category: Some(category),
+            ..c.clone()
+        };
+        assert!(matches!(
+            service.prepare_restore(&f.ctx, &wrong).await,
+            Err(BackupError::Invalid)
+        ));
+        assert_eq!(fs::read(f.path("a/Notes/note")).unwrap(), b"pending");
+        assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1");
+    }
     let tx = service.prepare_restore(&f.ctx, &c).await.unwrap();
     let op = OperationId("restore1".into());
     let result = tx.apply(&op).await.unwrap();
@@ -589,6 +605,7 @@ async fn subtree_review_limits_entries_and_bytes_before_confirming_the_entire_pl
     assert!(pages >= 3);
     assert_eq!(paths, expected);
     let c = Confirmation {
+        category: None,
         preview_id: page["preview_id"].as_str().unwrap().into(),
         expected_revision: Revision(page["revision"].as_u64().unwrap()),
         history: false,
@@ -631,6 +648,7 @@ async fn large_subtree_recovers_one_interrupted_receipt_with_pinned_segments() {
     }
     assert_eq!(seen, count);
     let c = Confirmation {
+        category: None,
         preview_id: page["preview_id"].as_str().unwrap().into(),
         expected_revision: Revision(page["revision"].as_u64().unwrap()),
         history: false,
@@ -721,6 +739,7 @@ async fn removing_ignore_rules_cannot_publish_an_unreviewed_local_file() {
     fs::write(root.join(".gitignore"), "private/\n").unwrap();
     let preview = service.preview_restore(&f.ctx, s.clone()).await.unwrap();
     let c = Confirmation {
+        category: None,
         preview_id: preview["preview_id"].as_str().unwrap().into(),
         expected_revision: Revision(preview["revision"].as_u64().unwrap()),
         history: false,

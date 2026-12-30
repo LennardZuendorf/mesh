@@ -71,6 +71,7 @@ async fn enrolled(
     };
     let id = p.sources[0].source_id.clone();
     let confirm = BackupCommand::Confirm(Confirmation {
+        category: Some(meshed_protocol::backup::ConfirmationCategory::Folder),
         preview_id: p.preview_id,
         expected_revision: p.revision,
         access: true,

@@ -64,6 +64,7 @@ async fn command(
     .result
 }
 async fn prepare(f: &Fixture, a: &Actor, change: Change) -> (Preview, BackupCommand) {
+    let category = change.category();
     let result = command(f, a, BackupCommand::Preview(change), None)
         .await
         .unwrap();
@@ -71,6 +72,7 @@ async fn prepare(f: &Fixture, a: &Actor, change: Change) -> (Preview, BackupComm
         panic!("{result:?}")
     };
     let c = BackupCommand::Confirm(Confirmation {
+        category: Some(category),
         preview_id: p.preview_id.clone(),
         expected_revision: p.revision,
         access: true,
@@ -268,6 +270,34 @@ async fn new_source_cannot_adopt_an_existing_history() {
     assert!(!f.path("state/backup-claims.required").exists());
 }
 
+async fn reject_wrong_category(f: &Fixture, actor: &Actor, command_to_apply: &BackupCommand) {
+    let BackupCommand::Confirm(c) = command_to_apply else {
+        panic!()
+    };
+    let wrong = match c.category.unwrap() {
+        ConfirmationCategory::Destination => ConfirmationCategory::Folder,
+        ConfirmationCategory::Folder => ConfirmationCategory::Destination,
+    };
+    let before = f.service.registry().unwrap();
+    for category in [Some(wrong), None] {
+        let request = BackupCommand::Confirm(Confirmation {
+            category,
+            ..c.clone()
+        });
+        let result = command(f, actor, request, Some("wrong-category"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                result,
+                CommandResultV1::Backup(BackupReply::Error(BackupError::Invalid))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(f.service.registry().unwrap(), before);
+    }
+}
+
 #[tokio::test]
 async fn detach_keeps_history() {
     let f = Fixture::new();
@@ -288,6 +318,7 @@ async fn detach_keeps_history() {
         },
     )
     .await;
+    reject_wrong_category(&f, &actor, &detach).await;
     command(&f, &actor, detach, Some("detach")).await.unwrap();
     let history = History::new(f.path(&format!("state/history-{}", id.0)));
     assert_eq!(history.tip().await.unwrap(), Some(save.commit));
@@ -407,6 +438,7 @@ async fn profile_change_fanout() {
     let mut profile = before.profiles["disk"].clone();
     profile.label = "My archive".into();
     let (review, confirm) = prepare(&f, &actor, Change::Profile(Box::new(profile))).await;
+    reject_wrong_category(&f, &actor, &confirm).await;
     assert_eq!(review.sources.len(), 2);
     assert_eq!(review.bindings.len(), 2);
     let result = command(&f, &actor, confirm, Some("edit")).await.unwrap();
@@ -1212,3 +1244,34 @@ async fn reviewed_upgrade_initializes_missing_index_for_the_pinned_backup_tip() 
 
 #[path = "fixtures/incoming.rs"]
 mod incoming;
+
+#[tokio::test]
+async fn existing_receipt_without_category_survives_restart() {
+    let f = Fixture::new();
+    let actor = start(&f).await;
+    let (_, request) = prepare(&f, &actor, f.add("a")).await;
+    let first = command(&f, &actor, request.clone(), Some("old"))
+        .await
+        .unwrap();
+    assert!(matches!(first, CommandResultV1::Operation(_)));
+    drop(actor);
+
+    let path = f.path("runtime/operations.json");
+    let mut store: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let saved = &mut store["records"][0]["command"]["backup"]["confirm"];
+    assert_eq!(
+        saved.as_object_mut().unwrap().remove("category"),
+        Some(serde_json::json!("folder"))
+    );
+    fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+
+    let actor = restart(&f);
+    let BackupCommand::Confirm(mut legacy) = request else {
+        unreachable!()
+    };
+    legacy.category = None;
+    let replay = command(&f, &actor, BackupCommand::Confirm(legacy), Some("old"))
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+}

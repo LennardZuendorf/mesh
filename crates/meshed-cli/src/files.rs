@@ -243,6 +243,7 @@ impl Files {
                 (
                     connection,
                     FileCommand::ApplyRestore(Confirmation {
+                        category: None,
                         preview_id: preview,
                         expected_revision: meshed_protocol::Revision(revision),
                         access: false,

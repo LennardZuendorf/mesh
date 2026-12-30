@@ -65,6 +65,7 @@ pub struct Exposure<P = Vec<Vec<u8>>> {
 type Observations = Vec<(String, Option<String>)>;
 
 pub struct History {
+    ranges: super::read::RangeCache,
     observations: Option<Observations>,
     path: PathBuf,
     context: OperationContext,
@@ -104,6 +105,7 @@ fn strict_fsck(tree: &str) -> [&str; 6] {
 impl History {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
+            ranges: Default::default(),
             observations: None,
             path: path.into(),
             context: OperationContext {
@@ -111,6 +113,12 @@ impl History {
                 cancellation: Default::default(),
             },
         }
+    }
+
+    /// Share verified range data across requests under the same daemon.
+    pub fn with_range_cache(mut self, ranges: super::read::RangeCache) -> Self {
+        self.ranges = ranges;
+        self
     }
 
     fn environment(&self) -> Vec<(OsString, OsString)> {

@@ -11,6 +11,27 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+fn intersects(paths: &BTreeSet<Vec<u8>>, key: &[u8]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    if paths.contains(key)
+        || key
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'/' && paths.contains(&key[..i]))
+    {
+        return true;
+    }
+    // Only the first key at or after "path/" can start a descendant range.
+    let mut prefix = key.to_vec();
+    prefix.push(b'/');
+    paths
+        .range::<Vec<u8>, _>(&prefix..)
+        .next()
+        .is_some_and(|p| p.starts_with(&prefix))
+}
+
 impl History {
     pub(crate) fn check_transaction(&self) -> io::Result<()> {
         for name in ["mesh-applying", "mesh-updating"] {
@@ -410,9 +431,16 @@ impl History {
         Ok(Some(bytes))
     }
 
+    /// Evaluate a page against one snapshot of retained exclusions.
+    pub fn protected_review_paths(&self, paths: &[Vec<u8>]) -> io::Result<BTreeSet<Vec<u8>>> {
+        for path in paths {
+            read::validate(path)?;
+        }
+        self.exclusions()?.protected(paths)
+    }
+
     pub fn check_review_access(&self, path: &[u8]) -> io::Result<()> {
-        read::validate(path)?;
-        if !self.exclusions()?.protected(&[path.to_vec()])?.is_empty() {
+        if !self.protected_review_paths(&[path.to_vec()])?.is_empty() {
             return Err(invalid());
         }
         Ok(())
@@ -429,11 +457,7 @@ impl History {
             mode: 0,
             link: None,
         };
-        let mut file = HistoryReader::new(&self.path).unpack(&obj).await?;
-        file.seek(io::SeekFrom::Start(offset.min(size)))?;
-        let mut bytes = Vec::new();
-        file.take(65536).read_to_end(&mut bytes)?;
-        Ok((bytes, size))
+        self.ranges.read(&self.path, &obj, offset).await
     }
 
     pub async fn review_mode(&self, tree: &str, path: &[u8]) -> io::Result<&'static str> {
@@ -485,11 +509,7 @@ impl History {
             mode: 0,
             link: None,
         };
-        let mut file = HistoryReader::new(&self.path).unpack(&obj).await?;
-        file.seek(io::SeekFrom::Start(offset.min(size)))?;
-        let mut bytes = Vec::new();
-        file.take(65536).read_to_end(&mut bytes)?;
-        Ok(Some((bytes, size)))
+        self.ranges.read(&self.path, &obj, offset).await.map(Some)
     }
 
     /// Store the exact reviewed bytes. Only the immutable blob name enters the decision journal.
@@ -569,7 +589,8 @@ impl History {
             .iter()
             .map(|h| Ok(read::alias_key(&h?.path)))
             .collect::<io::Result<BTreeSet<_>>>()?;
-        let mut deleted = Vec::new();
+        let mut deleted = BTreeSet::new();
+        let mut review = Vec::new();
         for filter in ["--diff-filter=D", "--diff-filter=d"] {
             for path in self
                 .tree_rows(&[
@@ -588,18 +609,21 @@ impl History {
                 let path = path?;
                 read::validate(&path)?;
                 let key = read::alias_key(&path);
-                if holds
-                    .iter()
-                    .any(|p| read::within(p, Some(&key)) || read::within(&key, Some(p)))
-                {
+                if intersects(&holds, &key) {
                     return Err(io::Error::other("incoming changes intersect a held file"));
                 }
                 if filter == "--diff-filter=D" {
-                    deleted.push(path)
+                    deleted.insert(key);
+                    review.push(path);
+                } else if intersects(&deleted, &key) {
+                    // Git reports file/directory replacements as separate
+                    // deletions and additions. Pin both sides for inspection.
+                    review.push(path);
                 }
             }
         }
-        Ok(deleted)
+        review.sort_unstable();
+        Ok(review)
     }
 }
 

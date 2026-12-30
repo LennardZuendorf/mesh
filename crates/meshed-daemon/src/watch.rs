@@ -485,6 +485,7 @@ mod tests {
             .await
             .unwrap();
         let confirmation = Confirmation {
+            category: Some(meshed_protocol::backup::ConfirmationCategory::Folder),
             preview_id: preview.preview_id,
             expected_revision: preview.revision,
             access: true,
@@ -521,6 +522,7 @@ mod tests {
         };
         let preview = service.preview_restore(&f.ctx, selection).await.unwrap();
         let confirmation = Confirmation {
+            category: None,
             preview_id: preview["preview_id"].as_str().unwrap().into(),
             expected_revision: Revision(preview["revision"].as_u64().unwrap()),
             history: false,
