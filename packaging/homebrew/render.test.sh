@@ -56,6 +56,13 @@ if awk '!/^ *url "/ && length > 118 { bad = 1 } END { exit bad }' "$formula"; th
 if command -v ruby >/dev/null 2>&1; then
   if ruby -c "$formula" >/dev/null 2>&1; then pass ruby-syntax; else fail ruby-syntax "$(ruby -c "$formula" 2>&1)"; fi
 fi
+if command -v brew >/dev/null 2>&1; then
+  if HOMEBREW_NO_AUTO_UPDATE=1 brew style "$formula"; then
+    pass brew-style
+  else
+    fail brew-style "Homebrew rejected the rendered formula"
+  fi
+fi
 
 refuses() { # <name> <dist-dir> <expected message>
   if sh "$render" "$2" "$scratch/out-$1" >/dev/null 2>"$scratch/err-$1"; then
