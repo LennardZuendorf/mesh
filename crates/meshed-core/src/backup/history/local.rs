@@ -11,6 +11,27 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+fn intersects(paths: &BTreeSet<Vec<u8>>, key: &[u8]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    if paths.contains(key)
+        || key
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'/' && paths.contains(&key[..i]))
+    {
+        return true;
+    }
+    // Only the first key at or after "path/" can start a descendant range.
+    let mut prefix = key.to_vec();
+    prefix.push(b'/');
+    paths
+        .range::<Vec<u8>, _>(&prefix..)
+        .next()
+        .is_some_and(|p| p.starts_with(&prefix))
+}
+
 impl History {
     pub(crate) fn check_transaction(&self) -> io::Result<()> {
         for name in ["mesh-applying", "mesh-updating"] {
@@ -568,7 +589,8 @@ impl History {
             .iter()
             .map(|h| Ok(read::alias_key(&h?.path)))
             .collect::<io::Result<BTreeSet<_>>>()?;
-        let mut deleted = Vec::new();
+        let mut deleted = BTreeSet::new();
+        let mut review = Vec::new();
         for filter in ["--diff-filter=D", "--diff-filter=d"] {
             for path in self
                 .tree_rows(&[
@@ -587,18 +609,21 @@ impl History {
                 let path = path?;
                 read::validate(&path)?;
                 let key = read::alias_key(&path);
-                if holds
-                    .iter()
-                    .any(|p| read::within(p, Some(&key)) || read::within(&key, Some(p)))
-                {
+                if intersects(&holds, &key) {
                     return Err(io::Error::other("incoming changes intersect a held file"));
                 }
                 if filter == "--diff-filter=D" {
-                    deleted.push(path)
+                    deleted.insert(key);
+                    review.push(path);
+                } else if intersects(&deleted, &key) {
+                    // Git reports file/directory replacements as separate
+                    // deletions and additions. Pin both sides for inspection.
+                    review.push(path);
                 }
             }
         }
-        Ok(deleted)
+        review.sort_unstable();
+        Ok(review)
     }
 }
 

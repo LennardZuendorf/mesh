@@ -123,3 +123,94 @@ async fn large_conflict_batches_keep_preview_order_and_allow_other_sources_betwe
         assert_eq!(resolution.contents, Some(vec![(i / 1000).min(2) as u8]));
     }
 }
+
+#[tokio::test]
+async fn duplicate_decoded_paths_are_rejected_before_staging_any_file() {
+    let f = Fixture::new();
+    let service = Activation::new(f.service.owner.clone(), f.service.provider.clone());
+    let id = enroll(&f, &service, "a").await;
+    let client = &f.ctx.client_id;
+    let owner = &service.enrollment.owner;
+    let file = record(owner, &id);
+    let mut review = saved_review(ReviewKind::Conflict, "original");
+    review.revision = service.enrollment.registry().unwrap().revision;
+    review
+        .preview
+        .as_mut()
+        .unwrap()
+        .paths
+        .push(b"other".to_vec());
+    let preview_id = digest((client, &review.nonce)).unwrap();
+    {
+        let runner = owner.runner().await.unwrap();
+        pages::save(
+            &file,
+            &State {
+                review: Some(review),
+                ..State::default()
+            },
+            &runner,
+        )
+        .unwrap();
+    }
+    let note = RelativePath::from_bytes(b"note");
+    let submit = |resolutions| {
+        request(
+            &service,
+            client,
+            Some(IdempotencyKey("edit".into())),
+            SyncCommand::Decide {
+                source_id: id.clone(),
+                preview_id: preview_id.clone(),
+                decline: false,
+                proposal: None,
+                resolutions,
+            },
+        )
+    };
+    let delete = |path| FileResolution {
+        path,
+        result: ResolutionValue::Delete,
+    };
+    let encoded = RelativePath::UnixBytes {
+        base64: "bm90ZQ==".into(),
+    };
+    assert_eq!(encoded.decode().unwrap(), note.decode().unwrap());
+    for (result, duplicate) in [
+        (
+            ResolutionValue::Write {
+                contents: b"edit".to_vec(),
+                executable: false,
+            },
+            note.clone(),
+        ),
+        // Opening this input before validating the batch would return UnsafePath.
+        (
+            ResolutionValue::File {
+                file: "relative".into(),
+                sha256: "0".repeat(64),
+                executable: false,
+            },
+            encoded,
+        ),
+    ] {
+        let edit = FileResolution {
+            path: note.clone(),
+            result,
+        };
+        assert_eq!(
+            submit(vec![edit, delete(duplicate)]).await,
+            Err(BackupError::Invalid)
+        );
+    }
+    let before = pages::load(&file).unwrap();
+    assert!(before.receipts.is_empty());
+    assert_eq!(
+        before.review.unwrap().proposed[0].contents.as_deref(),
+        Some(b"original".as_slice())
+    );
+    submit(vec![delete(note)]).await.unwrap();
+    let after = pages::load(&file).unwrap().review.unwrap();
+    assert_eq!(after.proposed.len(), 1);
+    assert!(after.proposed[0].contents.is_none());
+}

@@ -1730,3 +1730,106 @@ async fn file_directory_transitions_leave_a_late_private_child_in_place() {
     assert_eq!(fs::read(f.work.join("notes/draft")).unwrap(), b"draft");
     assert_eq!(f.history.tip().await.unwrap(), Some(local.commit));
 }
+
+#[tokio::test]
+async fn deletion_review_includes_replacement_files_and_binds_their_contents() {
+    for directory in [false, true] {
+        let f = Fixture::new().await;
+        let old = f.work.join("item");
+        if directory {
+            fs::create_dir_all(old.join("nested")).unwrap();
+            fs::write(old.join("first"), "old").unwrap();
+            fs::write(old.join("nested/child"), "old").unwrap();
+        } else {
+            fs::write(&old, "old").unwrap();
+        }
+        let local = f.start().await;
+        let item = f.other.join("item");
+        let replacement = if directory {
+            fs::remove_dir_all(&item).unwrap();
+            item
+        } else {
+            fs::remove_file(&item).unwrap();
+            fs::create_dir_all(item.join("nested")).unwrap();
+            fs::write(item.join("first"), "new").unwrap();
+            item.join("nested/child")
+        };
+        fs::write(&replacement, "replacement").unwrap();
+        fs::write(f.other.join("item-other"), "unrelated").unwrap();
+        let tips = f.incoming();
+        let Outcome::Review(review) = f.run(&local, &tips, None).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(review.kind, ReviewKind::Deletion);
+        assert_eq!(
+            review.paths,
+            [
+                b"item".to_vec(),
+                b"item/first".to_vec(),
+                b"item/nested/child".to_vec()
+            ]
+        );
+        let path = replacement
+            .strip_prefix(&f.other)
+            .unwrap()
+            .as_os_str()
+            .as_encoded_bytes();
+        assert_eq!(
+            f.history
+                .review_range(&review.incoming, path, 0)
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            b"replacement"
+        );
+        let approval = Approval {
+            id: review.id,
+            resolutions: vec![],
+        };
+        fs::write(&replacement, "edited").unwrap();
+        let changed = f.incoming();
+        let Outcome::Review(fresh) = f.run(&local, &changed, Some(&approval)).await.unwrap() else {
+            panic!()
+        };
+        assert_ne!(fresh.id, approval.id);
+        assert_eq!(f.history.tip().await.unwrap(), Some(local.commit));
+    }
+}
+
+#[tokio::test]
+async fn held_path_intersections_distinguish_large_disjoint_sets_and_component_boundaries() {
+    use meshed_core::backup::history::Held;
+    let f = Fixture::new().await;
+    let mut local = f.start().await;
+    let held = |path| Held {
+        path,
+        reason: "oversized".into(),
+    };
+    let mut entries = Vec::new();
+    fs::create_dir(f.other.join("notes")).unwrap();
+    for i in 0..2048 {
+        entries.push(held(format!("notes/{i:04}-held").into_bytes()));
+        fs::write(f.other.join(format!("notes/{i:04}")), "incoming").unwrap();
+    }
+    let tips = f.incoming();
+    local.held = entries.try_into().unwrap();
+    let mut count = 0;
+    f.history
+        .visit_incoming(Some(&local.commit), &local, &tips[0], |_, _| {
+            count += 1;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(count, 2048);
+    for path in ["notes", "notes/0001", "notes/0001/held"] {
+        local.held = vec![held(path.as_bytes().to_vec())].try_into().unwrap();
+        let err = f
+            .history
+            .visit_incoming(Some(&local.commit), &local, &tips[0], |_, _| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("held file"));
+    }
+}

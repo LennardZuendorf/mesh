@@ -1028,6 +1028,32 @@ def bidirectional(f):
         f.wait_for_rescan(source, incoming)
         assert converged() == incoming
     print("ok other_clone_bidirectional", flush=True)
+    # Review both sides of a file/directory replacement before approval.
+    children = {"incoming/draft": b"draft", "incoming/sub/nested": b"nested"}
+    for key, replacements in [("expand", children), ("collapse", {"incoming": b"replacement"})]:
+        f.git(clone, "rm", "-r", "incoming")
+        for name, data in replacements.items():
+            (clone / name).parent.mkdir(parents=True, exist_ok=True)
+            (clone / name).write_bytes(data)
+        f.git(clone, "add", "incoming")
+        f.git(clone, "commit", "-m", key)
+        f.git(clone, "push", "origin", f"HEAD:{branch}")
+        incoming = f.git(clone, "rev-parse", "HEAD").decode()
+        with f.serve("writer"):
+            review = f.wait_for_review(source, "deletion", seconds=60)
+            paths = {p["utf8"]["path"] for p in review["paths"]}
+            assert paths == {"incoming", *children}, paths
+            token = review["preview_id"]
+            for name, data in replacements.items():
+                detail = cli("sync", "review", source, "--preview", token, "--path", name)
+                assert bytes(detail["contents"]["incoming"]) == data
+            assert (notes / "incoming").is_file() == (key == "expand")
+            assert cli("sync", "decide", source, "--preview", token, "--key", key)["accepted"]
+            until(lambda: converged() == incoming, 60)
+            f.wait_for_rescan(source, incoming)
+            for name, data in replacements.items():
+                assert (notes / name).read_bytes() == data
+    print("ok replacement_review", flush=True)
     # A clean fast-forward deletion needs explicit approval, even after restart.
     f.git(clone, "rm", "incoming", "shortcut")
     f.git(clone, "commit", "-m", "remote deletion")

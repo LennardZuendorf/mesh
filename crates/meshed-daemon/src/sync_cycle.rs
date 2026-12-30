@@ -1089,7 +1089,7 @@ pub(crate) async fn request(
                     }
                     answer.resolutions = review.proposed.clone();
                 } else {
-                    let positions = p
+                    let mut positions = p
                         .paths
                         .iter()
                         .enumerate()
@@ -1102,10 +1102,18 @@ pub(crate) async fn request(
                             .ok_or(BackupError::Invalid)?;
                         ordered.insert(*index, old);
                     }
+                    // Consume each decoded path once per batch before staging any blobs.
+                    // Earlier batches remain replaceable through the ordered map.
+                    let mut batch = Vec::with_capacity(resolutions.len());
                     for file in resolutions {
                         let path = file.path.decode().map_err(|_| BackupError::Invalid)?;
-                        let index = positions.get(path.as_slice()).ok_or(BackupError::Invalid)?;
-                        let (contents, blob, executable) = match file.result {
+                        let index = positions
+                            .remove(path.as_slice())
+                            .ok_or(BackupError::Invalid)?;
+                        batch.push((index, path, file.result));
+                    }
+                    for (index, path, result) in batch {
+                        let (contents, blob, executable) = match result {
                             ResolutionValue::Delete => (None, None, false),
                             ResolutionValue::File {
                                 file,
@@ -1139,7 +1147,7 @@ pub(crate) async fn request(
                             }
                         };
                         ordered.insert(
-                            *index,
+                            index,
                             Resolution {
                                 path,
                                 contents,
