@@ -40,6 +40,22 @@ change after an upgrade.
 See the [disposable local example](../../README.md#data-mesh) before
 testing any network profiles. Live setup and enrollment need separate approval.
 
+### Provider prerequisites
+
+Local Git storage only needs Git. For each network destination, prepare the
+tools its identity uses before starting setup.
+
+| Identity | Requirements |
+| --- | --- |
+| GitHub App | `/usr/bin/curl`, `/usr/bin/openssl` and a dedicated App signer. See [GitHub App setup](../github-app.md). |
+| Containerized GitHub CLI | Docker Desktop or Kiri on macOS, or `/usr/bin/docker` on Linux. Provide the local Docker socket and reviewed image described below. |
+| SSH | `/usr/bin/ssh`, a dedicated key and independently verified host keys. |
+| Standard HTTPS | macOS Keychain via `/usr/bin/security`, or Linux Secret Service via `/usr/bin/secret-tool` and the private user bus at `/run/user/<uid>/bus`. |
+
+For HTTPS, `mesh-identity` must be a regular executable beside the actual
+daemon binary, owned by the daemon user or root. Group and other users
+must have no write permission on it. Keep credentials outside synced folders.
+
 ### Choose a destination once
 
 For a first GitHub destination, follow [Set up a GitHub App](../github-app.md)

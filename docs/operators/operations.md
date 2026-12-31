@@ -2,7 +2,23 @@
 
 ## Build and install on macOS
 
-From the reviewed checkout run `cargo build --release --workspace --locked`. The default output is `target/release/meshed`. Record its SHA-256 with `shasum -a 256` and inspect the signature with `codesign -dv --verbose=2 target/release/meshed`. The recorded arm64 build was ad-hoc signed. Apply any distribution signing policy before recording the final hash.
+For a terminal install, use the [CLI installation guide](../../README.md#install).
+The steps here install a standalone copy for the version 1 LaunchAgent.
+Check the loaded job and its `ProgramArguments` before changing any binary.
+The LaunchAgent renderer resolves symlinks. A job rendered from Homebrew
+can point into a versioned Cellar directory that disappears during cleanup.
+
+```sh
+command -v meshed
+launchctl print "gui/$(id -u)/com.lennarddib.repo-sync"
+plutil -p "$HOME/Library/LaunchAgents/com.lennarddib.repo-sync.plist"
+```
+
+Compare the loaded executable with the saved job and your shell. If the
+job uses a versioned Homebrew path, preserve the old keg through handoff
+and re-render the job from the new executable before reloading it.
+
+From the reviewed checkout run `cargo build --release --locked -p meshed-cli -p meshed-daemon`. The default output is `target/release/meshed`. Record its SHA-256 with `shasum -a 256` and inspect the signature with `codesign -dv --verbose=2 target/release/meshed`. The recorded arm64 build was ad-hoc signed. Apply any distribution signing policy before recording the final hash.
 
 For a new installation with no active writer, run:
 
@@ -11,6 +27,22 @@ install -d -m 700 "$HOME/.local/share/repo-sync"
 install -m 700 target/release/meshed "$HOME/.local/share/repo-sync/meshed"
 shasum -a 256 "$HOME/.local/share/repo-sync/meshed"
 ```
+
+## Upgrade an existing writer
+
+First record the installed version, hash, configuration, executable paths and
+last completed result. Review the replacement and rollback plan before cutover.
+Verify every configured branch through its actual Git transport, including the
+scheduled signing identity and agent socket. Stop on failed access or unresolved
+work. Preserve the existing schedule, credentials, state, logs and target paths.
+A package reinstall does not authorize a scheduler change.
+
+If you also run the [folder daemon](folder-backup.md#start-a-local-daemon),
+use the existing version 1 configuration with `--v1-config`. Keep source
+roots separate and preserve the private runtime and state directories.
+Do not repeat `--init`, enable incoming writes or transfer ownership during
+an upgrade. See [repository handoff](../spec/tech-release.md#repository-handoff)
+before moving an existing repository between writers.
 
 For an existing writer, acquire runner exclusion, confirm the prior writer exited and resolve any retained repository lock before replacing anything. Keep private verified backups of the executable, configuration, hooks and plist. Under exclusion, install to a temporary sibling, verify its hash and rename it over the destination. For a Node migration, render the plist with the installed Rust executable, preserve the existing paths, socket, label and interval, and hand off to a single scheduler. Version 1 configuration needs no schema conversion. Release the owned exclusion and verify the next scheduled exit and each live destination head before retiring the old writer. For rollback, recheck local edits, branches, remote advances and artifact identities, then restore the verified executable and matching scheduler definition under exclusion. [Release procedure](../spec/tech-release.md) · [Mac installation record](../releases/2026-12-09-rust-cli.md)
 

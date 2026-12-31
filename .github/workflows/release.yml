@@ -104,14 +104,16 @@ jobs:
           set -euo pipefail
           name="mesh-$VERSION-$TRIPLE"
           stage="$RUNNER_TEMP/$name"
-          mkdir -p "$stage/docs/assets" dist
-          cp "target/$TRIPLE/release/mesh" "target/$TRIPLE/release/meshed" "target/$TRIPLE/release/meshed-daemon" "target/$TRIPLE/release/mesh-identity" "$stage/"
-          cp README.md LICENSE "$stage/"
-          cp docs/assets/{icon.svg,icon-light.svg,backup.svg} "$stage/docs/assets/"
-          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon mesh-identity README.md LICENSE docs/assets
+          mkdir -p "$stage" dist
+          python3 packaging/release-docs.py "$stage" "$GITHUB_SHA"
+          cp "target/$TRIPLE/release/"{mesh,meshed,meshed-daemon,mesh-identity} "$stage/"
+          tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon mesh-identity \
+            README.md LICENSE SPEC.md indexed.toml docs packaging
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           tar -C "$check" -xzf "dist/$name.tar.gz"
+          diff -r "$stage" "$check"
+          cmp indexed.toml "$check/indexed.toml"
           for binary in mesh meshed meshed-daemon mesh-identity; do
             out=$("$check/$binary" --version)
             [ "$out" = "$binary $VERSION" ] || { echo "::error::$name/$binary reports '$out'"; exit 1; }

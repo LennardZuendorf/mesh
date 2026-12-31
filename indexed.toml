@@ -1,0 +1,12 @@
+version = 2
+
+[sources.mesh]
+type = "files"
+path = "."
+respect_gitignore = true
+include = [
+    '*.md', 'LICENSE', '*.rs', '*.toml', '*.py', '*.sh', '*.swift',
+    '*.mjs', '*.jsx', '*.ts', '*.tsx', '*.html', '*.css',
+    '*.yml', '*.json', '*.plist', 'packaging/homebrew/render',
+]
+exclude = ['\.vibe/', 'target/', '.*/package-lock\.json']

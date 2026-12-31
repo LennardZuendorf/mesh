@@ -55,26 +55,92 @@ Already syncing a Git working tree with `origin` and `mirror`? Keep using
 
 ## Install
 
-Download the [release archive and SHA256SUMS](https://github.com/LennardZuendorf/mesh/releases/latest)
-for Apple silicon macOS or Linux (arm64 or x86_64). Verify the archive checksum,
-extract it into a new directory and keep all four executables together. From
-that directory, run the following in each terminal you use for the trial.
+Use **Apple silicon macOS** or **Linux on arm64 or x86_64** with Git at
+`/usr/bin/git`. Intel Mac builds ended with v0.2.1. Folder sync requires
+v0.3.1 or later. Choose one CLI installation method per shell.
+
+| Method | When to use it |
+| --- | --- |
+| [Homebrew](#homebrew) | Install or update the stable CLI when the tap has the version you need. |
+| [Release archive](#release-archive) | Select an exact version or try a release before the tap updates. |
+| [Build from source](#build-from-source) | Test a checkout or build the separate [macOS menu bar](packaging/macos/README.md). |
+
+> [!WARNING]
+> Running `meshed` without arguments starts a live sync. Use `mesh help` to explore.
+> Before upgrading, reinstalling or removing a CLI used by a service, check the
+> executable path in its job definition. Follow the [writer handoff](docs/operators/operations.md#upgrade-an-existing-writer)
+> if the job uses that path. A separate copy at `~/.local/share/repo-sync/meshed`
+> stays on its existing version when you update Homebrew.
+
+### Homebrew
 
 ```sh
-export PATH="$PWD:$PATH"
-mesh --version
+brew tap LennardZuendorf/tap
+brew update
+brew info LennardZuendorf/tap/mesh
+```
+
+Check the formula version first. The v0.2.1 formula provides only `meshed`.
+If the tap is behind the [latest release](https://github.com/LennardZuendorf/mesh/releases/latest),
+use the archive for the newer version. Otherwise choose **one** command.
+
+| Goal | Command |
+| --- | --- |
+| First install | `brew install LennardZuendorf/tap/mesh` |
+| Upgrade an older install | `brew upgrade LennardZuendorf/tap/mesh` |
+| Repair the current install | `brew reinstall LennardZuendorf/tap/mesh` |
+
+### Release archive
+
+Download `SHA256SUMS` and **one** archive from the
+[same release](https://github.com/LennardZuendorf/mesh/releases/latest).
+Check `uname -s` and `uname -m` to select the filename ending.
+
+| System | Archive ending |
+| --- | --- |
+| macOS arm64 | `aarch64-apple-darwin.tar.gz` |
+| Linux arm64 | `aarch64-unknown-linux-musl.tar.gz` |
+| Linux x86_64 | `x86_64-unknown-linux-musl.tar.gz` |
+
+In the download directory, set `archive` to the exact filename. This example
+checks only the selected archive and extracts it into a fresh directory.
+
+```sh
+archive=mesh-0.3.2-aarch64-apple-darwin.tar.gz
+(
+  set -eu
+  if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum "$archive")
+  else
+    actual=$(shasum -a 256 "$archive")
+  fi
+  grep -Fxq "$actual" SHA256SUMS || { echo "Checksum mismatch" >&2; exit 1; }
+  dest=$(mktemp -d "$HOME/mesh-bin.XXXXXXXX")
+  tar -xzf "$archive" -C "$dest"
+  printf 'Installed in %s\n' "$dest"
+)
+```
+
+Change into the printed directory and run `export PATH="$PWD:$PATH"` in
+each terminal that needs this version. Keep the directory for as long as
+you use it. For v0.3.2, download the optional
+[installation guides and Indexed configuration](https://github.com/LennardZuendorf/mesh/releases/download/v0.3.2/mesh-0.3.2-docs.zip)
+separately. The [online documentation](https://github.com/LennardZuendorf/mesh#documentation)
+also includes the developer references and configuration examples.
+
+### Verify the installation
+
+```sh
+for tool in mesh meshed-daemon mesh-identity meshed; do
+  command -v "$tool" && "$tool" --version
+done
 mesh help
 ```
 
-Use v0.3.1 or later for folder sync. The archive includes the `mesh` client,
-`meshed-daemon` background service, `mesh-identity` helper and `meshed` repository
-sync command. You also need Git at `/usr/bin/git`. Installing the files leaves
-your existing schedule unchanged.
-
-If you installed with Homebrew, check the version first. The v0.2.1 formula
-only supports repository sync. Use the release archive if your tap still
-provides that version. The [macOS menu bar](packaging/macos/README.md) is a
-separate preview.
+All four commands should resolve to the same installation and report the same
+version. Keep the identity helper beside the daemon. Installation alone starts
+no writer and creates no schedule. Local Git trials need no provider account.
+For remote sync, check the [provider prerequisites](docs/operators/cli.md#provider-prerequisites).
 
 <a id="folder-backup"></a>
 <a id="data-mesh"></a>
@@ -325,22 +391,25 @@ is built from source on a Mac.
 ## Build from source
 
 Use the [pinned Rust toolchain](rust-toolchain.toml) and `/usr/bin/git`.
-On macOS, build the [menu bar frontend](packaging/macos/README.md) first.
-Cargo embeds these files when it builds the workspace.
+For the four CLI tools alone, run the release build from the repository root.
+This path needs no frontend build.
+
+```sh
+cargo build --release --locked -p meshed-cli -p meshed-daemon
+export PATH="$PWD/target/release:$PATH"
+mesh help
+```
+
+These paths assume Cargo's default target directory. [Verify the installation](#verify-the-installation)
+before starting a daemon. To build the full workspace on macOS, install the
+Xcode command line tools and Node.js 24 with npm. Build the embedded frontend
+first. See [macOS packaging](packaging/macos/README.md) for the separate
+preview ZIP and scheduled status DMG.
 
 ```sh
 npm --prefix crates/meshed-menu-bar/ui ci --ignore-scripts
 npm --prefix crates/meshed-menu-bar/ui run build
-```
-
-From the repository root, build the matching `mesh`, `mesh-identity`, `meshed-daemon` and
-`meshed` binaries and check the command list.
-
-```sh
 cargo build --workspace --locked
-export PATH="$PWD/target/debug:$PATH"
-command -v mesh
-mesh --help
 ```
 
 ## Documentation
@@ -355,6 +424,12 @@ mesh --help
 - [Product and technical specification](SPEC.md)
 
 ## Contributing
+
+For optional local code search, [Indexed](https://github.com/LennardZuendorf/indexed)
+reads [indexed.toml](indexed.toml). The configuration selects files under
+its own directory. Keep it at the root of the Mesh checkout or in a dedicated
+documentation directory, outside shared binary directories. With Indexed configured, run
+`indexed index update` from the checkout, then `indexed index search "folder sync"`.
 
 You need Node.js 24 or later and the Rust toolchain in `rust-toolchain.toml`. Run `task check`
 before you open a pull request. It selects the CI checks for your changes. The full suite
