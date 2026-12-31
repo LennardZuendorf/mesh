@@ -74,7 +74,10 @@ export const jobs = {
 
   test(plan) {
     if (plan.panel || (plan.rust && process.platform === 'darwin')) buildPanel();
-    if (plan.scripts) run('node', ['--test', 'scripts/changes.test.mjs', 'scripts/secret-scan.test.mjs']);
+    if (plan.scripts) {
+      run('node', ['--test', 'scripts/changes.test.mjs', 'scripts/secret-scan.test.mjs']);
+      run('python3', ['-B', 'packaging/test_release_docs.py']);
+    }
     if (plan.rust) cargoTest();
     if (plan.parity) shared('rust');
     if (plan.headless) headless();
