@@ -108,12 +108,11 @@ jobs:
           python3 packaging/release-docs.py "$stage" "$GITHUB_SHA"
           cp "target/$TRIPLE/release/"{mesh,meshed,meshed-daemon,mesh-identity} "$stage/"
           tar -C "$stage" -czf "dist/$name.tar.gz" mesh meshed meshed-daemon mesh-identity \
-            README.md LICENSE SPEC.md indexed.toml docs packaging
+            README.md LICENSE SPEC.md docs packaging
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           tar -C "$check" -xzf "dist/$name.tar.gz"
           diff -r "$stage" "$check"
-          cmp indexed.toml "$check/indexed.toml"
           for binary in mesh meshed meshed-daemon mesh-identity; do
             out=$("$check/$binary" --version)
             [ "$out" = "$binary $VERSION" ] || { echo "::error::$name/$binary reports '$out'"; exit 1; }

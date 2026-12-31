@@ -123,9 +123,7 @@ archive=mesh-0.3.2-aarch64-apple-darwin.tar.gz
 
 Change into the printed directory and run `export PATH="$PWD:$PATH"` in
 each terminal that needs this version. Keep the directory for as long as
-you use it. For v0.3.2, download the optional
-[installation guides and Indexed configuration](https://github.com/LennardZuendorf/mesh/releases/download/v0.3.2/mesh-0.3.2-docs.zip)
-separately. The [online documentation](https://github.com/LennardZuendorf/mesh#documentation)
+you use it. The [online documentation](https://github.com/LennardZuendorf/mesh#documentation)
 also includes the developer references and configuration examples.
 
 ### Verify the installation
@@ -426,9 +424,8 @@ cargo build --workspace --locked
 ## Contributing
 
 For optional local code search, [Indexed](https://github.com/LennardZuendorf/indexed)
-reads [indexed.toml](indexed.toml). The configuration selects files under
-its own directory. Keep it at the root of the Mesh checkout or in a dedicated
-documentation directory, outside shared binary directories. With Indexed configured, run
+reads [indexed.toml](indexed.toml) at the root of the Mesh checkout.
+Mesh runs without Indexed. To search the source code, run
 `indexed index update` from the checkout, then `indexed index search "folder sync"`.
 
 You need Node.js 24 or later and the Rust toolchain in `rust-toolchain.toml`. Run `task check`
