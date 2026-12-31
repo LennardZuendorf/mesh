@@ -12,6 +12,15 @@ SCRIPT = Path(__file__).with_name("release-docs.py").resolve()
 
 
 class ReleaseDocsTest(unittest.TestCase):
+    def test_indexed_configuration_stays_in_the_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            subprocess.run(
+                [sys.executable, str(SCRIPT), tmp, "abcdef"],
+                cwd=SCRIPT.parents[1], check=True,
+            )
+            self.assertFalse((output / "indexed.toml").exists())
+
     def test_links_resolve_inside_the_archive_or_at_the_source_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

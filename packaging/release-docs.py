@@ -7,7 +7,7 @@ from shutil import copyfile
 from urllib.parse import unquote
 
 FILES = (
-    "README.md", "LICENSE", "SPEC.md", "indexed.toml",
+    "README.md", "LICENSE", "SPEC.md",
     "docs/assets/icon.svg", "docs/assets/icon-light.svg", "docs/assets/backup.svg",
     "docs/github-app.md", "docs/operators/cli.md", "docs/operators/folder-backup.md",
     "docs/operators/operations.md", "docs/spec/tech-release.md", "packaging/macos/README.md",
