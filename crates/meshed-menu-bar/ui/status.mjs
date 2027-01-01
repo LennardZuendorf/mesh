@@ -25,17 +25,23 @@ export function formatVerification(timestampMs, nowMs = Date.now()) {
   return { age, exact };
 }
 
-export function statusHeading({ scheduled, connected, aggregate }) {
+export function statusHeading({ scheduled, connected, aggregate, repositories }) {
+  const summary = connected ? aggregate : 'Unavailable';
+  const tone = ['Synchronized', 'Verified'].includes(summary) ? 'success'
+    : ['Partial', 'Blocked'].includes(summary) ? 'warning'
+    : 'neutral';
   if (scheduled) {
     return {
-      source: 'Scheduled',
-      summary: connected && aggregate !== 'Unavailable' ? `Last report · ${aggregate}` : 'Unavailable',
+      source: summary === 'Unavailable' ? 'Scheduled' : 'Scheduled · Last report',
+      summary,
+      tone,
       empty: connected ? 'No repositories' : 'Sync reports unavailable. Retrying automatically.',
     };
   }
   return {
-    source: connected ? 'Connected' : '',
-    summary: aggregate,
+    source: connected ? 'Connected' : repositories.length ? 'Last known' : '',
+    summary,
+    tone,
     empty: connected ? 'No repositories' : 'Waiting for the daemon. Retrying automatically.',
   };
 }
@@ -60,7 +66,7 @@ export function detailText(destination, now, scheduled = false) {
   return parts.join(' | ');
 }
 
-export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
+export function repositoryDetails(repo, nowMs = Date.now(), scheduled = false) {
   const parts = [];
   if (repo.stale) parts.push('Stale');
   if (repo.backup) {
@@ -88,11 +94,20 @@ export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
     const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked')).length;
     if (issues) parts.push(`${issues} ${issues === 1 ? 'issue' : 'issues'}`);
   }
+  let timing;
   if (['Synchronized', 'Verified'].includes(repo.state) && (!repo.stale || scheduled)) {
     const verified = formatVerification(repo.oldestVerifiedAtMs, nowMs);
-    if (verified) parts.push(`${scheduled ? 'Reported' : 'Verified'} ${verified.age}`);
+    if (verified) {
+      const age = verified.age === 'Just now' ? 'just now' : verified.age;
+      timing = `${scheduled ? 'Reported' : 'Verified'} ${age}`;
+    }
   }
-  return parts.join(' | ');
+  return { summary: parts.join(' | '), timing };
+}
+
+export function repositorySummary(repo, nowMs = Date.now(), scheduled = false) {
+  const { summary, timing } = repositoryDetails(repo, nowMs, scheduled);
+  return timing ? `${summary}${scheduled ? ' · ' : ' | '}${timing}` : summary;
 }
 
 export function attentionText(model) {
@@ -114,8 +129,11 @@ export function statusAnnouncement(next, previous) {
   const sync = changed && `${bounded(changed.name)}: ${changed.backup.sync}`;
   if (summaryChanged) {
     const { source, summary } = statusHeading(next);
-    const parts = [source || 'Unavailable'];
-    if (summary !== parts[0]) parts.push(summary);
+    if (source === 'Last known') return 'Unavailable. Showing last known results';
+    const parts = [next.scheduled ? 'Scheduled' : source || 'Unavailable'];
+    if (summary !== parts[0]) {
+      parts.push(next.scheduled && summary !== 'Unavailable' ? `Last report · ${summary}` : summary);
+    }
     if (next.attentionCount > 0) parts.push(attentionText(next));
     if (sync) parts.push(sync);
     return parts.join('. ');

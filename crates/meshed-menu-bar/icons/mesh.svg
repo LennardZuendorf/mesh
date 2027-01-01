@@ -1,4 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="88" height="88">
-  <title>meshed menu bar (template)</title>
-  <g fill="#000000"><path d="M5.5 7.5H16.5L11 16.5Z" fill="none" stroke="#000" stroke-width="2" stroke-linejoin="round"/><circle cx="5.5" cy="7.5" r="3.25"/><circle cx="16.5" cy="7.5" r="3.25"/><circle cx="11" cy="16.5" r="3.25"/></g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="88" height="88"><title>meshed menu bar (template)</title><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="22" height="22"><g transform="translate(-2.610 -4.344) scale(0.8780)"><path d="M9.05 12.2H21.95L15.5 22.75Z" fill="none" stroke="#fff" stroke-width="2.35" stroke-linejoin="round"/><circle cx="9.05" cy="12.2" r="3.8" fill="#fff"/><circle cx="21.95" cy="12.2" r="3.8" fill="#fff"/><circle cx="15.5" cy="22.75" r="3.8" fill="#fff"/></g></mask><rect width="22" height="22" fill="#000" mask="url(#m)"/></svg>

@@ -31,4 +31,5 @@ tauri-build = { version = "=2.7.3", default-features = false }
 
 [dev-dependencies]
 meshed-config = { path = "../meshed-config" }
+png = "0.18.1"
 tempfile.workspace = true
