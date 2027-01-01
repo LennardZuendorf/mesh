@@ -735,7 +735,12 @@ impl Enrollment {
                                         ..
                                     },
                             } => {
-                                format!("git@{}:{}/mesh-{name}.git", p.host, p.owner)
+                                format!(
+                                    "{}@{}:{}/mesh-{name}.git",
+                                    p.github_ssh_login(),
+                                    p.host,
+                                    p.owner
+                                )
                             }
                             _ => return Err(BackupError::Invalid),
                         },

@@ -22,6 +22,7 @@ mod container_gh;
 mod credentials;
 mod standard_git;
 mod transfer;
+pub use transfer::ReviewedBranch;
 pub(crate) use transfer::Transfer;
 
 pub use container_gh::{guided_login, login};
@@ -53,6 +54,8 @@ pub struct Provider {
     gh: Option<PathBuf>,
     ssh: PathBuf,
     git_exec_path: Option<PathBuf>,
+    #[cfg(test)]
+    test_tools: Option<PathBuf>,
     cancellation: CancellationToken,
 }
 
@@ -158,7 +161,25 @@ pub(crate) fn repository_name<'a>(
     if remote.host != p.host {
         return Err(BackupError::Invalid);
     }
+    if matches!(p.account, Account::Github { .. })
+        && remote
+            .ssh_login
+            .is_some_and(|login| login != p.github_ssh_login())
+    {
+        return Err(BackupError::Invalid);
+    }
     match (&p.transport, remote.ssh_login, &p.account) {
+        (
+            Transport::Isolated {
+                grant:
+                    Grant {
+                        git: GitIdentity::Ssh { .. },
+                        ..
+                    },
+            },
+            Some(_),
+            Account::Github { .. },
+        ) => {}
         (
             Transport::Isolated {
                 grant:
@@ -400,6 +421,8 @@ impl Provider {
             gh: None,
             ssh: "/usr/bin/ssh".into(),
             git_exec_path: None,
+            #[cfg(test)]
+            test_tools: None,
             cancellation: CancellationToken::new(),
         }
     }
@@ -431,6 +454,8 @@ impl Provider {
             gh: Some(gh.into()),
             ssh: ssh.into(),
             git_exec_path: None,
+            #[cfg(test)]
+            test_tools: None,
             cancellation: CancellationToken::new(),
         }
     }
@@ -1060,3 +1085,7 @@ fn numeric_id(value: &Value) -> Result<u64, BackupError> {
 #[cfg(test)]
 #[path = "../tests/provider/device.rs"]
 mod device_tests;
+
+#[cfg(test)]
+#[path = "../tests/provider/mixed.rs"]
+mod mixed;

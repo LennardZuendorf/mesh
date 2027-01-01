@@ -961,3 +961,54 @@ async fn unsafe_repository_id_is_rejected_before_log_creation() {
     assert!(result.is_err());
     assert!(!f._dir.path().join("escape.log").exists());
 }
+
+#[tokio::test]
+async fn scheduled_push_requires_readback_and_continues_after_missing_ref() {
+    use meshed_core::{SyncOptions, SyncReport, sync_repository};
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    // Simulate a remote accepting the push but declining to advertise the branch afterward.
+    let hook = f._dir.path().join("origin.git/hooks/post-receive");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n/usr/bin/git config uploadpack.hideRefs refs/heads/main\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(f.repo.join("tracked"), "new").unwrap();
+    let mut events = Vec::new();
+    let context = OperationContext {
+        operation_id: OperationId("scheduled-test".into()),
+        cancellation: CancellationToken::new(),
+    };
+    let report = sync_repository(
+        &f.config,
+        SyncOptions {
+            repository: &f.config.repos[0],
+            state_dir: &f.state,
+            log_dir: &f.log,
+            dry_run: false,
+            context: &context,
+            emit: &mut |s| events.push(s.to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let head = git(&f.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&f._dir.path().join("origin.git"), &["rev-parse", "HEAD"]),
+        head
+    );
+    assert!(matches!(report, SyncReport::Failed), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("origin FAILED: push accepted, verification failed"))
+    );
+    assert!(!events.iter().any(|e| e.contains("origin OK")));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.ends_with(&format!("mirror OK {head} verified")))
+    );
+}

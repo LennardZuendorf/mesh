@@ -363,3 +363,201 @@ wait "$descendant"
         );
     }
 }
+
+#[test]
+fn legacy_run_records_redacted_delivery_evidence_and_skips() {
+    use serde_json::Value;
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let _repo = setup_repository(dir);
+    let journal = dir.join("logs/mesh-runs.jsonl");
+    let read = || {
+        fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(invoke(dir, Some("--dry-run")).status.success());
+    assert!(!journal.exists());
+    let run = invoke(dir, None);
+    assert!(run.status.success(), "{run:?}");
+    let rows = read();
+    let receipt = &rows[0];
+    assert_eq!(receipt["schema"], "mesh.run.v1");
+    assert_eq!(receipt["outcome"], "verified");
+    assert_eq!(receipt["source"], "fixture");
+    assert_eq!(receipt["config_revision"].as_str().unwrap().len(), 64);
+    assert_eq!(receipt["destinations"]["origin"]["delivery"], "verified");
+    assert_eq!(receipt["destinations"]["mirror"]["delivery"], "verified");
+    assert!(receipt["identity_generation"].is_null());
+    assert!(!receipt.to_string().contains(dir.to_str().unwrap()));
+    assert_eq!(
+        fs::metadata(&journal).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let repo_lock = meshed_core::repository_lock_path(
+        &dir.join("state"),
+        &dir.join("work").canonicalize().unwrap(),
+    );
+    fs::write(&repo_lock, b"unowned").unwrap();
+    assert!(invoke(dir, None).status.success());
+    let rows = read();
+    assert_eq!(rows[1]["outcome"], "repository_lock_occupied");
+    assert_ne!(rows[1]["run_id"], receipt["run_id"]);
+    fs::write(dir.join("state/runner.lock"), b"unowned").unwrap();
+    assert!(invoke(dir, None).status.success());
+    let rows = read();
+    assert_eq!(rows[2]["outcome"], "runner_lock_occupied");
+    assert!(rows[2]["config_revision"].is_null());
+}
+
+#[test]
+fn unsafe_diagnostic_files_are_untouched_and_never_block_delivery() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let _repo = setup_repository(dir);
+    let journal = dir.join("logs/mesh-runs.jsonl");
+    fs::create_dir(dir.join("logs")).unwrap();
+    let other = dir.join("unrelated");
+    fs::write(&other, b"keep").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&other, &journal).unwrap();
+    assert!(invoke(dir, None).status.success());
+    fs::remove_file(&journal).unwrap();
+    fs::hard_link(&other, &journal).unwrap();
+    assert!(invoke(dir, None).status.success());
+    fs::remove_file(&journal).unwrap();
+    fs::rename(&other, &journal).unwrap();
+    assert!(invoke(dir, None).status.success());
+    assert_eq!(fs::read(journal).unwrap(), b"keep");
+}
+
+#[test]
+fn scheduled_run_identity_is_bound_to_configuration_and_output() {
+    use meshed_client::scheduled::read;
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let _repo = setup_repository(&dir);
+    let config = dir.join(".config/repo-sync/repos.json");
+    let job = dir.join("Library/LaunchAgents/com.lennarddib.repo-sync.plist");
+    let log = dir.join("Library/Logs/repo-sync");
+    let state = dir.join(".local/state/repo-sync");
+    for d in [config.parent().unwrap(), job.parent().unwrap(), &log] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let raw = fs::read(dir.join("repos.json")).unwrap();
+    fs::write(&config, &raw).unwrap();
+    let cfg = meshed_core::validate_config(serde_json::from_slice(&raw).unwrap()).unwrap();
+    fs::write(
+        &job,
+        meshed_core::render_launch_agent(
+            &dir.join(".local/share/repo-sync/meshed"),
+            &config,
+            &state,
+            &log,
+            &cfg,
+        ),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_meshed"));
+    command
+        .env_clear()
+        .env("HOME", &dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("PATH", "/usr/bin:/bin");
+    assert!(command.output().unwrap().status.success());
+    let latest = || read(&dir, time::OffsetDateTime::now_utc()).unwrap().run;
+    assert!(latest().is_none());
+    command.stdout(fs::File::create(log.join("scheduler.log")).unwrap());
+    assert!(command.status().unwrap().success());
+    let run = latest().unwrap();
+    assert!(run.id.starts_with("cli-"));
+    assert_eq!(run.writer_version, env!("CARGO_PKG_VERSION"));
+    let file = log.join("mesh-runs.jsonl");
+    let mut value: serde_json::Value =
+        serde_json::from_str(fs::read_to_string(&file).unwrap().lines().last().unwrap()).unwrap();
+    let replace = |v: &serde_json::Value| fs::write(&file, format!("{v}\n")).unwrap();
+    value["config_revision"] = serde_json::json!("unrelated");
+    replace(&value);
+    assert!(latest().is_none());
+
+    // An optional receipt failure must not look like a scheduler execution error.
+    fs::write(&file, b"unrelated").unwrap();
+    let errors = log.join("scheduler-error.log");
+    command.stderr(fs::File::create(&errors).unwrap());
+    assert!(command.status().unwrap().success());
+    let evidence = read(&dir, time::OffsetDateTime::now_utc()).unwrap();
+    assert_eq!(
+        evidence.aggregate,
+        meshed_protocol::AggregateStateV1::Synchronized
+    );
+    assert!(
+        evidence.repositories[0]
+            .destinations
+            .iter()
+            .all(|d| d.verified_at_ms.is_some())
+    );
+    assert!(evidence.run.is_none());
+    assert_eq!(fs::read(&file).unwrap(), b"unrelated");
+    assert!(fs::read(&errors).unwrap().is_empty());
+    let status = Command::new(env!("CARGO_BIN_EXE_mesh"))
+        .env_clear()
+        .env("HOME", &dir)
+        .args(["status", "--json", "--require-healthy"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let payload: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        payload["data"]["scheduled"]["latest_receipt"],
+        serde_json::Value::Null
+    );
+    assert_eq!(payload["data"]["healthy"], true);
+    fs::write(&errors, b"genuine scheduler failure").unwrap();
+    let stale = read(&dir, time::OffsetDateTime::now_utc()).unwrap();
+    assert_eq!(
+        stale.aggregate,
+        meshed_protocol::AggregateStateV1::Unavailable
+    );
+    // Both rolling tails lose the previous verified run.
+    fs::write(&file, "{\"outcome\":\"failed\"}\n".repeat(5000)).unwrap();
+    fs::write(
+        log.join("scheduler.log"),
+        "Global sync lock occupied; skipped\n".repeat(2500),
+    )
+    .unwrap();
+    let after = read(&dir, time::OffsetDateTime::now_utc()).unwrap();
+    assert!(after.repositories[0].skipped);
+    assert!(
+        after.repositories[0]
+            .destinations
+            .iter()
+            .all(|d| d.verified_at_ms.is_some() && !d.verified())
+    );
+    fs::write(&config, [raw.as_slice(), b" "].concat()).unwrap();
+    let changed = read(&dir, time::OffsetDateTime::now_utc()).unwrap();
+    assert!(
+        changed.repositories[0]
+            .destinations
+            .iter()
+            .all(|d| d.verified_at_ms.is_none())
+    );
+}
+
+#[test]
+fn failed_fetch_records_why_other_push_was_skipped() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let _repo = setup_repository(dir);
+    fs::rename(dir.join("origin.git"), dir.join("offline.git")).unwrap();
+    assert!(!invoke(dir, None).status.success());
+    let line = fs::read_to_string(dir.join("logs/mesh-runs.jsonl")).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(row["destinations"]["origin"]["fetch"], "fetch_failed");
+    assert_eq!(
+        row["destinations"]["mirror"]["delivery"],
+        "skipped_required_fetch"
+    );
+}

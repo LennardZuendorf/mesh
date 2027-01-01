@@ -473,3 +473,105 @@ async fn backup_watch_disconnect_preserves_only_stale_verified_history() {
     assert_eq!(fresh["repositories"][0]["stale"], false);
     finish_watch(child, lines).await;
 }
+
+#[tokio::test]
+async fn dashboard_commands_require_an_explicit_runtime_even_with_a_legacy_default() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let path = home.join(".local/share/mesh/runtime");
+    fs::create_dir_all(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let admin = path.join("admin.credential");
+    fs::write(&admin, [1; 32]).unwrap();
+    fs::set_permissions(&admin, fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = tokio::net::UnixListener::bind(path.join("daemon.sock")).unwrap();
+    for args in [
+        "repo list",
+        "repo show notes",
+        "destination list",
+        "operation show 0123456789abcdef0123456789abcdef",
+        "operation wait 0123456789abcdef0123456789abcdef",
+        "sync issues notes",
+        "backup issues notes",
+        "sync review notes",
+        "status watch",
+        "tui",
+    ] {
+        let process = tokio::process::Command::new(env!("CARGO_BIN_EXE_mesh"))
+            .env_clear()
+            .env("HOME", &home)
+            .args(args.split_whitespace())
+            .kill_on_drop(true)
+            .output();
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("implicit socket access: {args}"),
+            result = timeout(WAIT,process) => assert_eq!(result.unwrap().unwrap().status.code(),Some(2),"{args}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn watch_never_switches_to_admin_after_an_observer_disappears() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let peer = Peer::new();
+    let path = peer.dir.path().join("observer.credential");
+    fs::write(&path, [2; 32]).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut child = peer.run(&["status", "watch"]);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut snap = snapshot();
+    snap["sequence"] = json!(7);
+    let req = subscribe(&peer, &snap).await;
+    assert_eq!(data(&mut lines).await["connected"], true);
+    fs::remove_file(&path).unwrap();
+    drop(req);
+    assert_eq!(data(&mut lines).await["connected"], false);
+    assert!(
+        timeout(Duration::from_millis(1700), peer.listener.accept())
+            .await
+            .is_err()
+    );
+    fs::write(&path, [3; 32]).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (mut stream, _) = timeout(WAIT, peer.listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read_frame::<_, ClientFrameV1>(&mut stream).await.unwrap(),
+        ClientFrameV1::Authenticate {
+            version: meshed_protocol::VERSION,
+            credential: vec![3; 32].into()
+        }
+    );
+    finish_watch(child, lines).await;
+}
+
+#[tokio::test]
+async fn explicit_status_queries_use_only_the_observer_when_present() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let peer = Peer::new();
+    let path = peer.dir.path().join("observer.credential");
+    fs::write(&path, [2; 32]).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(peer.dir.path().join("admin.credential")).unwrap();
+    for args in ["status show", "repo show notes", "backup status"] {
+        let child = peer.run(&args.split_whitespace().collect::<Vec<_>>());
+        let mut req = peer.request().await;
+        assert_eq!(req.command(), json!("status"));
+        req.ok(json!({"status":snapshot()})).await;
+        Peer::finish(child, 0).await;
+    }
+    fs::write(peer.dir.path().join("admin.credential"), [1; 32]).unwrap();
+    fs::set_permissions(
+        peer.dir.path().join("admin.credential"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    fs::write(&path, [2; 31]).unwrap();
+    let child = peer.run(&["backup", "status"]);
+    let denied = Peer::finish(child, 4).await;
+    assert_eq!(denied["error"]["code"], "unsafe_runtime");
+}

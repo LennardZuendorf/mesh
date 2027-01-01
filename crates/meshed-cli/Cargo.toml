@@ -22,6 +22,7 @@ clap_complete.workspace = true
 meshed-client = { path = "../meshed-client" }
 meshed-protocol = { path = "../meshed-protocol" }
 serde.workspace = true
+sha2.workspace = true
 signal-hook.workspace = true
 meshed-core = { path = "../meshed-core" }
 libc.workspace = true
@@ -29,6 +30,4 @@ tokio.workspace = true
 tokio-util.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing"] }
-
-[dev-dependencies]
 tempfile.workspace = true

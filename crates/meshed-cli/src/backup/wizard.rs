@@ -8,6 +8,13 @@ use std::io::{self, BufRead, IsTerminal, Read, Write};
 enum Method {
     App,
     Container,
+    Ssh,
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiMethod {
+    App,
+    Container,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -18,7 +25,19 @@ pub(crate) struct GithubSetup {
     /// Omit this option for guided setup on a terminal
     #[arg(long, value_enum)]
     method: Option<Method>,
-    /// GitHub.com organization or login
+    /// GitHub.com or a reviewed Enterprise Cloud host such as example.ghe.com
+    #[arg(long, default_value = "github.com")]
+    host: String,
+    /// Use the App for API requests when Git uses SSH
+    #[arg(long, value_parser = ["app"])]
+    api_method: Option<String>,
+    /// Lowercase SHA-256 digest of the dedicated ssh.key file
+    #[arg(long)]
+    key_id: Option<String>,
+    /// Lowercase SHA-256 digest of the independently verified known_hosts file
+    #[arg(long)]
+    host_key: Option<String>,
+    /// GitHub organization or login
     #[arg(long)]
     owner: Option<String>,
     /// Increase when replacing a signer, account, session or permission
@@ -78,6 +97,11 @@ impl GithubSetup {
     // Read interactive input before the CLI intercepts signals. A closed
     // terminal or Ctrl-C cannot authorize either a login or a mutation.
     pub(super) fn prepare(self, json: bool) -> Result<Self, &'static str> {
+        if !github_host(&self.host) {
+            return Err(
+                "Use github.com or a lowercase Enterprise Cloud host such as example.ghe.com.",
+            );
+        }
         if self.method.is_some() {
             return Ok(self);
         }
@@ -92,24 +116,43 @@ impl GithubSetup {
         mut ask: impl FnMut(&str) -> Result<String, &'static str>,
     ) -> Result<Self, &'static str> {
         eprintln!(
-            "GitHub.com setup · existing private repositories by default.\nUse public IDs only. Never paste passwords, private keys or tokens."
+            "{} setup · existing private repositories by default.\nUse public IDs only. Never paste passwords, private keys or tokens.",
+            self.host
         );
         if self.owner.is_none() {
             self.owner = Some(ask("GitHub owner or organization?")?)
         }
-        let method = match ask("Use a GitHub App or a dedicated container login? [app/container]")?
-            .as_str()
-        {
+        let choices = if self.host == "github.com" {
+            "Choose GitHub App, dedicated container login or dedicated SSH key [app/container/ssh]"
+        } else {
+            "Choose GitHub App or dedicated SSH key with App API access [app/ssh]"
+        };
+        let method = match ask(choices)?.as_str() {
             "app" => Method::App,
-            "container" => Method::Container,
-            _ => return Err("Choose app or container."),
+            "container" if self.host == "github.com" => Method::Container,
+            "ssh" => Method::Ssh,
+            _ => return Err("Choose a listed GitHub method."),
         };
         self.method = Some(method);
-        let id = |value: String| value.parse::<u64>().map_err(|_| "Expected a numeric ID.");
-        match method {
-            Method::App => {
+        let authority = match method {
+            Method::App => ApiMethod::App,
+            Method::Container => ApiMethod::Container,
+            Method::Ssh => {
                 eprintln!(
-                    "Install your App for the selected owner. Grant repository contents read/write, metadata read and organization members read where needed."
+                    "Use a dedicated key for Git. An account key inherits account access. Prefer a repository deploy key when permitted. Keep ssh.key and verified known_hosts under WRITER_STATE/identities/{}/{}/ with file mode 0600. A separate GitHub App verifies ownership and access through the API.",
+                    self.name, self.generation
+                );
+                self.key_id = Some(ask("SHA-256 digest of ssh.key?")?);
+                self.host_key = Some(ask("SHA-256 digest of known_hosts?")?);
+                self.api_method = Some("app".into());
+                ApiMethod::App
+            }
+        };
+        let id = |value: String| value.parse::<u64>().map_err(|_| "Expected a numeric ID.");
+        match authority {
+            ApiMethod::App => {
+                eprintln!(
+                    "Install your App for the selected owner. Grant metadata read and organization members read where needed. App delivery over HTTPS also requires contents read/write."
                 );
                 eprintln!(
                     "Keep the signer under WRITER_STATE/identities/{}/{}/app.pem in private directories with file mode 0600.",
@@ -119,7 +162,7 @@ impl GithubSetup {
                 self.installation_id = Some(id(ask("Installation ID?")?)?);
                 self.signer_id = Some(ask("SHA-256 reference of the signer file?")?);
             }
-            Method::Container => {
+            ApiMethod::Container => {
                 eprintln!(
                     "Authorize only a dedicated GitHub account. GitHub CLI may request access to other repositories visible to this account."
                 );
@@ -140,7 +183,7 @@ impl GithubSetup {
             }
         }
         if !self.create {
-            if method == Method::App {
+            if authority == ApiMethod::App {
                 eprintln!(
                     "Creating repositories requires repository administration write and installation on all repositories in the organization."
                 );
@@ -237,9 +280,41 @@ impl GithubSetup {
             self.session_id.as_ref(),
             self.image.as_deref(),
         );
-        let api = match (self.method, app, container) {
+        let (authority, git) = match (
+            self.method,
+            self.api_method.as_deref(),
+            self.key_id.as_ref(),
+            self.host_key.as_ref(),
+        ) {
+            (Some(Method::App), None, None, None) => (ApiMethod::App, GitIdentity::GithubHttps),
+            (Some(Method::Container), None, None, None) => {
+                if self.host != "github.com" {
+                    return Err(Failure::input(
+                        "Use a GitHub App for Enterprise Cloud API access.",
+                    ));
+                }
+                (ApiMethod::Container, GitIdentity::GithubHttps)
+            }
+            (Some(Method::Ssh), Some("app"), Some(key), Some(host))
+                if digest(key) && digest(host) =>
+            {
+                (
+                    ApiMethod::App,
+                    GitIdentity::Ssh {
+                        key_id: key.clone(),
+                        host_key: host.clone(),
+                    },
+                )
+            }
+            _ => {
+                return Err(Failure::input(
+                    "Only SSH requires --api-method app and both --key-id and --host-key as lowercase SHA-256 digests.",
+                ));
+            }
+        };
+        let api = match (authority, app, container) {
             (
-                Some(Method::App),
+                ApiMethod::App,
                 (Some(app_id), Some(installation_id), Some(signer_id)),
                 (None, None, None),
             ) if app_id > 0 && installation_id > 0 && digest(signer_id) => GithubAuthority::App {
@@ -248,14 +323,14 @@ impl GithubSetup {
                 signer_id: signer_id.clone(),
             },
             (
-                Some(Method::Container),
+                ApiMethod::Container,
                 (None, None, None),
                 (Some(account_id), Some(session_id), None),
             ) if account_id > 0 && digest(session_id) => GithubAuthority::Container {
                 account_id,
                 session_id: session_id.clone(),
             },
-            (Some(Method::Container), (None, None, None), (None, None, Some(image))) => {
+            (ApiMethod::Container, (None, None, None), (None, None, Some(image))) => {
                 self.login(image, helper_child).await?
             }
             _ => {
@@ -274,7 +349,7 @@ impl GithubSetup {
             profile_id: ProfileId(self.name.clone()),
             label: self.name.clone(),
             revision: Revision(0),
-            host: "github.com".into(),
+            host: self.host.clone(),
             owner: owner.clone(),
             account: Account::Github {
                 user_id: principal,
@@ -285,7 +360,7 @@ impl GithubSetup {
             transport: Transport::Isolated {
                 grant: Grant {
                     generation: self.generation,
-                    git: GitIdentity::GithubHttps,
+                    git,
                     api: Some(api),
                     create: self.create,
                 },
@@ -356,26 +431,33 @@ impl GithubSetup {
             ),
             _=>return Err(Failure::protocol()),
         };
+        let transport = if let GitIdentity::Ssh { key_id, host_key } = &grant.git {
+            permissions = "API identity checks owner and access metadata. A dedicated SSH key handles Git reads and writes. Account keys inherit account access. Verify Git separately before enabling sync.".to_owned();
+            format!("Dedicated SSH · key file SHA-256 {key_id} · known hosts SHA-256 {host_key}")
+        } else {
+            "HTTPS".to_owned()
+        };
         let destination = if grant.create {
             if matches!(grant.api, Some(GithubAuthority::App { .. })) {
                 permissions.push_str(" Creation requires repository administration write and installation on all repositories in this organization.");
             }
             format!(
-                "github.com/{} · allow new private mesh-<binding-id> repositories",
-                profile.owner
+                "{}/{} · allow new private mesh-<binding-id> repositories",
+                profile.host, profile.owner
             )
         } else {
             format!(
-                "github.com/{} · existing private repositories only",
-                profile.owner
+                "{}/{} · existing private repositories only",
+                profile.host, profile.owner
             )
         };
         let recovery = format!(
-            "After the first verified sync, use mesh sync recovery export and store the record separately. To reconnect, run mesh destination setup {} with a higher --generation and --save-grant FILE. Recovery extraction requires --grant-file and the protected signer directory via --identity-root for an App.",
-            self.name
+            "After the first verified sync, use mesh sync recovery export and store the record separately. To reconnect, run mesh destination setup {} --host {} --runtime DIR with a higher --generation and --save-grant FILE. Recovery extraction requires --grant-file and the protected signer directory via --identity-root for App or SSH keys.",
+            self.name, profile.host
         );
         let mut lines=vec![
             format!("{method} · verified {principal} {login} ({user_id})"),
+            format!("Git transport · {transport}"),
             format!("Destination · {destination} · owner ID {owner_id}"),
             format!("Requested permissions · {permissions}"),
             "Confirm each exact repository and its readers in mesh sync preview before enabling sync.".to_owned(),
@@ -383,6 +465,8 @@ impl GithubSetup {
         ];
         let mut setup = json!({
             "method":method,
+            "host":profile.host,
+            "transport":if matches!(grant.git,GitIdentity::Ssh{..}) {"ssh"} else {"https"},
             "principal_id":user_id.to_string(),
             "owner_id":owner_id.to_string(),
             "destination":destination,

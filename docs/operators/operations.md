@@ -107,11 +107,11 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.lennarddib.re
 launchctl print "gui/$(id -u)/com.lennarddib.repo-sync"
 ```
 
-Rendering records the absolute path of the Meshed executable. The optional global `sshAuthSock` setting also pins the SSH agent socket in both Git's SSH transport and the LaunchAgent environment. Use the verified absolute socket path for your SSH agent. This keeps background jobs on Bitwarden instead of the empty system agent. No private key is copied or exported.
+Rendering records the absolute path of the Meshed executable. The optional global `sshAuthSock` setting also pins the SSH agent socket in both Git's SSH transport and the LaunchAgent environment. Use the verified absolute socket path for your SSH agent. This selects the configured agent for background jobs. It does not prove which account owns a key. No private key is copied or exported.
 
 Re-render and reload the LaunchAgent if the executable path or socket path changes. Symlinks are resolved, so a job rendered from a Homebrew install points into that version's Cellar folder and needs this after every upgrade. The agent runs once on load and then every 900 seconds. It runs while logged in, including screen lock. It does not prevent sleep. Sleeping intervals are skipped. Later awake intervals resume normal attempts. Logging out stops this user agent until the next login.
 
-Bitwarden must remain available and permit SSH-agent use. Unlock or authorization prompts can block a run. The tool reports failures and retries later. It never bypasses approval or falls back to unsigned commits. See [Bitwarden's SSH agent documentation](https://bitwarden.com/help/ssh-agent/).
+The selected agent must be available to the job. Unlock prompts can block a run. Check signing separately from SSH transport. A working transport cannot substitute for an unavailable signer. Existing HTTPS remotes may still depend on the user’s Git credential helper.
 
 To stop the schedule:
 

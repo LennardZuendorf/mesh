@@ -21,7 +21,7 @@ const initial = { repositories: [], aggregate: "Unavailable", attentionCount: 0 
 function State({ value, neutral }) {
   if (neutral) return <span>{value}</span>
   const success = value === "Verified" || value === "Synchronized"
-  const issue = ["Failed", "Blocked", "Partial"].includes(value)
+  const issue = ["Failed", "Blocked", "Partial", "Unverified"].includes(value)
   return (
     <span className={issue ? "warning" : ""}>
       {success && <span aria-hidden="true">✓ </span>}

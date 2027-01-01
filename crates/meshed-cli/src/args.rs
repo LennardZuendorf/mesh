@@ -77,7 +77,10 @@ enum Resource {
     #[command(subcommand, alias = "backup")]
     Sync(crate::backup::Backups),
     /// Show delivery status or watch live updates
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        after_help = "Use mesh status [--json] [--require-healthy] for automatic discovery. Explicit --runtime selects a daemon."
+    )]
     Status(Status),
     /// List, inspect, pause or preview changes
     #[command(subcommand)]
@@ -336,6 +339,42 @@ fn help_text(name: &str, text: String) -> String {
     }
 }
 
+// Keep local-only commands in public help and completion without exposing
+// them on the compatibility binary or sending them to daemon dispatch.
+fn public_commands() -> clap::Command {
+    use clap::{Arg, ArgAction, Command};
+    let flag = |name: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue);
+    let inspect = |cmd: Command| cmd.arg(flag("json")).arg(flag("require-healthy"));
+    let service = Command::new("service")
+        .about("Preview or manage the login job")
+        .subcommand(Command::new("preview").arg(flag("json")))
+        .subcommands(["install", "uninstall", "rollback"].map(|name| {
+            Command::new(name)
+                .arg(Arg::new("preview").long("preview").value_name("ID"))
+                .arg(flag("approve"))
+                .arg(flag("json"))
+        }));
+    Cli::command()
+        .mut_subcommand("status", inspect)
+        .subcommand(inspect(
+            Command::new("doctor").about("Inspect versions and sync health"),
+        ))
+        .subcommand(
+            Command::new("init")
+                .about("Prepare private local storage")
+                .arg(flag("json")),
+        )
+        .subcommand(service)
+        .subcommand(
+            Command::new("run")
+                .about("Sync now, including commits and pushes")
+                .args(
+                    ["config", "state-dir", "log-dir", "repo"]
+                        .map(|name| Arg::new(name).long(name)),
+                ),
+        )
+}
+
 pub fn parse_entry(args: &[OsString]) -> Result<Entry, UsageError> {
     let Some((binary, tail)) = args.split_first() else {
         return Ok(Entry::Legacy);
@@ -344,7 +383,7 @@ pub fn parse_entry(args: &[OsString]) -> Result<Entry, UsageError> {
     if name == "mesh" {
         let first = tail.first().and_then(|arg| arg.to_str());
         if tail.is_empty() || tail.len() == 1 && matches!(first, Some("help" | "-h" | "--help")) {
-            return Ok(Entry::Help(crate::brand::help(&Cli::command())));
+            return Ok(Entry::Help(crate::brand::help(&public_commands())));
         }
         // Only a recognized legacy option can select the sync engine on the new binary.
         if matches!(
@@ -362,7 +401,7 @@ pub fn parse_entry(args: &[OsString]) -> Result<Entry, UsageError> {
         ) {
             // A legacy directory argument must never swallow a request for help.
             if tail.iter().any(|arg| arg == "-h" || arg == "--help") {
-                return Ok(Entry::Help(crate::brand::help(&Cli::command())));
+                return Ok(Entry::Help(crate::brand::help(&public_commands())));
             }
             return Ok(Entry::Legacy);
         }
@@ -441,7 +480,11 @@ pub fn parse_entry(args: &[OsString]) -> Result<Entry, UsageError> {
                 Shell::Fish => clap_complete::Shell::Fish,
             };
             let mut script = Vec::new();
-            let mut root = Cli::command().name(name);
+            let mut root = if name == "mesh" {
+                public_commands()
+            } else {
+                Cli::command().name(name)
+            };
             clap_complete::generate(generator, &mut root, name, &mut script);
             if generator == clap_complete::Shell::Fish {
                 fish_preview_options(&root, &mut script);

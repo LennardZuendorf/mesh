@@ -143,3 +143,62 @@ async fn signer_uses_only_verified_bytes_even_if_the_source_is_replaced() {
         b"synthetic-materialfixture"
     );
 }
+
+#[test]
+fn enterprise_identity_binds_host_and_ssh_login() {
+    let (mut p, mut g, _) = installation();
+    p.host = "team-one.ghe.com".into();
+    g.git = GitIdentity::Ssh {
+        key_id: "b".repeat(64),
+        host_key: "c".repeat(64),
+    };
+    p.transport = Transport::Isolated { grant: g };
+    let check = |url: &str| validate_location(&p, &Location { url: url.into() });
+    check("team-one@team-one.ghe.com:example/notes.git").unwrap();
+    assert!(check("git@team-one.ghe.com:example/notes.git").is_err());
+    assert!(check("team-one@team-two.ghe.com:example/notes.git").is_err());
+    for bad in [
+        "github.com.test",
+        "a.b.ghe.com",
+        "-a.ghe.com",
+        "a-.ghe.com",
+        "A.ghe.com",
+        "a.ghe.com:123",
+        "a.ghe.com/path",
+    ] {
+        p.host = bad.into();
+        assert!(validate_profile(&p).is_err());
+    }
+}
+
+#[test]
+fn legacy_enterprise_ssh_preserves_existing_and_generated_git_login() {
+    let (mut p, _, _) = installation();
+    p.host = "team-one.ghe.com".into();
+    p.transport = Transport::Ssh {
+        agent: "/private/example/agent.sock".into(),
+    };
+    let existing = Location {
+        url: "git@team-one.ghe.com:example/notes.git".into(),
+    };
+    validate_location(&p, &existing).unwrap();
+    let generated = Location {
+        url: format!(
+            "{}@{}:{}/mesh-notes.git",
+            p.github_ssh_login(),
+            p.host,
+            p.owner
+        ),
+    };
+    assert_eq!(generated.url, "git@team-one.ghe.com:example/mesh-notes.git");
+    validate_location(&p, &generated).unwrap();
+    assert!(
+        validate_location(
+            &p,
+            &Location {
+                url: "other@team-one.ghe.com:example/notes.git".into()
+            }
+        )
+        .is_err()
+    );
+}

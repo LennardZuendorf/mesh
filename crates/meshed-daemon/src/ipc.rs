@@ -37,6 +37,7 @@ pub struct ActorContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientGrants {
     NativeAdmin,
+    Observer,
 }
 pub type HandlerFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 pub trait Handler: Send + Sync + 'static {
@@ -64,6 +65,7 @@ pub struct Runtime {
     socket_identity: Option<(u64, u64)>,
     _lock: std::fs::File,
     hash: [u8; 32],
+    observer: Option<[u8; 32]>,
     fresh_auth: bool,
 }
 impl Runtime {
@@ -153,6 +155,7 @@ impl Runtime {
         check_socket()?;
         let socket = path.join("daemon.sock");
         let mut fresh_auth = false;
+        let mut observer = None;
         let hash = match (
             stat_at(&directory, c"admin.credential"),
             stat_at(&directory, c"auth.json"),
@@ -186,7 +189,20 @@ impl Runtime {
                 set_file_mode(&auth)?;
                 serde_json::to_writer(&mut auth, &digest)?;
                 auth.sync_all()?;
+                let mut reader = open_at(
+                    &directory,
+                    c"observer.credential",
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                )?;
+                let mut guard = OwnedArtifact::new(&directory, c"observer.credential", &reader)?;
+                set_file_mode(&reader)?;
+                let mut token = [0u8; CREDENTIAL_LEN];
+                std::fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
+                reader.write_all(&token)?;
+                reader.sync_all()?;
+                observer = Some(Sha256::digest(token).into());
                 directory.sync_all()?;
+                guard.keep = true;
                 auth_guard.keep = true;
                 credential_guard.keep = true;
                 fresh_auth = true;
@@ -210,6 +226,25 @@ impl Runtime {
                 {
                     return Err(io::Error::other("invalid credential state"));
                 }
+                // Older runtimes have only the administrator grant. Never provision on open.
+                match stat_at(&directory, c"observer.credential") {
+                    Ok(_) => {
+                        let mut file = open_at(&directory, c"observer.credential", libc::O_RDONLY)?;
+                        validate_file(&file.metadata()?, uid)?;
+                        if file.metadata()?.len() != CREDENTIAL_LEN as u64 {
+                            return Err(io::Error::other("invalid observer credential"));
+                        }
+                        let mut token = [0u8; CREDENTIAL_LEN];
+                        file.read_exact(&mut token)?;
+                        let digest: [u8; 32] = Sha256::digest(token).into();
+                        if constant_eq(&digest, &expected) {
+                            return Err(io::Error::other("credential collision"));
+                        }
+                        observer = Some(digest);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
                 expected
             }
             _ => return Err(io::Error::other("credential collision requires inspection")),
@@ -222,6 +257,7 @@ impl Runtime {
             socket_identity: None,
             _lock: lock,
             hash,
+            observer,
             fresh_auth,
         })
     }
@@ -390,8 +426,8 @@ impl Runtime {
                 result = listener.accept() => {
                     let (stream, _) = result?;
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
-                        let handler = handler.clone(); let hash = self.hash;
-                        tasks.spawn(async move { let _permit = permit; let _ = connection(stream, hash, handler).await; });
+                        let handler = handler.clone(); let hash = self.hash; let observer=self.observer;
+                        tasks.spawn(async move { let _permit = permit; let _ = connection(stream, hash, observer, handler).await; });
                     }
                 },
                 Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
@@ -538,6 +574,7 @@ async fn send(stream: &mut UnixStream, frame: &ServerFrameV1) -> io::Result<()> 
 async fn connection(
     mut stream: UnixStream,
     hash: [u8; 32],
+    observer: Option<[u8; 32]>,
     handler: Arc<dyn Handler>,
 ) -> io::Result<()> {
     let peer = stream.peer_cred()?;
@@ -559,13 +596,18 @@ async fn connection(
             return Ok(());
         }
     };
-    if !constant_eq(&Sha256::digest(&credential.0), &hash) {
+    let digest = Sha256::digest(&credential.0);
+    let (role, grants) = if constant_eq(&digest, &hash) {
+        ("native-admin", ClientGrants::NativeAdmin)
+    } else if observer.is_some_and(|expected| constant_eq(&digest, &expected)) {
+        ("native-observer", ClientGrants::Observer)
+    } else {
         send(&mut stream, &ServerFrameV1::Error(ApiErrorV1::Unauthorized)).await?;
         return Ok(());
-    }
+    };
     let context = ActorContext {
-        client_id: ClientId(format!("native-admin:{}", peer.uid())),
-        grants: ClientGrants::NativeAdmin,
+        client_id: ClientId(format!("{role}:{}", peer.uid())),
+        grants,
     };
     send(
         &mut stream,
@@ -582,6 +624,21 @@ async fn connection(
         match frame {
             Ok(ClientFrameV1::Request(request)) => {
                 let id = request.request_id.clone();
+                if context.grants == ClientGrants::Observer
+                    && (!matches!(request.command, meshed_protocol::CommandV1::Status)
+                        || request.idempotency_key.is_some())
+                {
+                    send(
+                        &mut stream,
+                        &ServerFrameV1::Response(ResponseV1 {
+                            version: VERSION,
+                            request_id: id,
+                            result: Err(ApiErrorV1::Unauthorized),
+                        }),
+                    )
+                    .await?;
+                    continue;
+                }
                 let mut response = handler.request(context.clone(), request).await;
                 response.version = VERSION;
                 response.request_id = id;

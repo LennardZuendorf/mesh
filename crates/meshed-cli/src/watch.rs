@@ -1,5 +1,5 @@
 use crate::{
-    daemon::{client_error, connect},
+    daemon::{client_error, status_connection},
     output::{Failure, Record, write_record},
     status,
 };
@@ -81,8 +81,13 @@ pub(crate) struct Update {
 
 // The output thread may be blocked by a slow pipe. Invalidate queued snapshots
 // on disconnect, but retain the disconnect record itself in stream order.
-pub(crate) async fn feed(path: &Path, tx: mpsc::Sender<Update>) -> Result<(), Failure> {
+pub(crate) async fn feed(
+    path: &Path,
+    role: meshed_client::StatusRole,
+    tx: mpsc::Sender<Update>,
+) -> Result<(), Failure> {
     Feed {
+        role,
         tx,
         last: None,
         offline: false,
@@ -92,6 +97,7 @@ pub(crate) async fn feed(path: &Path, tx: mpsc::Sender<Update>) -> Result<(), Fa
 }
 
 struct Feed {
+    role: meshed_client::StatusRole,
     tx: mpsc::Sender<Update>,
     last: Option<StatusSnapshotV1>,
     offline: bool,
@@ -156,7 +162,7 @@ impl Feed {
         Ok(())
     }
     async fn follow(&mut self, path: &Path, generation: &Arc<Generation>) -> Result<(), Failure> {
-        let client = connect(path).await?;
+        let client = status_connection(path, self.role).await?;
         let (snap, mut stream) = client
             .snapshot_and_subscribe_confirmed()
             .await
@@ -262,7 +268,11 @@ pub async fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         .map_err(|_| io_error())?;
     let mut check = interval(TICK);
     let result = {
-        let read = feed(path, tx);
+        let read = feed(
+            path,
+            meshed_client::StatusRole::for_explicit_runtime(path),
+            tx,
+        );
         tokio::pin!(read);
         loop {
             tokio::select! {

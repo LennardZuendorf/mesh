@@ -79,11 +79,25 @@ fn unsafe_runtime() -> Failure {
     )
 }
 pub async fn connect(path: &Path) -> Result<DaemonClient, Failure> {
-    runtime::connect_runtime(path).await.map_err(|e| match e {
+    runtime::connect_runtime(path).await.map_err(runtime_error)
+}
+pub async fn status_connection(
+    path: &Path,
+    role: meshed_client::StatusRole,
+) -> Result<DaemonClient, Failure> {
+    match role {
+        meshed_client::StatusRole::Observer => {
+            runtime::connect_observer(path).await.map_err(runtime_error)
+        }
+        meshed_client::StatusRole::LegacyAdmin => connect(path).await,
+    }
+}
+fn runtime_error(e: RuntimeError) -> Failure {
+    match e {
         RuntimeError::Unavailable => Failure::unavailable(),
         RuntimeError::Unsafe => unsafe_runtime(),
         RuntimeError::Client(e) => client_error(e),
-    })
+    }
 }
 pub fn request(command: CommandV1, key: Option<&str>) -> RequestV1 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -118,6 +132,18 @@ async fn read(
     selected: Option<&str>,
     seconds: u64,
 ) -> Result<Record, Failure> {
+    read_with_role(path, command, selected, seconds, false).await
+}
+pub(crate) async fn inventory_status(path: &Path) -> Result<Record, Failure> {
+    read_with_role(path, CommandV1::Status, None, 5, true).await
+}
+async fn read_with_role(
+    path: &Path,
+    command: CommandV1,
+    selected: Option<&str>,
+    seconds: u64,
+    observer_only: bool,
+) -> Result<Record, Failure> {
     let req = request(command.clone(), None);
     let is_preview = matches!(
         command,
@@ -131,7 +157,16 @@ async fn read(
     {
         return Err(Failure::input("Preview request exceeds the frame limit."));
     }
-    let client = connect(path).await?;
+    let client = if matches!(command, CommandV1::Status) {
+        let role = if observer_only {
+            meshed_client::StatusRole::Observer
+        } else {
+            meshed_client::StatusRole::for_explicit_runtime(path)
+        };
+        status_connection(path, role).await?
+    } else {
+        connect(path).await?
+    };
     let result = client
         .request_until(req, Instant::now() + Duration::from_secs(seconds))
         .await

@@ -5,16 +5,23 @@ use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 async fn github(
+    host: &str,
     provider: &Provider,
     endpoint: &str,
     bearer: &str,
     payload: Option<&[u8]>,
 ) -> Result<Option<Value>, BackupError> {
-    if !credentials::valid_token(bearer) || !endpoint.starts_with('/') {
+    if !github_host(host) || !credentials::valid_token(bearer) || !endpoint.starts_with('/') {
         return Err(BackupError::Unverified);
     }
     // No config file, HTTP, redirects or proxy variables. The bearer travels over stdin.
-    let mut cmd = credentials::command(Path::new("/usr/bin/curl"));
+    let curl = PathBuf::from("/usr/bin/curl");
+    #[cfg(test)]
+    let curl = provider
+        .test_tools
+        .as_ref()
+        .map_or(curl, |d| d.join("curl"));
+    let mut cmd = credentials::command(&curl);
     cmd.args([
         "-q",
         "--silent",
@@ -37,7 +44,7 @@ async fn github(
         cmd.arg("--data-binary")
             .arg(std::str::from_utf8(body).map_err(|_| BackupError::Invalid)?);
     }
-    cmd.arg(format!("https://api.github.com{endpoint}"));
+    cmd.arg(format!("https://api.{host}{endpoint}"));
     let auth = format!("Authorization: Bearer {bearer}\n");
     let out = run_bounded(cmd, TIMEOUT, Some(auth.as_bytes()), &provider.context())
         .await
@@ -165,8 +172,14 @@ async fn signed(
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
     let claims = json!({"iat":now-60,"exp":now+300,"iss":app_id});
     let body = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims.to_string()));
+    let signer = PathBuf::from("/usr/bin/openssl");
+    #[cfg(test)]
+    let signer = provider
+        .test_tools
+        .as_ref()
+        .map_or(signer, |d| d.join("openssl"));
     let signature = sign_challenge(
-        credentials::command(Path::new("/usr/bin/openssl")),
+        credentials::command(&signer),
         &key,
         &body,
         &provider.context(),
@@ -177,6 +190,7 @@ async fn signed(
     }
     let jwt = format!("{body}.{}", URL_SAFE_NO_PAD.encode(signature));
     let identity = github(
+        &p.host,
         provider,
         &format!("/app/installations/{installation_id}"),
         &jwt,
@@ -256,6 +270,7 @@ async fn token(
 ) -> Result<String, BackupError> {
     let (jwt, id, _, _) = signed(provider, p, grant).await?;
     let response = github(
+        &p.host,
         provider,
         &format!("/app/installations/{id}/access_tokens"),
         &jwt,
@@ -314,7 +329,7 @@ pub(super) async fn request(
         json!({"metadata":"read"})
     };
     let auth = token(provider, p, grant, json!({"permissions":permissions}), None).await?;
-    github(provider, endpoint, &auth, input).await
+    github(&p.host, provider, endpoint, &auth, input).await
 }
 
 #[cfg(test)]

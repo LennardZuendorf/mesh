@@ -185,6 +185,45 @@ def mutate(f, action, key, *, state="succeeded", **fields):
     return op
 
 
+def installation(f):
+    def run(*args):
+        return record(f.run(f.cli, *args, "--json"))["data"]
+
+    home = f.root / "home"
+    runtime = home / ".local/share/mesh/runtime"
+    assert run("init")["runtime"] == str(runtime)
+    for name in ("admin.credential", "observer.credential"):
+        assert (runtime / name).stat().st_mode & 0o777 == 0o600
+    plan = run("service", "preview")
+    assert plan["action"] == "install" and plan["argv"][0] == str(f.daemon[0])
+    if os.uname().sysname == "Darwin":
+        job = home / "Library/LaunchAgents/mesh.backup.local.plist"
+        assert not job.exists()
+        for action in ("install", "uninstall", "rollback"):
+            current = run("service", "preview")
+            assert current["action"] == action
+            result = run("service", action, "--preview", current["preview_id"], "--approve")
+            assert not result["started"] and result["job"] == str(job)
+            if action == "uninstall":
+                assert not job.exists()
+            else:
+                assert plistlib.loads(job.read_bytes())["ProgramArguments"] == plan["argv"]
+    assert not (runtime / "daemon.sock").exists()
+    # Recreate an older owner between approval and the actual login launch.
+    for rel in (".config/repo-sync/repos.json",
+                "Library/LaunchAgents/com.lennarddib.repo-sync.plist",
+                ".local/state/meshed/daemon.sock", ".local/state/meshed/admin.credential"):
+        marker = home / rel
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(b"other owner")
+        denied = subprocess.run(plan["argv"], input=b"", capture_output=True,
+                                timeout=4, **f.options)
+        assert denied.returncode == 1 and b"owner" in denied.stderr, denied
+        assert not (runtime / "daemon.sock").exists()
+        assert marker.read_bytes() == b"other owner"
+        marker.unlink()
+
+
 def legacy(f):
     f.repositories()
     before = f.refs()
@@ -756,7 +795,7 @@ def main():
     if binaries[0] == binaries[1] or not all(p.is_file() and os.access(p, os.X_OK)
                                            for p in binaries):
         parser.error("two different executable files required")
-    for case in [legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
+    for case in [installation, legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
         with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as temp:
             case(Fixture(Path(temp), *binaries))
             print(f"ok {case.__name__}", flush=True)

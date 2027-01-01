@@ -160,19 +160,23 @@ test('live, degraded and last-known status keep freshness and tone distinct', ()
 test('scheduled status separates successful deliveries from later failures and stale reports', async () => {
   const { detailText } = await import('../ui/status.mjs');
   const now = Date.parse('2026-01-15T12:06:00Z');
-  const delivery = { enabled: true, outcome: 'Synchronized', verifiedAtMs: now - 360000 };
-  const repo = { state: 'Synchronized', phase: 'Idle', enabledCount: 2, destinations: [delivery], oldestVerifiedAtMs: delivery.verifiedAtMs };
+  const delivery = { enabled: true, outcome: 'Synchronized', deliveredAtMs: now - 360000 };
+  const repo = { state: 'Synchronized', phase: 'Idle', enabledCount: 2, destinations: [delivery], oldestDeliveredAtMs: delivery.deliveredAtMs };
   assert.deepEqual(repositoryDetails(repo, now, true), { summary: '2 destinations', timing: 'Reported 6m ago' });
-  assert.deepEqual(repositoryDetails({ ...repo, oldestVerifiedAtMs: null }, now, true), {
+  assert.deepEqual(repositoryDetails({ ...repo, oldestDeliveredAtMs: null }, now, true), {
     summary: '2 destinations', timing: undefined,
   });
   assert.equal(repositorySummary(repo, now, true), '2 destinations · Reported 6m ago');
   assert.equal(repositorySummary({ ...repo, stale: true }, now, true), 'Stale | 2 destinations · Reported 6m ago');
+  const unverified = { ...delivery, outcome: 'Unverified' };
+  const report = { ...repo, state: 'Unverified', destinations: [unverified, unverified] };
+  assert.equal(repositorySummary(report, now, true), '2 destinations | 2 issues · Reported 6m ago');
+  assert.equal(statusHeading({ scheduled: true, connected: true, aggregate: 'Unverified' }).tone, 'warning');
   const failure = { ...delivery, outcome: 'Failed', reason: 'fetch failed' };
   assert.equal(repositorySummary({ ...repo, state: 'Partial', destinations: [delivery, failure] }, now, true), '2 destinations | 1 issue');
   assert.equal(detailText(failure, now, true), 'fetch failed | Last delivery 6m ago | 04:00');
   assert.equal(detailText({ ...delivery, stale: true }, now, true), 'Stale | Last delivery 6m ago | 04:00');
-  assert.equal(detailText({ ...failure, verifiedAtMs: null }, now, true), 'fetch failed | No delivery reported');
+  assert.equal(detailText({ ...failure, deliveredAtMs: null }, now, true), 'fetch failed | No delivery reported');
 });
 
 test('scheduled announcements keep the report context when only one destination changes', () => {

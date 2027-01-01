@@ -13,8 +13,8 @@ use tokio::{
 };
 
 pub struct Peer {
-    dir: tempfile::TempDir,
-    listener: UnixListener,
+    pub(super) dir: tempfile::TempDir,
+    pub(super) listener: UnixListener,
 }
 pub struct Request {
     pub stream: UnixStream,

@@ -110,23 +110,25 @@ def check_scheduled(executable, scratch):
     job.write_bytes(rendered.stdout)
     os.utime(job, (1, 1))
     stamp = datetime.now(timezone.utc).isoformat()
-    for key in ids:
-        lines = [f"{stamp} {key}: {remote}{action} OK {'a' * 40}\n"
-                 for action in (" fetch", "") for remote in ("origin", "mirror")]
+    for suffix, expected in (("", "Unverified"), (" verified", "Synchronized")):
         with (logs / "scheduler.log").open("a") as out:
-            out.writelines(lines)
-            out.writelines(lines)
-    result = run(executable, "--scheduled-status", cwd=home,
-                 env={"HOME": str(home), "MESH_MENU_BAR_PREVIEW_RUNTIME": "invalid-relative"},
-                 timeout=15, text=True, stdout=subprocess.PIPE)
+            for key in ids:
+                lines = [f"{stamp} {key}: {remote}{action} OK {'a' * 40}{ending}\n"
+                         for action, ending in ((" fetch", ""), ("", suffix))
+                         for remote in ("origin", "mirror")]
+                out.writelines(lines)
+                out.writelines(lines)
+        result = run(executable, "--scheduled-status", cwd=home,
+                     env={"HOME": str(home), "MESH_MENU_BAR_PREVIEW_RUNTIME": "invalid-relative"},
+                     timeout=15, text=True, stdout=subprocess.PIPE)
+        status = json.loads(result.stdout)
+        if (not status["scheduled"] or status["aggregate"] != expected
+                or [r["name"] for r in status["repositories"]] != ["First", "Second"]):
+            raise SystemExit(f"Expected both scheduled reports to be {expected}")
     rejected = subprocess.run([executable, "--runtime", str(home)], cwd=home, env={"HOME": str(home)},
                               timeout=15, text=True, capture_output=True)
     if rejected.returncode == 0 or "--scheduled-status" not in rejected.stderr:
         raise SystemExit("Scheduled app accepted daemon preview arguments")
-    status = json.loads(result.stdout)
-    if (not status["scheduled"] or status["aggregate"] != "Synchronized"
-            or [r["name"] for r in status["repositories"]] != ["First", "Second"]):
-        raise SystemExit("Packaged app did not read both scheduled reports")
 
 
 def build_binary(package, name, *options):

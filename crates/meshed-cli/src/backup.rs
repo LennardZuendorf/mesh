@@ -79,13 +79,14 @@ pub(crate) struct Confirm {
 pub(crate) enum Destinations {
     /// Show saved destinations and accounts
     List(Options),
-    /// Set up a GitHub App or a dedicated container login and review its permissions
+    /// Set up a GitHub App, dedicated container login or dedicated SSH key
     #[command(
         after_help = r#"Example: mesh destination setup home --runtime "$RUNTIME"
-Guided setup uses GitHub.com and reads public IDs only.
+Defaults to github.com. Use --host example.ghe.com for Enterprise Cloud. Supply public references only.
 For an App, supply --owner, --method app, --app-id, --installation-id and --signer-id.
-For container gh, supply --owner, --method container and either --image or --session-id and --account-id.
-Setup verifies identity and returns a preview. Use destination apply to approve it.
+For container gh on github.com only, supply --owner, --method container and either --image or --session-id and --account-id.
+For SSH, use --method ssh --key-id DIGEST --host-key DIGEST and --api-method app with the App options above.
+Setup verifies API identity and returns a preview. Use destination apply to approve it.
 Advanced import uses mesh destination preview NAME --owner OWNER --grant-file FILE --runtime "$RUNTIME"."#
     )]
     Setup {
@@ -395,17 +396,23 @@ impl Destinations {
                 if hostname != host && matches!(account, Account::Github { .. }) {
                     return Err("Only generic Git hosts support an explicit port.");
                 }
-                if hostname.eq_ignore_ascii_case("github.com") {
-                    if byte_limit > GITHUB_FILE_LIMIT {
-                        return Err("GitHub.com allows at most 104857600 bytes per file.");
+                if matches!(account, Account::Github { .. }) {
+                    if let Transport::Isolated { grant } = &transport {
+                        if !github_host(&host) {
+                            return Err(
+                                "Use github.com or a lowercase Enterprise Cloud host. Generic Git requires --account.",
+                            );
+                        }
+                        if host != "github.com"
+                            && !matches!(grant.api, Some(GithubAuthority::App { .. }))
+                        {
+                            return Err("Use a GitHub App for Enterprise Cloud API access.");
+                        }
                     }
-                    if matches!(account, Account::Generic { .. }) {
-                        return Err(
-                            "Use a GitHub App or a dedicated container login for GitHub.com.",
-                        );
-                    }
+                } else if hostname.eq_ignore_ascii_case("github.com") {
+                    return Err("Use a GitHub App or a dedicated container login for GitHub.com.");
                 }
-                options.with(BackupCommand::Preview(Change::Profile(Box::new(Profile {
+                let profile = Profile {
                     label: label.unwrap_or_else(|| name.clone()),
                     profile_id: ProfileId(name),
                     revision: Revision(0),
@@ -414,7 +421,13 @@ impl Destinations {
                     account,
                     transport,
                     byte_limit,
-                }))))
+                };
+                if byte_limit > profile.effective_byte_limit() {
+                    return Err(
+                        "Managed GitHub destinations allow at most 104857600 bytes per file.",
+                    );
+                }
+                options.with(BackupCommand::Preview(Change::Profile(Box::new(profile))))
             }
         })
     }
@@ -779,6 +792,36 @@ fn rejected(error: BackupError) -> Failure {
     )
 }
 
+fn profile_failure(profile: &Profile, error: BackupError) -> Failure {
+    let mut failure = rejected(error);
+    let Transport::Isolated { grant } = &profile.transport else {
+        return failure;
+    };
+    use BackupError::*;
+    failure.next = match error {
+        SignInRequired | Unavailable => match &grant.api {
+            Some(GithubAuthority::Container { .. }) => {
+                "Check the dedicated container, keyring and account on the selected host. For a lost session, repeat mesh destination setup with a higher --generation."
+            }
+            Some(GithubAuthority::App { .. }) => {
+                "Check the App installation on the selected host, signer digest and private app.pem for this generation. Preview again with mesh destination setup."
+            }
+            None => failure.next,
+        },
+        AccessDenied if grant.api.is_some() => {
+            "Check repository selection, owner and granted permissions on the selected host. Review creation access if requested."
+        }
+        IdentityMismatch if matches!(grant.git, GitIdentity::Ssh { .. }) => {
+            "Verify the account, dedicated SSH key and host pin independently. Review any replacement with a higher --generation."
+        }
+        Conflict => {
+            "Inspect mesh destination list and active operations. For rotation use a higher --generation and review a fresh preview."
+        }
+        _ => failure.next,
+    };
+    failure
+}
+
 fn unknown() -> Failure {
     Failure::new(
         6,
@@ -816,7 +859,15 @@ pub(crate) async fn run(
     {
         return Err(Failure::input("Backup request exceeds the frame limit."));
     }
-    let client = connect(path).await?;
+    let client = if matches!(command, CommandV1::Status) {
+        crate::daemon::status_connection(
+            path,
+            meshed_client::StatusRole::for_explicit_runtime(path),
+        )
+        .await?
+    } else {
+        connect(path).await?
+    };
     let submitted = b.key.is_some();
     let result = client
         .request_until(req, Instant::now() + Duration::from_secs(b.timeout))
@@ -834,6 +885,10 @@ pub(crate) async fn run(
         (CommandV1::Status, CommandResultV1::Status(s)) => {
             crate::status::backup_snapshot(s, b.selected.as_deref())
         }
+        (
+            CommandV1::Backup(BackupCommand::Preview(Change::Profile(profile))),
+            CommandResultV1::Backup(BackupReply::Error(e)),
+        ) => Err(profile_failure(profile, e)),
         (_, CommandResultV1::Backup(BackupReply::Error(e))) => Err(rejected(e)),
         (
             _,
@@ -882,6 +937,12 @@ fn profile_line(p: &Profile) -> String {
                 (GitIdentity::GithubHttps, Some(GithubAuthority::App { .. })) => "GitHub App",
                 (GitIdentity::GithubHttps, Some(GithubAuthority::Container { .. })) => {
                     "container gh"
+                }
+                (GitIdentity::Ssh { .. }, Some(GithubAuthority::App { .. })) => {
+                    "dedicated SSH + GitHub App API"
+                }
+                (GitIdentity::Ssh { .. }, Some(GithubAuthority::Container { .. })) => {
+                    "dedicated SSH + container gh API"
                 }
                 (GitIdentity::Ssh { .. }, _) => "dedicated SSH",
                 _ => "dedicated HTTPS",

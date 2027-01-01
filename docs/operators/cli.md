@@ -14,11 +14,44 @@ mesh completion generate zsh
 
 Run `mesh`, `mesh help`, `mesh -h` or `mesh --help` for the command tree. The compatibility executable `meshed` retains its original `--help` and version string. Shell completion for Bash, Zsh and Fish goes to standard output. The CLI leaves your shell files alone.
 
-**Running `meshed` with no arguments can commit and push.** Both executables run the version 1 engine for sync flags. Use `--check` or `--dry-run` explicitly when testing a configuration. Use [the version 1 guide](operations.md) for configuration checks, dry runs, LaunchAgent rendering and scheduled sync.
+**Running `meshed` with no arguments can commit and push.** Use `mesh run` for an explicit version 1 sync. For compatibility the exact job invocation `mesh --config /absolute/config --state-dir /absolute/state --log-dir /absolute/logs` is also live. Partial paths or a repository selector alone do not start a sync. Use `--check` or `--dry-run` explicitly when testing a configuration. Use [the version 1 guide](operations.md) for configuration checks, dry runs, LaunchAgent rendering and scheduled sync.
 
 ## Inspect delivery
 
-Set `RUNTIME` to the canonical absolute path of an existing private daemon runtime. The directory must belong to you with mode 0700. It contains the local socket and the owner-only 0600 credential. Keep the credential private. The CLI never initializes or starts a daemon. The following commands work in observer, admin and writer modes.
+In this development build, start with passive inventory. No runtime argument is required.
+
+```sh
+mesh doctor --json
+mesh status --json --require-healthy
+mesh --check --json
+```
+
+The `meshed.cli.v1` envelope contains `data.mode`, `healthy`, `scheduled`, `daemon` and `next_steps` for inventory queries. Mode describes local configuration. A job file alone does not establish that a process is running. A completed inspection exits 0 unless `--require-healthy` is set and health is unconfirmed, in which case it exits 6. The configuration check reads only the version 1 file. It reports a repository count and does not probe access.
+
+Use `scheduled.repositories[].destinations[]` to distinguish a verified readback from historical delivery. `credential_source` describes the configured route. It cannot prove the identity that performed a push. `latest_receipt` identifies the latest available scheduled journal entry for this configuration. Never use a receipt to recover or resume a Git operation. Logs from an older writer can lack a receipt.
+
+The scheduled Rust writer keeps one private `mesh-verified-*.json` timestamp per source and destination beside the logs. It survives repeated failures and skips. The viewer checks the configuration revision and job date before displaying it as history. Removing these files loses that evidence. It does not change Git state or establish current health.
+
+New private runtimes issue a separate observer credential. Only `mesh doctor`,
+`mesh status` and `mesh status show` discover a default daemon automatically.
+They can request status only as an observer. The server allows observers
+to read status snapshots and subscriptions. Keep the entire runtime private.
+
+Pass `--runtime "$RUNTIME"` to watch, the TUI, repository and destination
+queries, operation queries and folder commands. Explicit status snapshots,
+watch and the TUI prefer the observer. For an explicitly selected older runtime,
+they can use an existing administrator credential only when the observer file
+is absent. An invalid or inaccessible observer never triggers fallback. Watch
+and the TUI keep their chosen role across reconnects. Other requests, including
+`repo list` and `destination list`, require administrator access.
+
+In daemon mode, the menu bar checks `~/.local/share/mesh/runtime` first and
+uses `~/.local/state/meshed` only if the new path is absent. Automatic selection
+requires an observer. To view an old admin-only runtime, explicitly select
+its directory with `--runtime`. The scheduled reports build reads local logs
+separately.
+
+Set `RUNTIME` to the canonical absolute path of an existing private daemon runtime. The directory must belong to you with mode 0700. It contains the local socket and the owner-only 0600 credential. Keep the credential private. Only `mesh init` initializes new local state. Discovery never starts a daemon. The following commands work in observer, admin and writer modes.
 
 ```sh
 mesh status show --runtime "$RUNTIME"
@@ -61,7 +94,22 @@ must have no write permission on it. Keep credentials outside synced folders.
 For a first GitHub destination, follow [Set up a GitHub App](../github-app.md)
 to register the App, install it on one private repository and verify a sync.
 
-For GitHub, run `mesh destination setup home --runtime "$RUNTIME"`. Review the App installation or the dedicated container login, owner and requested permissions. Creation needs `--create`. Use `--save-grant` with a new absolute file path to keep the verified public references for recovery.
+Run `mesh destination setup home --runtime "$RUNTIME"` for GitHub.com.
+For App and SSH on Enterprise Cloud, add `--host example.ghe.com` with your reviewed tenant.
+Review the displayed host and owner before continuing. Setup returns a preview.
+Use `mesh destination apply` to approve it. Creation requires `--create`.
+Save the public grant references with `--save-grant` at a new absolute path.
+
+| Selection | API identity | Git transport |
+| --- | --- | --- |
+| `--method app` | GitHub App installation | HTTPS with a repository-scoped token |
+| `--method container` | Dedicated container account on GitHub.com | HTTPS through the Mesh credential helper |
+| `--method ssh` | `--api-method app` | Dedicated SSH key and pinned host keys |
+
+The API checks ownership and access. Git uses the chosen transport for reads
+and writes. Confirm actual delivery and read-back separately. Neither identity
+sets the local commit author or signing key. These profiles apply to the daemon.
+They leave an existing scheduled repository writer unchanged.
 
 For an App, store the dedicated signer in
 `WRITER_STATE/identities/PROFILE/GENERATION/app.pem`. Use the directory from
@@ -76,6 +124,42 @@ Service on `/run/mesh/bus`. Mesh connects to `/var/run/docker.sock` with
 the Docker Desktop or Kiri client on macOS, or `/usr/bin/docker` on Linux.
 It never pulls the image during login. A stopped container requires a
 fresh login and review. Plaintext credential storage blocks setup.
+
+#### Set up dedicated SSH
+
+Register only the public key for the intended repositories. Prefer a
+repository deploy key with write access where allowed. An account key
+inherits the account’s permissions. Check that scope before registering one.
+Verify host keys against a trusted independent source. The daemon disables
+the host SSH agent and runs in batch mode, so a key requiring interactive
+unlock cannot work with this transport.
+
+In a private directory on the writer, hash the exact protected files.
+Supply their lowercase hex digests, never their contents. This example uses
+an existing App for API access. Set `HOST` to the reviewed provider host.
+
+```sh
+identity="${WRITER_STATE:?}/identities/home/1"
+mesh destination setup home --host "${HOST:?}" --owner "${OWNER:?}" \
+  --method ssh --api-method app --generation 1 \
+  --key-id "$(shasum -a 256 "$identity/ssh.key" | cut -d' ' -f1)" \
+  --host-key "$(shasum -a 256 "$identity/known_hosts" | cut -d' ' -f1)" \
+  --app-id "${APP_ID:?}" --installation-id "${INSTALLATION_ID:?}" \
+  --signer-id "${SIGNER_ID:?}" --save-grant "$identity/grant.json" \
+  --runtime "${RUNTIME:?}" --json
+```
+
+Use one profile per distinct SSH key.
+
+Inspect saved profiles with `mesh destination list --runtime "$RUNTIME"`.
+This shows the saved grant. Repeat setup to check the API identity and verify actual Git access through delivery.
+To replace a key, host pin, App signer or login, prepare a new generation
+directory and repeat setup with the same profile, exact host and a higher
+`--generation`. Review the preview before applying it. Keep prior recovery
+records until you have verified delivery and restore. Revoke retired access
+at the provider once every affected binding has moved.
+
+#### Import a grant
 
 For advanced import supply a reference to a Mesh-managed identity using `--grant-file`. This file
 contains public identifiers, a positive generation and creation permission.

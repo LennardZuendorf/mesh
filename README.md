@@ -72,6 +72,27 @@ v0.3.1 or later. Choose one CLI installation method per shell.
 > if the job uses that path. A separate copy at `~/.local/share/repo-sync/meshed`
 > stays on its existing version when you update Homebrew.
 
+### Inspect a development build
+
+These commands target this source revision. Check the installed version before using them with a release.
+
+```sh
+mesh doctor --json
+mesh status --json --require-healthy
+```
+
+Both commands are read-only. Status discovers the standard scheduled job and the default daemon runtime. For a custom runtime use `mesh status show --runtime "$RUNTIME" --json`. A successful inspection can report unhealthy sources. With `--require-healthy`, exit 6 means the inspection could not confirm healthy sync. Older push-only logs cannot prove branch readback.
+
+For a new folder installation, run `mesh init`, then `mesh service preview`. Review the [login job](docs/operators/folder-backup.md) before installing it. Initialization does not enroll folders. Keep existing Git checkouts on their current writer until a separately reviewed handoff. **`mesh run` can commit and push.** The exact older job invocation with absolute configuration, state and log paths still runs for compatibility.
+
+| Observation | Next check |
+| --- | --- |
+| Missing runtime or incompatible writer | Compare the package and job fingerprints in `mesh doctor --json`. |
+| Authentication failed | Check the selected profile, host and transport. Avoid changing the personal agent. |
+| Signing failed | Check the local commit signer independently of the remote login. |
+| GH007 | Review the commit author address and the account’s email privacy policy. |
+| Verification failed or stale | Compare the exact remote branch with the intended commit. Keep the current writer and pending changes. |
+
 ### Homebrew
 
 ```sh

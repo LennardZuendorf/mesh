@@ -58,7 +58,8 @@ fn cycle(t: OffsetDateTime, results: &str) -> String {
     .map(|l| format!("{date} brain: {}\n", l.replace("SHA", &"a".repeat(40))))
     .collect()
 }
-const OK: &str = "origin OK SHA\nmirror OK SHA";
+const OK: &str = "origin OK SHA verified\nmirror OK SHA verified";
+const PUSH_ONLY: &str = "origin OK SHA\nmirror OK SHA";
 #[test]
 fn same_run_delivery_and_partial_preserve_history_without_log_details() {
     let (dir, t) = fixture();
@@ -86,8 +87,10 @@ fn same_run_delivery_and_partial_preserve_history_without_log_details() {
         .find(|d| d.name == "mirror")
         .unwrap();
     assert_eq!(mirror.outcome, "Failed");
+    assert_eq!(mirror.verified_at_ms, mirror.delivered_at_ms);
+    assert!(mirror.has_verification);
     assert_eq!(
-        mirror.verified_at_ms,
+        mirror.delivered_at_ms,
         Some((t.unix_timestamp_nanos() / 1_000_000) as i64)
     );
     let payload = serde_json::to_string(&s).unwrap();
@@ -222,7 +225,7 @@ fn failure_before_fetch_after_config_change_is_blocked() {
         s.repositories[0]
             .destinations
             .iter()
-            .all(|d| d.verified_at_ms.is_none())
+            .all(|d| d.delivered_at_ms.is_none())
     );
 }
 
@@ -253,7 +256,7 @@ fn invalid_cycle_cannot_replace_delivery_history() {
     let s = read_status(dir.path(), now);
     assert_eq!(s.aggregate, "Partial");
     assert_eq!(
-        s.repositories[0].destinations[1].verified_at_ms,
+        s.repositories[0].destinations[1].delivered_at_ms,
         Some((t.unix_timestamp_nanos() / 1_000_000) as i64)
     );
 }
@@ -285,7 +288,7 @@ fn incomplete_line_never_establishes_a_delivery() {
     fs::write(log(dir.path()), history(t, OK).trim_end()).unwrap();
     let s = read_status(dir.path(), t);
     assert_eq!(s.aggregate, "Unavailable");
-    assert_eq!(s.repositories[0].destinations[1].verified_at_ms, None);
+    assert_eq!(s.repositories[0].destinations[1].delivered_at_ms, None);
 }
 
 #[test]
@@ -316,7 +319,7 @@ fn same_id_manual_runs_do_not_change_scheduled_reports() {
     let s = read_status(h, next);
     assert_eq!(s.aggregate, "Synchronized");
     assert_eq!(
-        s.repositories[0].oldest_verified_at_ms,
+        s.repositories[0].oldest_delivered_at_ms,
         Some((t.unix_timestamp_nanos() / 1_000_000) as i64)
     );
 }
@@ -394,7 +397,7 @@ fn a_configuration_edit_during_a_cycle_waits_for_a_fresh_cycle() {
         report.repositories[0]
             .destinations
             .iter()
-            .all(|d| d.verified_at_ms.is_none())
+            .all(|d| d.delivered_at_ms.is_none())
     );
     let next = t + Duration::minutes(15);
     fs::write(log(h), first + &cycle(next, OK)).unwrap();
@@ -434,7 +437,7 @@ fn custom_job_and_truncated_other_row_never_supply_success() {
         skipped.repositories[0]
             .destinations
             .iter()
-            .all(|d| d.verified_at_ms.is_some())
+            .all(|d| d.delivered_at_ms.is_some())
     );
     fs::write(
         log(h),
@@ -467,7 +470,7 @@ fn offline_evidence_matches_the_menu_and_contains_no_raw_logs_or_paths() {
     let menu = read_status(home, now);
     assert_eq!(menu.aggregate, "Partial");
     assert_eq!(
-        menu.repositories[0].destinations[1].verified_at_ms,
+        menu.repositories[0].destinations[1].delivered_at_ms,
         mirror.delivered_at_ms
     );
     assert_eq!(
@@ -481,4 +484,365 @@ fn offline_evidence_matches_the_menu_and_contains_no_raw_logs_or_paths() {
     assert_eq!(fs::read_to_string(log(home)).unwrap(), output);
     fs::write(home.join(".config/repo-sync/repos.json"), "{}").unwrap();
     assert!(read(home, now).is_none());
+}
+
+#[test]
+fn scheduled_diagnostics_separate_acceptance_verification_and_skips() {
+    use meshed_client::scheduled::read;
+    let (dir, t) = fixture();
+    let h = dir.path();
+    let report = |text: &str| {
+        fs::write(log(h), text).unwrap();
+        read(h, t).unwrap().repositories.remove(0)
+    };
+    let old = history(t, PUSH_ONLY);
+    let row = report(&old);
+    assert!(row.destinations[0].delivered_at_ms.is_some());
+    assert_eq!(row.destinations[0].verified_at_ms, None);
+    let good = history(t, OK);
+    let menu = read_status(h, t);
+    assert_eq!(menu.aggregate, "Unverified");
+    assert_eq!(menu.repositories[0].state, "Unverified");
+    assert_eq!(menu.attention_count, Some(1));
+    assert_eq!(menu.tray_attention, TrayAttention::Current);
+    let row = report(&good);
+    assert_eq!(row.diagnostic, None);
+    assert_eq!(read_status(h, t).aggregate, "Synchronized");
+    let verified = row.destinations[0].verified_at_ms.unwrap();
+    let menu = read_status(h, t);
+    assert_eq!(menu.attention_count, Some(0));
+    assert_eq!(menu.tray_attention, TrayAttention::None);
+    assert_eq!(menu.repositories[0].oldest_verified_at_ms, Some(verified));
+    assert!(menu.repositories[0].destinations[0].has_verification);
+    assert_eq!(
+        menu.repositories[0].destinations[0].verified_at_ms,
+        Some(verified)
+    );
+    let later = report(&(good.clone() + &cycle(t, PUSH_ONLY)));
+    for destination in later.destinations {
+        assert_eq!(destination.transport, "local_or_other");
+        assert_eq!(destination.verified_at_ms, None);
+    }
+    for skip in [
+        "Global sync lock occupied; skipped\n",
+        "brain: sync lock occupied; skipped\n",
+    ] {
+        let failed = cycle(
+            t,
+            "origin FAILED: Permission denied (publickey).\nmirror FAILED: GH007: private.name",
+        );
+        for previous in ["", failed.as_str()] {
+            let row = report(&(good.clone() + previous + skip));
+            assert!(row.skipped);
+            assert_eq!(row.diagnostic, Some("lock_occupied"));
+            let menu = read_status(h, t);
+            assert_eq!(menu.aggregate, "Unavailable");
+            for (dest, view) in row
+                .destinations
+                .iter()
+                .zip(&menu.repositories[0].destinations)
+            {
+                assert_eq!(dest.result, meshed_protocol::DeliveryResultV1::NotAttempted);
+                assert!(dest.reason.is_none() && dest.diagnostic.is_none());
+                assert_eq!(view.outcome, "Not attempted");
+                assert_eq!(view.reason, Some("sync skipped, lock occupied"));
+                assert_eq!(view.delivered_at_ms, Some(verified));
+                assert_eq!(view.verified_at_ms, Some(verified));
+            }
+        }
+    }
+    let partial = good.clone()
+        + &cycle(
+            t,
+            "origin OK SHA verified\nmirror FAILED: push accepted, verification failed",
+        );
+    let row = report(&partial);
+    assert_eq!(row.destinations[1].diagnostic, Some("verification_failed"));
+    assert_eq!(row.destinations[1].verified_at_ms, Some(verified));
+    assert_eq!(read_status(h, t).aggregate, "Partial");
+    let row = report(&history(
+        t,
+        "origin FAILED: Permission denied (publickey).\nmirror FAILED: Git push failed (1): remote: error: GH007: private.name",
+    ));
+    assert_eq!(
+        row.destinations[0].diagnostic,
+        Some("authentication_failed")
+    );
+    assert_eq!(
+        row.destinations[1].diagnostic,
+        Some("email_privacy_blocked")
+    );
+    assert!(!format!("{row:?}").contains("private.name"));
+    let row = report(&cycle(t, OK));
+    assert_eq!(row.diagnostic, Some("waiting_for_second_cycle"));
+}
+
+#[test]
+fn viewer_identifies_authentication_privacy_signing_and_readback_without_raw_errors() {
+    let (dir, t) = fixture();
+    let h = dir.path();
+    for (event, expected) in [
+        (
+            "origin FAILED: Permission denied (publickey). secret",
+            "authentication failed",
+        ),
+        ("origin FAILED: GH007: secret", "email privacy blocked push"),
+        (
+            "origin FAILED: push accepted, verification failed",
+            "push accepted, branch verification failed",
+        ),
+        (
+            "FAILED: Git commit failed (128): error: gpg failed to sign the data secret",
+            "commit signing failed",
+        ),
+    ] {
+        fs::write(log(h), history(t, event)).unwrap();
+        let model = read_status(h, t);
+        assert_eq!(model.repositories[0].destinations[0].reason, Some(expected));
+        assert!(!serde_json::to_string(&model).unwrap().contains("secret"));
+    }
+}
+
+#[test]
+fn old_push_is_unverified_and_required_fetch_skips_only_the_other_destination() {
+    let (dir, now) = fixture();
+    let home = dir.path();
+    let old = history(now, PUSH_ONLY);
+    fs::write(log(home), &old).unwrap();
+    let menu = read_status(home, now);
+    assert_eq!(menu.repositories[0].destinations[0].outcome, "Unverified");
+    assert_eq!(menu.repositories[0].oldest_verified_at_ms, None);
+    assert!(!menu.repositories[0].destinations[0].has_verification);
+    assert_eq!(menu.repositories[0].destinations[0].verified_at_ms, None);
+    let stamp = now.format(&Rfc3339).unwrap();
+    for (prior, failed) in [("", 0), ("", 1), (old.as_str(), 0), (old.as_str(), 1)] {
+        let mut output = prior.to_owned();
+        for (i, name) in ["origin", "mirror"].iter().enumerate() {
+            let action = if i == failed {
+                "FAILED: Permission denied (publickey).".to_owned()
+            } else {
+                format!("OK {}", "a".repeat(40))
+            };
+            output.push_str(&format!("{stamp} brain: {name} fetch {action}\n"));
+        }
+        output.push_str(&format!("{stamp} brain: FAILED: Fetch failed\n"));
+        fs::write(log(home), output).unwrap();
+        let data = meshed_client::scheduled::read(home, now).unwrap();
+        let row = &data.repositories[0].destinations;
+        assert_eq!(data.aggregate, meshed_protocol::AggregateStateV1::Blocked);
+        if prior.is_empty() {
+            assert!(
+                row.iter()
+                    .all(|d| d.delivered_at_ms.is_none() && d.verified_at_ms.is_none())
+            );
+        }
+        assert_eq!(row[failed].diagnostic, Some("authentication_failed"));
+        assert_eq!(row[1 - failed].diagnostic, Some("skipped_required_fetch"));
+        let menu = read_status(home, now);
+        assert_eq!(
+            menu.repositories[0].destinations[1 - failed].reason,
+            Some("push skipped, required fetch failed")
+        );
+    }
+}
+
+#[test]
+fn multiline_failure_details_apply_only_to_their_own_event() {
+    let (dir, t) = fixture();
+    let h = dir.path();
+    for (event, code, label) in [
+        (
+            "origin FAILED: Git push failed (1): remote: progress\nremote: error: GH007: private.name",
+            "email_privacy_blocked",
+            "email privacy blocked push",
+        ),
+        (
+            "origin FAILED: Git push failed (128): details\ngit@host: Permission denied (publickey). private.name",
+            "authentication_failed",
+            "authentication failed",
+        ),
+        (
+            "FAILED: Git commit failed (128): details\nerror: gpg failed to sign the data private.name",
+            "signing_failed",
+            "commit signing failed",
+        ),
+    ] {
+        let (first, continuation) = event.split_once('\n').unwrap();
+        let mut output = history(t, first) + continuation + "\n";
+        if event.starts_with("origin") {
+            output.push_str(&format!(
+                "{} brain: mirror FAILED: rejected\n",
+                t.format(&Rfc3339).unwrap()
+            ));
+        }
+        fs::write(log(h), output).unwrap();
+        let data = meshed_client::scheduled::read(h, t).unwrap();
+        let repo = &data.repositories[0];
+        assert_eq!(
+            repo.diagnostic.or(repo.destinations[0].diagnostic),
+            Some(code)
+        );
+        if event.starts_with("origin") {
+            assert_eq!(repo.destinations[1].diagnostic, Some("delivery_failed"));
+        }
+        let menu = read_status(h, t);
+        assert_eq!(menu.repositories[0].destinations[0].reason, Some(label));
+        assert!(
+            !serde_json::to_string(&menu)
+                .unwrap()
+                .contains("private.name")
+        );
+    }
+}
+
+#[test]
+fn first_cycle_push_failures_explain_each_destination_without_positive_evidence() {
+    let (dir, t) = fixture();
+    let h = dir.path();
+    for (failure, code, label) in [
+        (
+            "GH007: private.name",
+            "email_privacy_blocked",
+            "email privacy blocked push",
+        ),
+        (
+            "Permission denied (publickey).",
+            "authentication_failed",
+            "authentication failed",
+        ),
+        (
+            "push accepted, verification failed",
+            "verification_failed",
+            "push accepted, branch verification failed",
+        ),
+    ] {
+        for failed in 0..2 {
+            let results = ["origin", "mirror"]
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    if i == failed {
+                        format!("{name} FAILED: {failure}")
+                    } else {
+                        format!("{name} OK SHA verified")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let first = cycle(t, &results);
+            fs::write(log(h), &first).unwrap();
+            let evidence = meshed_client::scheduled::read(h, t).unwrap();
+            let row = &evidence.repositories[0];
+            assert_eq!(row.destinations[failed].diagnostic, Some(code));
+            assert!(row.destinations.iter().all(|d| d.delivered_at_ms.is_none()
+                && d.verified_at_ms.is_none()
+                && d.result != meshed_protocol::DeliveryResultV1::Delivered));
+            let menu = read_status(h, t);
+            assert_eq!(menu.aggregate, "Blocked");
+            assert_eq!(
+                menu.repositories[0].destinations[failed].reason,
+                Some(label)
+            );
+            assert_eq!(menu.tray_attention, TrayAttention::Current);
+            fs::write(log(h), first + &cycle(t, OK)).unwrap();
+            assert_eq!(read_status(h, t).aggregate, "Synchronized");
+        }
+    }
+}
+
+#[test]
+fn journal_preserves_verified_history_after_large_failure_without_granting_success() {
+    use meshed_client::scheduled::{config_revision, read};
+    use serde_json::json;
+    let (dir, now) = fixture();
+    let h = dir.path();
+    let previous = now - Duration::minutes(30);
+    let at = (previous.unix_timestamp_nanos() / 1_000_000) as i64;
+    let revision = config_revision(&fs::read(h.join(".config/repo-sync/repos.json")).unwrap());
+    let receipt = |revision: &str, scheduled: bool, at: i64| {
+        let destination = json!({"fetch":"fetched","push_accepted":true,"delivery":"verified","verified_at_ms":at});
+        json!({"schema":"mesh.run.v1","source":"brain","run_id":"cli-5-1234","writer_version":"0.3.2",
+            "scheduled_output":scheduled,"config_revision":revision,"observed_at_ms":at,
+            "outcome":"verified","destinations":{"origin":destination,"mirror":destination}}).to_string() + "\n"
+    };
+    let journal = log(h).with_file_name("mesh-runs.jsonl");
+    let stamp = now.format(&Rfc3339).unwrap();
+    let failure = format!(
+        "{stamp} brain: origin fetch FAILED: Git failure\n{}{stamp} brain: mirror fetch FAILED: Git failure\n{stamp} brain: FAILED: Fetch failed\n",
+        "remote: progress\n".repeat(5000)
+    );
+    let output = history(previous, OK) + &failure;
+    fs::write(log(h), &output).unwrap();
+    fs::write(
+        &journal,
+        receipt("different", true, at)
+            + &receipt(&revision, false, at)
+            + &receipt(&revision, true, at + 3600000),
+    )
+    .unwrap();
+    let without_history = read(h, now).unwrap();
+    assert!(
+        without_history.repositories[0]
+            .destinations
+            .iter()
+            .all(|d| d.verified_at_ms.is_none())
+    );
+
+    fs::write(&journal, receipt(&revision, true, at)).unwrap();
+    let recovered = read(h, now).unwrap();
+    assert!(!recovered.repositories[0].verified());
+    let menu = read_status(h, now);
+    assert_eq!(menu.aggregate, "Blocked");
+    assert_eq!(menu.repositories[0].oldest_verified_at_ms, Some(at));
+    for d in &recovered.repositories[0].destinations {
+        assert_eq!(d.verified_at_ms, Some(at));
+        assert_eq!(d.delivered_at_ms, Some(at));
+        assert!(!d.verified());
+    }
+
+    // Even a receipt at the exact time of a push-only event cannot verify it.
+    fs::write(
+        &journal,
+        receipt(
+            &revision,
+            true,
+            (now.unix_timestamp_nanos() / 1_000_000) as i64,
+        ),
+    )
+    .unwrap();
+    fs::write(log(h), output + &history(now, PUSH_ONLY)).unwrap();
+    assert_eq!(read_status(h, now).aggregate, "Unverified");
+    assert!(
+        read(h, now).unwrap().repositories[0]
+            .destinations
+            .iter()
+            .all(|d| d.verified_at_ms.is_none())
+    );
+}
+
+#[test]
+fn stale_reports_retain_specific_destination_failures() {
+    let (dir, t) = fixture();
+    for (failure, reason) in [
+        (
+            "Permission denied (publickey). secret",
+            "authentication failed",
+        ),
+        ("GH007: secret", "email privacy blocked push"),
+        (
+            "push accepted, verification failed",
+            "push accepted, branch verification failed",
+        ),
+    ] {
+        let events = format!("origin OK SHA verified\nmirror FAILED: {failure}");
+        fs::write(log(dir.path()), history(t, &events)).unwrap();
+        let stale = read_status(dir.path(), t + Duration::minutes(21));
+        assert_eq!(stale.aggregate, "Unavailable");
+        let row = &stale.repositories[0];
+        let mirror = &row.destinations[1];
+        assert!(row.stale && mirror.stale);
+        assert_eq!(mirror.outcome, "Failed");
+        assert_eq!(mirror.reason, Some(reason));
+        assert!(!serde_json::to_string(&stale).unwrap().contains("secret"));
+    }
 }

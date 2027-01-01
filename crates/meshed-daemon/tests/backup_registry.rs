@@ -475,3 +475,77 @@ fn active_v1_claim_blocks_only_the_same_remote_ref_and_preserves_a_paused_import
     drop(worker);
     assert!(owner.admit(&lock, &claim).is_err());
 }
+
+#[test]
+fn legacy_enterprise_limits_preserve_unrelated_source_on_registry_load() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().canonicalize().unwrap().join("registry.json");
+    meshed_daemon::backup::write_record(&path, &legacy()).unwrap();
+    let store = RegistryStore::new(path.clone());
+    store.commit_backups(&legacy(), &backups()).unwrap();
+    for (transport, url) in [
+        (
+            Transport::GithubCli,
+            "https://team-one.ghe.com/team/work.git",
+        ),
+        (
+            Transport::Ssh {
+                agent: "/control/agent.sock".into(),
+            },
+            "git@team-one.ghe.com:team/work.git",
+        ),
+    ] {
+        let mut reg = backups();
+        let mut enterprise = reg.profiles["archive"].clone();
+        enterprise.profile_id = ProfileId("enterprise".into());
+        enterprise.account = Account::Github {
+            user_id: 39,
+            owner_id: 21,
+            login: "alex".into(),
+            context: None,
+        };
+        enterprise.host = "team-one.ghe.com".into();
+        enterprise.transport = transport;
+        enterprise.byte_limit = GITHUB_FILE_LIMIT + 1;
+        let work = reg.bindings.get_mut("dest-work").unwrap();
+        work.profile_id = enterprise.profile_id.clone();
+        work.location.url = url.into();
+        reg.profiles.insert("enterprise".into(), enterprise.clone());
+        reg.sources.get_mut("home").unwrap().source.paused = false;
+        fs::write(&path, serde_json::to_vec(&reg).unwrap()).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded, reg);
+        assert_eq!(
+            loaded.profiles["enterprise"].effective_byte_limit(),
+            GITHUB_FILE_LIMIT + 1
+        );
+        assert!(!loaded.sources["home"].source.paused);
+
+        enterprise.transport = Transport::Isolated {
+            grant: Grant {
+                generation: 1,
+                git: GitIdentity::GithubHttps,
+                create: false,
+                api: Some(GithubAuthority::Container {
+                    account_id: 39,
+                    session_id: "a".repeat(64),
+                }),
+            },
+        };
+        assert!(meshed_daemon::provider::validate_profile(&enterprise).is_err());
+        enterprise.byte_limit = GITHUB_FILE_LIMIT;
+        assert!(meshed_daemon::provider::validate_profile(&enterprise).is_err());
+        let Transport::Isolated { grant } = &mut enterprise.transport else {
+            unreachable!()
+        };
+        grant.api = Some(GithubAuthority::App {
+            app_id: 1,
+            installation_id: 39,
+            signer_id: "a".repeat(64),
+        });
+        meshed_daemon::provider::validate_profile(&enterprise).unwrap();
+        enterprise.byte_limit += 1;
+        assert!(meshed_daemon::provider::validate_profile(&enterprise).is_err());
+    }
+}

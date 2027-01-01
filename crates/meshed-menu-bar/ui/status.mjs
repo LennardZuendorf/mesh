@@ -28,7 +28,7 @@ export function formatVerification(timestampMs, nowMs = Date.now()) {
 export function statusHeading({ scheduled, connected, aggregate, repositories }) {
   const summary = connected ? aggregate : 'Unavailable';
   const tone = ['Synchronized', 'Verified'].includes(summary) ? 'success'
-    : ['Partial', 'Blocked'].includes(summary) ? 'warning'
+    : ['Partial', 'Blocked', 'Unverified'].includes(summary) ? 'warning'
     : 'neutral';
   if (scheduled) {
     return {
@@ -52,7 +52,7 @@ export function detailText(destination, now, scheduled = false) {
   if (destination.lastResult) parts.push('Last result');
   if (destination.stale) parts.push('Stale');
   if (destination.reason) parts.push(destination.reason);
-  const verified = formatVerification(destination.verifiedAtMs, now);
+  const verified = formatVerification(scheduled ? destination.deliveredAtMs : destination.verifiedAtMs, now);
   if (verified) {
     const current = ['Synchronized', 'Verified'].includes(destination.outcome) && !destination.stale && !destination.lastResult;
     const label = scheduled ? 'Last delivery' : current ? 'Verified' : 'Last verified';
@@ -91,12 +91,12 @@ export function repositoryDetails(repo, nowMs = Date.now(), scheduled = false) {
   } else if (repo.phase && !scheduled) parts.push(repo.phase);
   parts.push(repo.enabledCount === 0 ? 'No enabled destinations' : `${repo.enabledCount} ${repo.enabledCount === 1 ? 'destination' : 'destinations'}`);
   if (!repo.stale) {
-    const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked')).length;
+    const issues = repo.destinations.filter(d => d.enabled && !d.stale && !d.lastResult && (d.outcome === 'Failed' || d.outcome === 'Blocked' || d.outcome === 'Unverified')).length;
     if (issues) parts.push(`${issues} ${issues === 1 ? 'issue' : 'issues'}`);
   }
   let timing;
-  if (['Synchronized', 'Verified'].includes(repo.state) && (!repo.stale || scheduled)) {
-    const verified = formatVerification(repo.oldestVerifiedAtMs, nowMs);
+  if (['Synchronized', 'Verified', 'Unverified'].includes(repo.state) && (!repo.stale || scheduled)) {
+    const verified = formatVerification(scheduled ? repo.oldestDeliveredAtMs : repo.oldestVerifiedAtMs, nowMs);
     if (verified) {
       const age = verified.age === 'Just now' ? 'just now' : verified.age;
       timing = `${scheduled ? 'Reported' : 'Verified'} ${age}`;

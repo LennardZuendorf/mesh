@@ -14,13 +14,18 @@ pub fn read_status(home: &Path, now: OffsetDateTime) -> StatusModel {
     let Some(evidence) = scheduled::read(home, now) else {
         return unavailable();
     };
+    let aggregate = if evidence.unverified() {
+        "Unverified"
+    } else {
+        label(&evidence.aggregate)
+    };
     let mut rows: Vec<_> = evidence.repositories.into_iter().map(project).collect();
     rows.sort_by_key(|r| !r.default_open);
     let count = rows.iter().filter(|r| r.default_open).count();
     StatusModel {
         scheduled: true,
         connected: true,
-        aggregate: label(&evidence.aggregate),
+        aggregate,
         attention_count: Some(count),
         tray_attention: if count > 0 {
             TrayAttention::Current
@@ -44,11 +49,18 @@ pub fn unavailable() -> StatusModel {
 
 fn project(repository: Repository) -> RepositoryView {
     let stale = repository.state == State::Unavailable;
-    let default_open = matches!(
-        repository.state,
-        State::Blocked | State::Partial | State::Unavailable
-    ) || repository.destinations.iter().any(|d| d.reason.is_some());
+    let unverified = repository.unverified();
+    let default_open = unverified
+        || matches!(
+            repository.state,
+            State::Blocked | State::Partial | State::Unavailable
+        )
+        || repository.destinations.iter().any(|d| d.reason.is_some());
     let oldest_verified_at_ms = repository.destinations[0]
+        .verified_at_ms
+        .zip(repository.destinations[1].verified_at_ms)
+        .map(|(a, b)| a.min(b));
+    let oldest_delivered_at_ms = repository.destinations[0]
         .delivered_at_ms
         .zip(repository.destinations[1].delivered_at_ms)
         .map(|(a, b)| a.min(b));
@@ -56,11 +68,13 @@ fn project(repository: Repository) -> RepositoryView {
         .destinations
         .into_iter()
         .map(|d| {
+            let verified = d.verified();
             let name = d.target_id.0;
             DestinationView {
                 key: format!("s:{name}"),
                 name,
                 outcome: match d.result {
+                    DeliveryResultV1::Delivered if !verified => "Unverified",
                     DeliveryResultV1::Delivered => "Synchronized",
                     DeliveryResultV1::Failed => "Failed",
                     DeliveryResultV1::Blocked => "Blocked",
@@ -69,12 +83,24 @@ fn project(repository: Repository) -> RepositoryView {
                 stale,
                 enabled: true,
                 last_result: false,
-                reason: d.reason.map(|reason| match reason {
-                    Problem::FetchFailed => "fetch failed",
-                    Problem::DeliveryFailed => "delivery failed",
-                }),
-                has_verification: d.delivered_at_ms.is_some(),
-                verified_at_ms: d.delivered_at_ms,
+                reason: match d.diagnostic.or(repository.diagnostic) {
+                    Some("skipped_required_fetch") => Some("push skipped, required fetch failed"),
+                    Some("authentication_failed") => Some("authentication failed"),
+                    Some("email_privacy_blocked") => Some("email privacy blocked push"),
+                    Some("verification_failed") => {
+                        Some("push accepted, branch verification failed")
+                    }
+                    Some("signing_failed") => Some("commit signing failed"),
+                    Some("lock_occupied") => Some("sync skipped, lock occupied"),
+                    Some("waiting_for_second_cycle") => Some("waiting for second sync report"),
+                    _ => d.reason.map(|reason| match reason {
+                        Problem::FetchFailed => "fetch failed",
+                        Problem::DeliveryFailed => "delivery failed",
+                    }),
+                },
+                has_verification: d.verified_at_ms.is_some(),
+                verified_at_ms: d.verified_at_ms,
+                delivered_at_ms: d.delivered_at_ms,
                 last_verified_version: None,
             }
         })
@@ -86,12 +112,17 @@ fn project(repository: Repository) -> RepositoryView {
         key,
         name,
         phase: "Idle",
-        state: label(&repository.state),
+        state: if unverified {
+            "Unverified"
+        } else {
+            label(&repository.state)
+        },
         stale,
         default_open,
         enabled_count: 2,
         backup: None,
         oldest_verified_at_ms,
+        oldest_delivered_at_ms,
         destinations,
     }
 }
