@@ -2,7 +2,7 @@
 type: entrypoint
 scope: technical
 children: [tech-operations.md, tech-release.md, tech-cloud.md, tech-conflicts.md, tech-ci.md]
-updated: 2026-12-28
+updated: 2027-01-01
 ---
 
 # Mesh — Technical contract
@@ -23,7 +23,7 @@ This is the implementation contract for the [product](product.md). The native Ru
 | `README.md` | Operating commands and schedule/recovery instructions |
 | `docs/releases/` | Dated source, installation and runtime evidence |
 
-Both engines use `/usr/bin/git`. The Node CLI requires Node.js 24 or newer. Rust development uses the pinned toolchain and Cargo lockfile. The [parity checks](../operators/rust-parity.md) cover both engines.
+The version 1 engines use `/usr/bin/git`. The Node CLI requires Node.js 24 or newer. Rust development uses the pinned toolchain and Cargo lockfile. The [parity checks](../operators/rust-parity.md) cover both engines.
 
 ## Configuration and identity — R1
 
@@ -74,34 +74,49 @@ The source implements a per-user daemon with an authenticated owner-only Unix so
 
 The daemon serializes operations by repository, persists idempotency receipts keyed by client, key and payload, and recovers only when pins and Git state permit it. Status carries ordered destination outcomes, independent last-verified evidence bound to target configuration, aggregate state and a monotonic snapshot sequence. A fresh partial delivery remains partial even without earlier verification for the failed target; stale evidence cannot establish current success. Event subscriptions resume from the snapshot sequence or require a fresh snapshot. Closing a client does not cancel work or scheduling. The server can return an uncorrelated typed error frame when no request can be correlated.
 
-[PR #41](https://github.com/LennardZuendorf/mesh/pull/41) added private Git history, delivery and restore. Its file publisher currently refuses another writer’s tip on `mesh-device`. The architecture below replaces that restriction. Merging #41 did not enable inbound file synchronization.
+[PR #41](https://github.com/LennardZuendorf/mesh/pull/41) introduced outbound folder publication. The [current folder workflow](../operators/folder-backup.md) also handles incoming changes. Version 1 repository scheduling and folder synchronization still have separate execution paths. The following contract governs their convergence.
 
 ## Planned application architecture
 
+### One synchronization domain
+
+Use domain-driven design with **Source** as the aggregate root and unit of consistency. A source owns its revision, exclusions, ordered destination bindings, accepted history and pending decisions. A binding names one repository, exact ref and authorized identity generation. Identity profiles have their own lifecycle. A source holds references to them and never owns credential material.
+
 ```mermaid
 flowchart TB
-    cli["CLI · setup and recovery"] --> client["Shared Mesh client"]
-    tui["Terminal UI · read only"] --> client
-    menu["Menu bar · read only"] --> client
-    mcp["Local File MCP · planned"] -.-> client
-    client <-->|"Commands, snapshots and events"| daemon["Daemon · ownership, queue and durable state"]
-    daemon --> engine["Data Mesh core · one bidirectional sync engine"]
-    engine --> local["Local Git adapter"]
-    engine --> remote["Isolated Git transport"]
-    local --> repo["Existing Git directory"]
-    local --> external["Private Git directory outside the folder"]
-    remote --> app["GitHub App"]
-    remote --> gh["Dedicated GitHub CLI container"]
-    remote --> git["Standard SSH or HTTPS"]
-    app <--> branches["Configured branches · primary and copies"]
-    gh <--> branches
-    git <--> branches
-    other["Other Git clients"] <--> branches
-    daemon -.-> bridge["File Bridge · planned"]
-    bridge -.->|"Primary only, when authorized"| branches
+    clients["CLI, menu, TUI and authorized clients"] --> api["Shared application API"]
+    api --> daemon["Daemon: commands, exclusion, durable state and retries"]
+    daemon --> domain["Rust domain: one sync policy per source"]
+    daemon --> local["Local storage port"]
+    local --> folder["Private metadata for a folder"]
+    local --> checkout["Existing worktree and Git directory"]
+    daemon --> transfer["Transfer port"]
+    transfer --> worker["macOS App Sandbox worker with bundled Git"]
+    transfer --> linux["Linux adapter"]
+    worker --> refs["Approved repository and branch"]
+    linux --> refs
+    daemon --> status["One status projection"]
+    status --> api
 ```
 
-One Data Mesh domain owns synchronization. The Rust core decides which histories can be integrated, which paths may change and when a destination is verified. The daemon owns enrollment, durable state, locks, scheduling, retries and one serialized queue per local source. Git storage and remote transport are separate adapters. The planner never selects behavior from the metadata location.
+| Owner | Contract |
+| --- | --- |
+| Domain | Given source state and observed facts, decide which histories may integrate, which paths may change and which results count as verified. Use the same [capture and delivery rules](#capture-and-delivery) for both layouts. |
+| Application | Serialize commands per source, acquire exclusions, recheck consent and revisions, execute the domain’s decisions through ports and persist outcomes. Recover interrupted work using Git state and operation markers. |
+| Adapters | Resolve the approved storage layout, execute Git, obtain scoped grants and return observations. Keep platform APIs, provider responses, paths to executables and process management outside domain policy. |
+| Clients | Submit commands through the shared client and display the same revisioned snapshots and events. Only authorized clients may mutate. The menu and TUI observe. |
+
+For example, if the primary accepts a push and the mirror refuses it, retain the verified primary result and pending mirror work. Report partial delivery only after exact readback on the primary. Re-fetch all required tips before retrying. Changing the storage adapter, identity or client cannot change that decision.
+
+### macOS isolation boundary
+
+For new and explicitly migrated macOS profiles, run transfers in an App Sandbox worker with signed, bundled Git and its required helpers. Verify the bundle before starting. Children inherit the sandbox. Never search the host PATH, launch developer tools or depend on a Docker socket or VM. Keep [existing container grants](tech-cloud.md#isolated-github-identity) on their original runtime until separately replaced. The new worker cannot use that runtime as a fallback. Keep this platform choice behind the transfer port. Linux must enforce the same identity and repository constraints through its own adapter.
+
+Keep access to selected files separate from network authority. The local adapter must retain explicit, revocable access to approved roots and required Git metadata across login. Revalidate each grant and canonical identity before use. Pause on stale access, relocation or revocation. Never grant the transfer worker a checkout, the user’s home or a personal agent socket. Exchange only validated Git objects, pinned refs and bounded results over authenticated local IPC. Use private transfer repositories and revalidate returned history before local integration.
+
+Use bundled Git for local operations on newly enrolled or migrated macOS sources too. Run required hooks and commit signing only in the approved local checkout context, without transfer secrets. If a required hook or signer cannot run under the approved permissions, block the operation and explain the dependency. Never disable a hook, sign with a substitute identity or escape the sandbox to complete a transfer. See the [package acceptance tests](tech-release.md#macos-isolated-sync-package).
+
+### Application clients
 
 The CLI, menu bar, terminal UI and future local File MCP adapter use a shared client and authenticated owner-only socket. Each surface owns its navigation and presentation. Configuration and recovery belong to the CLI. [File Bridge](tech-cloud.md) remains a separate gateway with its own grants. It can reuse core rules without owning local scheduling.
 

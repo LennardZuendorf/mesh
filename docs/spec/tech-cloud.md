@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: Data Mesh destinations and File Bridge
 covers: destinations, branch ownership, gateway, routing, authorization, offline changes
-updated: 2026-12-30
+updated: 2027-01-01
 ---
 
 # Mesh — Data Mesh destinations and File Bridge
@@ -28,7 +28,7 @@ flowchart LR
 
 Each source binds one approved repository and exact branch at each destination. Give each binding a stable ID, order and credential reference. Select one primary for File Bridge. All enabled destinations participate equally in synchronization. Reject duplicate claims within a local installation. Other clones may share these branches. An account edit requires a new preview before redirecting work.
 
-Use the explicitly authorized [Mesh API identity](#isolated-github-identity) to create private empty GitHub repositories only after confirmation. Verify owner, immutable repository ID, approved audience and visibility before upload and on retry. Never adopt a collision, assume a lost response means failure or recreate missing storage. Existing endpoints require separate approval of their current histories and access. The first setup wizard targets GitHub.com only.
+Use the explicitly authorized [Mesh API identity](#isolated-github-identity) to create private empty GitHub repositories only after confirmation. Verify owner, immutable repository ID, approved audience and visibility before upload and on retry. Never adopt a collision, assume a lost response means failure or recreate missing storage. Existing endpoints require separate approval of their current histories and access. The existing wizard targets GitHub.com. The unified wizard also supports explicitly reviewed GitHub Enterprise Cloud tenants.
 
 Keep secrets in a Mesh-specific secure store. Never copy a personal token, change the active account or fall back to another identity. Validate Git transport separately from API access. Missing, mismatched or revoked access blocks only affected operations. Preserve local history and pending deliveries, report the reason and allow independent retries.
 
@@ -47,11 +47,15 @@ Recheck the last trusted observation for each branch. Stop on an unexpected dele
 
 ### Isolated GitHub identity
 
-Pin each profile to github.com, owner ID, authorization method, credential references, durable account or installation IDs and an identity generation. Bind each repository ID and exact branch separately. Use the same policy for private creation, visibility and access checks, push, read-back, history and recovery. Confirm repository access before sending files. API success alone cannot establish Git access.
+Pin each profile to GitHub.com or an approved Enterprise Cloud tenant, owner ID, authorization method, credential references, durable account or installation IDs and an identity generation. Bind each repository ID and exact branch separately. Use the same policy for private creation, visibility and access checks, push, read-back, history and recovery. Confirm repository access before sending files. API success alone cannot establish Git access.
 
 - A user-owned GitHub App uses repository-scoped installation tokens for HTTPS. Keep its private key in protected local storage. Never distribute a shared signing key.
-- A dedicated GitHub CLI identity uses HTTPS and a separate login in a Mesh-controlled container with secure credential storage. Never mount the user's home, keychain, agent, source or container runtime socket. Reject plaintext credential fallback. Losing the container pauses the grant.
-- A dedicated SSH key uses a Mesh-controlled signer, pinned GitHub host verification and no ambient agent. Pair it with a separately identified Mesh API authorization. A key alone cannot create a repository or establish privacy.
+- A dedicated GitHub CLI identity uses HTTPS with a private Mesh installation of `gh`, isolated configuration and protected credential storage. On macOS bundle the helper inside the [sandboxed transfer worker](tech.md#macos-isolation-boundary). Reject plaintext fallback. Pause a lost session and request reconnection.
+- A dedicated SSH key uses a Mesh-controlled signer, pinned GitHub host verification and no ambient agent. Pair it with a separately identified Mesh API authorization. A key alone cannot create a repository or establish privacy. Prefer a repository deploy key when permitted. Explain the broader access of an account key and require explicit consent before using one.
+
+Review web, API, HTTPS and SSH endpoints as a set for each host. Validate the authenticated principal, repository ID and exact branch on that host. Never retry a failed tenant connection against GitHub.com. Restrict each operation to the approved binding even if an account can reach more repositories.
+
+Keep existing container grants identifiable and usable through their original supported path until a separately approved replacement or retirement. Never copy a token into the new login. Preview the replacement, confirm the principal and recheck each binding through Git before switching generations. If the old route is unavailable, retain the paused profile and its history. New macOS enrollment requires no container runtime.
 
 Use trusted executables and explicit child environments. Never inherit a personal Git helper, URL rewrite, CLI token, SSH configuration or agent for any enrolled transfer. Keep all secrets out of registry, receipts, arguments, URLs, logs and exports. A locked store or revoked grant blocks affected transfers while local saves continue. Revalidate location and identity before retry. Require new consent for a changed principal, key or method and preserve the preceding evidence.
 

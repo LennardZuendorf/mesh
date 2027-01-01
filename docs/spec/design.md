@@ -177,9 +177,17 @@ The Rust TUI follows the user's terminal palette and keeps every state readable 
 
 ### GitHub setup wizard
 
-Offer **GitHub App**, **GitHub CLI in a container** and **Dedicated SSH key**. Explain the bot option and the identity that will appear on GitHub. Show the owner, repository access, setup permissions, ongoing permissions, affected sources and exact destination before confirmation. Separate identity authorization from enabling sync. Make cancel, retry and reconnect available without losing a saved version. Never display a secret in status or diagnostics.
+Begin with a local trial. Show the selected source, its current writer, required access and the exact host before asking for credentials. On macOS explain the folder permission and bundled Git. Separate initialization, access review, service preview and activation. Existing container profiles keep their current route until the operator explicitly reconnects them.
+
+Offer **GitHub App**, **Dedicated GitHub CLI** and **Dedicated SSH key**. Explain the bot option and the identity that will appear on GitHub. Show the owner, repository access, setup permissions, ongoing permissions, affected sources and exact destination before confirmation. Separate identity authorization from enabling sync. Make cancel, retry and reconnect available without losing a saved version. Never display a secret in status or diagnostics.
 
 Label **Saved locally**, **Waiting for access** and **Verified** independently. Name the affected location and the next action. Present a local Mesh commit label separately from the account or app that sent it. Preserve an accessible keyboard path and equivalent noninteractive review using non-secret references.
+
+### Diagnostics for people and agents
+
+Provide passive inventory and machine-readable health checks. Report installed and running versions separately, the active writer, sandbox and Git availability, source permission, identity method, last attempt and last verified time per destination. Separate stale evidence from its underlying cause. A lock skip shows no attempt and keeps historical verification. An accepted push without branch readback remains unverified.
+
+Use stable reason codes, a safe next action and a distinct unhealthy exit status. Distinguish lost folder access, missing helpers, revoked grants, signing errors, provider policy rejection and branch mismatch. Keep output free of tokens and private paths. Inspection must never start a writer, borrow administrator access or trigger login.
 
 ## Feature Design Index
 

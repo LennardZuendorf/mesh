@@ -2,7 +2,7 @@
 type: entrypoint
 scope: product
 children: []
-updated: 2026-12-30
+updated: 2027-01-01
 ---
 
 # Mesh — Product
@@ -26,7 +26,9 @@ The replaced Node.js engine remains in source as the parity reference. The [pari
 
 ## Direction
 
-The operator approved one bidirectional sync engine on 2026-12-28. This refines the product direction of 2026-12-23 and replaces the separate backup behavior described on 2026-12-25. Feature implementation and live rollout still require separate approval.
+On 2027-01-01 the operator chose one synchronization domain for folders and existing repositories, with App Sandbox and bundled Git on macOS. This extends the bidirectional sync decision of 2026-12-28. Implementation, installation and live handoff require separate approvals.
+
+People grant access to specific sources and destinations. A fresh Mac installation must work without developer tools, Docker, a virtual machine or a personal Git login. Mesh shows what it can access and how to withdraw permission. Losing access pauses the affected operation and preserves work for recovery.
 
 ### Data Mesh
 
@@ -37,7 +39,7 @@ For example, someone clones the GitHub repository behind a notes folder, edits a
 #### Folder backup
 
 1. **Choose a source.** Mesh uses the existing Git metadata at a repository root. For a plain folder it keeps Git metadata privately outside the folder. Both follow the same sync rules.
-2. **Choose destinations.** Select one primary and any additional copies, their accounts and exact branches. Reuse an approved repository or create new private storage after confirmation. The first setup wizard targets GitHub.com.
+2. **Choose destinations.** Select one primary and any additional copies, their accounts and exact branches. Reuse an approved repository or create new private storage after confirmation. Support GitHub.com and explicitly reviewed GitHub Enterprise Cloud tenants.
 3. **Review and enable sync.** Show the source, metadata location, incoming and outgoing changes, permissions, unknown access, exclusions and limits. Anyone allowed to push to a synchronized branch can change local files. Explain that changes and deletions can propagate to every copy. Review the history that will be shared.
 4. **Follow progress.** Show locally saved work, incoming changes, conflicts, files held back and the last verified version at each destination. Explain how to reconnect an account without switching credentials.
 
@@ -47,11 +49,11 @@ Git collaboration needs no File Bridge. **File MCP** and **File Bridge** will ad
 
 ### Isolated GitHub identity
 
-The first Data Mesh release cannot ship until the wizard supports three choices for each destination. Recommend a dedicated GitHub App for a visible bot. Also offer a dedicated GitHub CLI login in a Mesh container and a dedicated SSH key. Explain who can create storage, who sends files and who can read them. People can choose different identities for the primary and copies.
+The isolated sync release requires three choices per destination. Recommend a dedicated GitHub App for a visible bot. Also offer a private GitHub CLI installation and login managed by Mesh and a dedicated SSH key. Explain who can create storage, who sends files and who can read them. People can choose different identities for the primary and copies.
 
 Unattended Git transfers must survive switching personal GitHub accounts, signing out of a personal CLI session and changing SSH agents, including 1Password and Bitwarden. Mesh must never borrow a personal credential or silently switch methods. Show which version Mesh saved, which identity delivered it and when each copy was verified. Reconnecting, rotating or revoking one identity must preserve history and pending work.
 
-The same isolation applies to every enrolled source. Preserve existing local signing and hooks. The [running service](#running-service) keeps its existing credential policy until a separately reviewed handoff. Other hosts and live scheduler changes remain outside the first release.
+The same isolation applies to every enrolled source. Preserve existing local signing and hooks. The [running service](#running-service) keeps its existing credential policy until a separately reviewed handoff. Other Git hosts and live scheduler changes are outside this release gate.
 
 ### File access
 
