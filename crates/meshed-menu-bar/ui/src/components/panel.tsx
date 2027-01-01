@@ -8,6 +8,7 @@ type Props = {
   icon: string
   subtitle: ReactNode
   status: ReactNode
+  tone: "success" | "warning" | "neutral"
   children: ReactNode
   actions: ReactNode
   feedback?: ReactNode
@@ -22,6 +23,7 @@ export function PanelShell({
   icon,
   subtitle,
   status,
+  tone,
   children,
   actions,
   feedback,
@@ -39,20 +41,20 @@ export function PanelShell({
           <h1>{title}</h1>
           <small>{subtitle}</small>
         </div>
-        <span className="health">{status}</span>
+        <span className="health" data-tone={tone}>{status}</span>
       </header>
       <main ref={scrollRef} tabIndex={0} aria-label={label}>
         <div className="stack">{children}</div>
       </main>
       <footer>
-        <div className="actions">
-          {actions}
+        <div className="footer-controls">
+          {actions && <div className="actions">{actions}</div>}
           <Button className="quit" size="sm" variant="ghost" aria-describedby={note} onClick={quit}>
             <LogOut aria-hidden="true" />
             Quit {title}
           </Button>
         </div>
-        <small id={note}>Quitting won’t stop {backgroundTask}.</small>
+        <small className="quit-note" id={note}>Quitting won’t stop {backgroundTask}.</small>
         <div className="feedback" role="status">
           {feedback}
         </div>

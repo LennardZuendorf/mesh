@@ -1,4 +1,5 @@
 // Run `swift crates/meshed-menu-bar/icons/render.swift` on macOS after editing the SVGs.
+// Pass `--tray-only` to regenerate the menu bar templates without rebuilding the app icon.
 import AppKit
 
 let icons = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -29,7 +30,7 @@ func appIconSource(pixels: Int) -> String {
     }
 }
 
-do {
+func renderAppIcon() throws {
     let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("Mesh-\(UUID()).iconset")
     try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: iconset) }
@@ -47,6 +48,12 @@ do {
     try tool.run()
     tool.waitUntilExit()
     guard tool.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+}
+
+do {
+    if !CommandLine.arguments.dropFirst().elementsEqual(["--tray-only"]) {
+        try renderAppIcon()
+    }
     for name in ["mesh", "mesh-attention"] {
         try render("\(name).svg", pixels: 88, to: icons.appendingPathComponent("\(name).png"))
     }

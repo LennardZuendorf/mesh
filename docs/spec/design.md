@@ -5,7 +5,7 @@ name: Mesh
 description: Cyberpunk identity for a precise local synchronization utility.
 design_format: google-labs-code/design.md-compatible
 children: []
-updated: 2026-12-30
+updated: 2027-01-01
 colors:
   primary: "#35E7FF"
   secondary: "#F36BFF"
@@ -94,9 +94,9 @@ The interface tokens above govern the status clients. Verify them in the rendere
 
 ### Identity
 
-The [Mesh app icon](../../crates/meshed-menu-bar/ui/icon.svg) shares Proxy’s macOS icon system. It uses a blue three-node glyph (`#5B8DEF`) with a hard shadow (`#2F55A8`) on an ink tile (`#0A0A0C`) with a subtle rim (`#3A3A42`) and corner dot. Keep the tile and glyph recognizable at small sizes. Use this artwork in the app bundle and both panel appearances. The README uses the [documentation variant](../assets/icon.svg).
+The [Mesh app icon](../../crates/meshed-menu-bar/ui/icon.svg) shares Proxy’s macOS icon system. It uses a blue three-node glyph (`#5B8DEF`) with a hard shadow (`#2F55A8`) on an ink tile (`#0A0A0C`) with a subtle rim (`#3A3A42`) and corner dot. Keep the tile and glyph recognizable at small sizes. Keep the bundle artwork unchanged. The [panel tile](../assets/icon.svg) shares the README artwork with white nodes, a gray offset shadow and a blue corner square.
 
-Use the [normal template](../../crates/meshed-menu-bar/icons/mesh.svg) and [attention template](../../crates/meshed-menu-bar/icons/mesh-attention.svg) at 22 points in the macOS menu bar. macOS tints both templates. A distinct attention mark and the accessible status label communicate when a source needs attention. Keep the wordmark out of small icons.
+Use the [normal template](../../crates/meshed-menu-bar/icons/mesh.svg) and [attention template](../../crates/meshed-menu-bar/icons/mesh-attention.svg) at 22 points in the macOS menu bar. macOS tints both templates. Keep every pixel of the normal symbol in place and add only the lower-right exclamation mark and an accessible status label for attention. Keep the wordmark out of small icons.
 
 ## Colors
 
@@ -125,6 +125,12 @@ The menu bar icon signals when a repository needs attention. Its menu names the 
 Use the title role for short headings, label for compact section labels and data for refs, SHAs, timestamps and aligned numbers. Use the system body role for explanations, controls and errors. Reserve uppercase for short section labels; keep repository names, refs and messages in their original case. Use tabular figures for changing numeric values. Do not shrink operational text below the data/body roles or use ornamental display lettering for long messages. The logo wordmark is artwork, not the body font.
 
 ## Layout
+
+The macOS accessories share a 416 pt preferred width. Fit the height to the content and the active display. Keep the header and footer visible while the grouped body scrolls. On unusually short screens every control must remain reachable. Use 12 px horizontal insets, 8 px between cards, a 17 px title, 13 px body, 12 px secondary text and controls at least 32 px high.
+
+Use the shadcn/ui Base UI preset (base-nova) for shared buttons and accordions. Use a 22 pt monochrome menu bar template and a 34 px header tile. Compare the painted edges and weight of the normal templates at 1× and 2×. Place source and freshness beneath the title and the outcome at the right. Reserve green for current success. Keep focus, scroll position and expanded rows stable during refresh. Escape dismisses the panel and returns keyboard focus to the menu bar. Quitting exits only the accessory.
+
+Use **mesh** and **Quit mesh** in the status panel. Keep the installed bundle named `Mesh.app`. A scheduled result always says **Last report**. For attention, add a small exclamation mark to the lower right. Keep the three nodes and connecting strokes pixel-identical in both states.
 
 Use the spacing scale consistently. Prefer compact aligned rows, clear grouping and one obvious primary action per section. Keep controls at least 32px high in the custom UI and allow rows/content to grow when text wraps. Long paths and errors must remain inspectable; decoration cannot consume their space. Scope screen layouts and navigation to the linked feature design.
 

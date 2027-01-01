@@ -13,6 +13,7 @@ test('each changed path selects only the parts it can affect', () => {
   for (const [path, expected] of [
     ['README.md', ''],
     ['docs/operators/operations.md', ''],
+    ['docs/assets/icon.svg', 'panel app'],
     ['packaging/macos/README.md', ''],
     ['docs/spec/tech.md', 'spec'],
     ['docs/superpowers/plans/x.md', 'spec'],

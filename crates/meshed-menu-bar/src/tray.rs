@@ -163,7 +163,7 @@ fn install_status(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Erro
     let attention = image(include_bytes!("../icons/mesh-attention.png"))?;
     let item = bar.statusItemWithLength(NSVariableStatusItemLength);
     let button = item.button(marker).ok_or("status button unavailable")?;
-    button.setAccessibilityLabel(Some(&NSString::from_str("Mesh")));
+    button.setAccessibilityLabel(Some(&NSString::from_str("mesh")));
     button.setImage(Some(&normal));
     let target: Retained<StatusAction> = unsafe { msg_send![StatusAction::alloc(), init] };
     unsafe {
@@ -175,7 +175,9 @@ fn install_status(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Erro
     let callback = RcBlock::new(move |_| {
         let deferred = RcBlock::new(move || {
             STATUS.with(|slot| {
-                if let Some(status) = slot.borrow().as_ref() {
+                if let Some(status) = slot.borrow().as_ref()
+                    && status.panel.is_visible().unwrap_or(false)
+                {
                     let fitted = MainThreadMarker::new()
                         .and_then(|marker| status.item.button(marker))
                         .is_some_and(|button| status.panel.refit(&button).is_ok());
@@ -250,13 +252,13 @@ fn render_tray(model: &StatusModel) {
         {
             button.setAccessibilityLabel(Some(&NSString::from_str(match model.tray_attention {
                 TrayAttention::LastKnown if model.scheduled => {
-                    "Mesh, scheduled reports unavailable"
+                    "mesh, scheduled reports unavailable"
                 }
-                TrayAttention::None if model.scheduled => "Mesh, scheduled sync reports",
-                TrayAttention::None if !model.connected => "Mesh, status unavailable",
-                TrayAttention::None => "Mesh, sync status",
-                TrayAttention::Current => "Mesh, needs attention",
-                TrayAttention::LastKnown => "Mesh, last known status needs attention",
+                TrayAttention::None if model.scheduled => "mesh, scheduled sync reports",
+                TrayAttention::None if !model.connected => "mesh, status unavailable",
+                TrayAttention::None => "mesh, sync status",
+                TrayAttention::Current => "mesh, needs attention",
+                TrayAttention::LastKnown => "mesh, last known status needs attention",
             })));
             button.setImage(Some(if model.tray_attention != TrayAttention::None {
                 &status.attention
@@ -569,7 +571,7 @@ async fn dismiss_status(window: tauri::Webview) -> Result<(), String> {
 #[tauri::command]
 async fn fit_status(window: tauri::Webview, content_height: f64) -> Result<(), String> {
     check_source(&window)?;
-    if !content_height.is_finite() || content_height < 0.0 {
+    if !content_height.is_finite() || content_height <= 0.0 {
         return Err("invalid height".into());
     }
     on_main(window.app_handle().clone(), move || {

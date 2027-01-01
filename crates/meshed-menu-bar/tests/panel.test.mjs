@@ -7,7 +7,7 @@ process.env.TZ = 'America/Los_Angeles';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 
-const { isNewerRevision, formatVerification, repositorySummary, statusAnnouncement, statusHeading } =
+const { isNewerRevision, formatVerification, repositorySummary, repositoryDetails, statusAnnouncement, statusHeading } =
   await import('../ui/status.mjs');
 
 test('revision rejects late, duplicate and out-of-order status', () => {
@@ -44,7 +44,7 @@ test('announcements ignore reordering and ages and describe only one changed res
   assert.equal(statusAnnouncement(reordered, before), null);
   const changed = { ...reordered, repositories: [repo('B', 'Failed'), repo('A', 'Blocked')] };
   assert.equal(statusAnnouncement(changed, before), 'B, origin: Failed');
-  assert.equal(statusAnnouncement({ ...before, connected: false, aggregate: 'Unavailable', attentionCount: null }, before), 'Unavailable');
+  assert.equal(statusAnnouncement({ ...before, connected: false, aggregate: 'Unavailable', attentionCount: null }, before), 'Unavailable. Showing last known results');
   assert.equal(statusAnnouncement(before, before), null);
 });
 
@@ -132,15 +132,29 @@ test('scheduled reports identify the source even when the log is unavailable', (
   const normal = { connected: true, aggregate: 'Synchronized', attentionCount: 0, repositories: [] };
   const scheduled = { ...normal, scheduled: true };
   assert.equal(statusHeading(normal).source, 'Connected');
-  assert.equal(statusHeading(scheduled).source, 'Scheduled');
-  assert.equal(statusHeading(scheduled).summary, 'Last report · Synchronized');
+  assert.deepEqual(statusHeading(scheduled), {
+    source: 'Scheduled · Last report', summary: 'Synchronized', tone: 'success', empty: 'No repositories',
+  });
   assert.equal(statusAnnouncement(scheduled, normal), 'Scheduled. Last report · Synchronized');
   const partial = { ...scheduled, aggregate: 'Partial', attentionCount: 1 };
   assert.equal(statusAnnouncement(partial, scheduled), 'Scheduled. Last report · Partial. 1 repository needs attention');
   const offline = { ...scheduled, connected: false, aggregate: 'Unavailable' };
   assert.equal(statusAnnouncement(offline, partial), 'Scheduled. Unavailable');
+  assert.equal(statusHeading(offline).source, 'Scheduled');
+  assert.equal(statusHeading(offline).tone, 'neutral');
   assert.match(statusHeading(offline).empty, /reports unavailable/i);
   assert.match(statusHeading({ ...offline, scheduled: false }).empty, /daemon/i);
+});
+
+test('live, degraded and last-known status keep freshness and tone distinct', () => {
+  const live = { connected: true, aggregate: 'Verified', attentionCount: 0, repositories: [{ stale: false }] };
+  assert.equal(statusHeading(live).tone, 'success');
+  assert.equal(statusHeading({ ...live, aggregate: 'Running' }).tone, 'neutral');
+  assert.equal(statusHeading({ ...live, aggregate: 'Partial' }).tone, 'warning');
+  assert.equal(statusHeading({ ...live, aggregate: 'Blocked' }).tone, 'warning');
+  assert.deepEqual(statusHeading({ ...live, connected: false, repositories: [{ stale: true }] }), {
+    source: 'Last known', summary: 'Unavailable', tone: 'neutral', empty: 'Waiting for the daemon. Retrying automatically.',
+  });
 });
 
 test('scheduled status separates successful deliveries from later failures and stale reports', async () => {
@@ -148,8 +162,12 @@ test('scheduled status separates successful deliveries from later failures and s
   const now = Date.parse('2026-01-15T12:06:00Z');
   const delivery = { enabled: true, outcome: 'Synchronized', verifiedAtMs: now - 360000 };
   const repo = { state: 'Synchronized', phase: 'Idle', enabledCount: 2, destinations: [delivery], oldestVerifiedAtMs: delivery.verifiedAtMs };
-  assert.equal(repositorySummary(repo, now, true), '2 destinations | Reported 6m ago');
-  assert.equal(repositorySummary({ ...repo, stale: true }, now, true), 'Stale | 2 destinations | Reported 6m ago');
+  assert.deepEqual(repositoryDetails(repo, now, true), { summary: '2 destinations', timing: 'Reported 6m ago' });
+  assert.deepEqual(repositoryDetails({ ...repo, oldestVerifiedAtMs: null }, now, true), {
+    summary: '2 destinations', timing: undefined,
+  });
+  assert.equal(repositorySummary(repo, now, true), '2 destinations · Reported 6m ago');
+  assert.equal(repositorySummary({ ...repo, stale: true }, now, true), 'Stale | 2 destinations · Reported 6m ago');
   const failure = { ...delivery, outcome: 'Failed', reason: 'fetch failed' };
   assert.equal(repositorySummary({ ...repo, state: 'Partial', destinations: [delivery, failure] }, now, true), '2 destinations | 1 issue');
   assert.equal(detailText(failure, now, true), 'fetch failed | Last delivery 6m ago | 04:00');

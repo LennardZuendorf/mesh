@@ -1,28 +1,21 @@
 /* A solid base keeps text legible without a transparent WebKit window. */
 .panel{
   background:
-    radial-gradient(ellipse at 0 -12%, #ffffff18, transparent 48%),
-    radial-gradient(ellipse at 105% 110%, #ffffff0e, transparent 42%), #020202;
-  box-shadow:
-    inset 0 1px 0 #ffffff45,
-    inset 0 0 0 1px #ffffff18;
+    radial-gradient(ellipse at 0 -12%, #ffffff0c, transparent 48%),
+    radial-gradient(ellipse at 105% 110%, #ffffff06, transparent 42%), #020202;
+  box-shadow: inset 0 0 0 1px #ffffff18;
 }
 .panel [data-slot="card"]{
-  background: linear-gradient(135deg, #ffffff0f, #ffffff06 65%, #ffffff0b);
+  background: linear-gradient(135deg, #ffffff0d, #ffffff09);
   border-color: #ffffff26;
-  box-shadow:
-    inset 0 1px 0 #ffffff1a,
-    0 2px 6px #0003;
 }
-.panel .health,
 .panel [data-variant="outline"]{
-  background-image: linear-gradient(#ffffff16, #ffffff04);
-  box-shadow: inset 0 1px 0 #ffffff21;
+  background-image: linear-gradient(#ffffff0b, #ffffff04);
+  box-shadow: none;
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .panel,
   .panel [data-slot="card"],
-  .panel .health,
   .panel [data-variant="outline"]{
     background: #000;
     box-shadow: none;

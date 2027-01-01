@@ -4,7 +4,7 @@ use objc2_app_kit::{NSColor, NSStatusBarButton, NSWindow};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-const WIDTH: f64 = 380.0;
+const WIDTH: f64 = 416.0;
 const HEIGHT: f64 = 420.0;
 
 // AppKit coordinates are points with the origin at the bottom left, including
@@ -33,11 +33,12 @@ impl Panel {
                     matches!(url.as_str(), "tauri://localhost" | "tauri://localhost/")
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-                .title("Mesh sync status")
+                .title("mesh sync status")
                 .visible(false)
                 .focused(false)
                 .focusable(true)
                 .decorations(false)
+                .resizable(false)
                 .shadow(true)
                 .skip_taskbar(true)
                 .inner_size(WIDTH, HEIGHT)
@@ -66,9 +67,13 @@ impl Panel {
         if self.window.is_visible()? {
             self.dismiss()
         } else {
-            self.fit(button, self.content_height.get())?;
+            self.refit(button)?;
             self.window.show()?;
-            self.window.set_focus()
+            if let Err(error) = self.window.set_focus() {
+                let _ = self.dismiss();
+                return Err(error);
+            }
+            Ok(())
         }
     }
 
@@ -81,8 +86,16 @@ impl Panel {
     }
 
     pub fn fit(&self, button: &NSStatusBarButton, content_height: f64) -> tauri::Result<()> {
-        self.content_height.set(content_height);
-        self.refit(button)
+        if self.content_height.get() == content_height {
+            return Ok(());
+        }
+        let visible = self.is_visible()?;
+        let previous = self.content_height.replace(content_height);
+        if visible && let Err(error) = self.refit(button) {
+            self.content_height.set(previous);
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn refit(&self, button: &NSStatusBarButton) -> tauri::Result<()> {
@@ -90,12 +103,10 @@ impl Panel {
         let screen = button_window.screen().ok_or(tauri::Error::WindowNotFound)?;
         let anchor =
             button_window.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
-        let visible = screen.visibleFrame();
-        if anchor.origin.y <= visible.origin.y {
-            self.dismiss()?;
+        let frame = panel_frame(anchor, screen.visibleFrame(), self.content_height.get());
+        if frame.size.width <= 0.0 || frame.size.height <= 0.0 {
             return Err(tauri::Error::WindowNotFound);
         }
-        let frame = panel_frame(anchor, visible, self.content_height.get());
         // Tauri guarantees this pointer belongs to the window and it is only
         // accessed on the AppKit main thread.
         let window = unsafe { &*self.window.ns_window()?.cast::<NSWindow>() };
@@ -111,6 +122,20 @@ mod tests {
     fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
         NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
     }
+
+    #[test]
+    fn panel_fits_content_below_the_same_top_edge() {
+        let visible = rect(0.0, 0.0, 1440.0, 900.0);
+        let anchor = rect(700.0, 875.0, 22.0, 25.0);
+
+        for requested_height in [160.0, 560.0, 2000.0] {
+            let frame = panel_frame(anchor, visible, requested_height);
+            assert_eq!(frame.size.width, 416.0);
+            assert_eq!(frame.size.height, requested_height.min(anchor.origin.y));
+            assert_eq!(frame.origin.y + frame.size.height, anchor.origin.y);
+        }
+    }
+
     #[test]
     fn panel_frame_centers_and_clamps_in_screen_points() {
         let visible = rect(-1440.5, 800.25, 1440.5, 900.5);

@@ -1,5 +1,13 @@
-[data-slot="card"] + [data-slot="card"] {
-  margin-top: 5px;
+.repositories > [data-slot="accordion"] {
+  border-top: 1px solid var(--line);
+}
+.repositories-note {
+  padding: 2px 12px 8px;
+}
+.repositories-note.warning {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 .repo {
   flex: 1;
@@ -11,6 +19,18 @@
 }
 .repo small {
   display: block;
+}
+.repo + span {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .repo-timing-separator {
+    display: none;
+  }
+  .repo-timing {
+    display: block;
+  }
 }
 .destination + .destination {
   border-top: 1px solid var(--line);

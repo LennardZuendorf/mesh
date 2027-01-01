@@ -20,6 +20,7 @@ export const PARTS = ['spec', 'rust', 'parity', 'headless', 'js', 'panel', 'brew
 // First match wins. A path no rule matches selects every part.
 const RULES = [
   [/^(docs\/(spec|superpowers)\/|\.vibe\/)/, ['spec']],
+  [/^docs\/assets\/icon\.svg$/, ['panel', 'app']],
   // Prose no check reads.
   [/^(docs\/.+|[^/]+\.md|LICENSE|packaging\/.+\.md)$/, []],
   [/^repo-sync\.mjs$/, ['js']],

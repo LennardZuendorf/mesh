@@ -150,7 +150,7 @@ MESH_MENU_BAR_PREVIEW_REGISTRY="$fixture/registry.json" \
   different scale factors. Reveal Config must select only the test registry.
 - Stop the test daemon with Control-C. Reopen the panel offline, then restart
   the daemon with the last command above, omitting `--init`. Verify reconnection.
-- Quit Mesh and verify the daemon remains available. Stop that daemon separately.
+- Choose **Quit mesh** and verify the daemon remains available. Stop that daemon separately.
 
 The empty registry cannot demonstrate partial delivery or active work. On a
 separate disposable fixture with local Git destinations, check long rows,
