@@ -37,6 +37,11 @@ pub(super) fn validate(p: &Profile, grant: &Grant, discovery: bool) -> Result<()
                     account_id,
                     session_id,
                 } if p.host == "github.com" && digest(session_id) => *account_id,
+                GithubAuthority::PrivateGh { account_id }
+                    if matches!(grant.git, GitIdentity::GithubHttps) =>
+                {
+                    *account_id
+                }
                 _ => return Err(BackupError::Invalid),
             };
             if principal == 0
@@ -72,6 +77,23 @@ pub(super) fn directory(
         private_dir(&path).map_err(|_| BackupError::SignInRequired)?;
     }
     Ok(path)
+}
+
+pub(super) fn ssh_directory(
+    storage: &Path,
+    p: &Profile,
+    grant: &Grant,
+) -> Result<PathBuf, BackupError> {
+    let dir = directory(storage, p, grant)?;
+    let installed = dir.join("ssh");
+    match installed.symlink_metadata() {
+        Ok(_) => {
+            private_dir(&installed)?;
+            Ok(installed)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(dir),
+        Err(_) => Err(BackupError::UnsafePath),
+    }
 }
 
 pub(super) fn pin(path: &Path, digest: &str) -> Result<Vec<u8>, BackupError> {

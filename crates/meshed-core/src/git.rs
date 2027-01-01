@@ -5,6 +5,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
+    sync::{Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -40,6 +41,16 @@ pub trait GitRunner: Send + Sync {
         context: &OperationContext,
     ) -> impl Future<Output = Result<GitOutput, GitError>> + Send;
 }
+static PROCESS_EXEC: Mutex<()> = Mutex::new(());
+
+/// Serialize fork/exec with descriptor reception on systems where recvmsg
+/// cannot mark received descriptors close-on-exec atomically.
+pub fn process_exec_lock() -> std::io::Result<MutexGuard<'static, ()>> {
+    PROCESS_EXEC
+        .lock()
+        .map_err(|_| std::io::Error::other("process exec lock poisoned"))
+}
+
 struct GroupGuard(Option<i32>);
 impl Drop for GroupGuard {
     fn drop(&mut self) {
@@ -50,6 +61,23 @@ impl Drop for GroupGuard {
         }
     }
 }
+static VERIFIED_PRIVATE_GIT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The daemon calls this only after verifying the package seal.
+pub fn configure_private_git(path: PathBuf) -> Result<(), GitError> {
+    if path.canonicalize().ok().as_ref() != Some(&path) || !path.is_file() {
+        return Err(GitError("Invalid private Git executable".into()));
+    }
+    VERIFIED_PRIVATE_GIT
+        .set(path)
+        .map_err(|_| GitError("Private Git is already configured".into()))
+}
+
+fn private_git() -> Command {
+    let path = VERIFIED_PRIVATE_GIT.get().map(PathBuf::as_path);
+    Command::new(path.unwrap_or_else(|| Path::new("/usr/bin/git")))
+}
+
 pub struct ProcessGitRunner {
     ssh_auth_sock: Option<String>,
     isolated: bool,
@@ -78,7 +106,7 @@ impl ProcessGitRunner {
     // Only metadata queries on the source need the user's Git configuration.
     // Keep routing overrides, helpers, tracing and all protocols disabled.
     fn source_command() -> Result<Command, GitError> {
-        let mut cmd = Command::new("/usr/bin/git");
+        let mut cmd = private_git();
         Self::private_environment(&mut cmd, Path::new("/"));
         Self::private_options(&mut cmd);
         cmd.env_remove("GIT_CONFIG_GLOBAL")
@@ -223,7 +251,7 @@ impl ProcessGitRunner {
     ) -> Result<GitOutput, GitError> {
         let mut cmd = Self::isolated().command(repo, args, env);
         cmd.stdin(file);
-        run_child(cmd, timeout, None, context, "private file", None).await
+        run_child(cmd, timeout, None, context, "private file", Capture::Normal).await
     }
 
     /// Only private tree listings may spool stdout. Preserve the normal stderr
@@ -246,11 +274,15 @@ impl ProcessGitRunner {
             &[("GIT_DIR".into(), repo.as_os_str().to_owned())],
         );
         cmd.stdin(Stdio::null());
-        run_child(cmd, timeout, None, context, listing, Some(file)).await
+        run_child(cmd, timeout, None, context, listing, Capture::Spool(file)).await
     }
 
     fn command(&self, repo: &Path, args: &[OsString], env: &[(OsString, OsString)]) -> Command {
-        let mut cmd = Command::new("/usr/bin/git");
+        let mut cmd = if self.isolated {
+            private_git()
+        } else {
+            Command::new("/usr/bin/git")
+        };
         cmd.current_dir(repo);
         if self.isolated {
             Self::private_environment(&mut cmd, repo);
@@ -332,6 +364,9 @@ impl ProcessGitRunner {
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
             .env("GIT_TEMPLATE_DIR", "");
+        if let Some(tools) = VERIFIED_PRIVATE_GIT.get().and_then(|path| path.parent()) {
+            cmd.env("GIT_EXEC_PATH", tools);
+        }
         if let Some(parent) = repo.parent() {
             cmd.env("GIT_CEILING_DIRECTORIES", parent);
         }
@@ -345,7 +380,7 @@ impl ProcessGitRunner {
         timeout: Duration,
         context: &OperationContext,
     ) -> Result<(), GitError> {
-        let mut cmd = Command::new("/usr/bin/git");
+        let mut cmd = private_git();
         cmd.current_dir(repo);
         Self::private_environment(&mut cmd, repo);
         cmd.envs(
@@ -415,7 +450,13 @@ impl GitRunner for ProcessGitRunner {
             .map(|v| v.to_string_lossy())
             .unwrap_or_default();
         cmd.stdin(Stdio::piped());
-        run_child(cmd, timeout, input, context, &label, None).await
+        let capture =
+            if self.isolated && label == "pack-objects" && args.iter().any(|a| a == "--stdout") {
+                Capture::Pack
+            } else {
+                Capture::Normal
+            };
+        run_child(cmd, timeout, input, context, &label, capture).await
     }
 }
 
@@ -429,7 +470,33 @@ pub async fn run_bounded(
     context: &OperationContext,
 ) -> Result<GitOutput, GitError> {
     cmd.stdin(Stdio::piped());
-    run_child(cmd, timeout, input, context, "child", None).await
+    run_child(cmd, timeout, input, context, "child", Capture::Normal).await
+}
+
+pub const PACK_LIMIT: usize = 128 * 1024 * 1024;
+enum Capture<'a> {
+    Normal,
+    Spool(&'a mut std::fs::File),
+    Pack,
+}
+
+/// Only the single-use worker may return a binary pack with a framed header.
+pub async fn run_pack_worker(
+    mut cmd: Command,
+    timeout: Duration,
+    input: &[u8],
+    context: &OperationContext,
+) -> Result<GitOutput, GitError> {
+    cmd.stdin(Stdio::piped());
+    run_child(
+        cmd,
+        timeout,
+        Some(input),
+        context,
+        "transfer",
+        Capture::Pack,
+    )
+    .await
 }
 
 async fn run_child(
@@ -438,7 +505,7 @@ async fn run_child(
     input: Option<&[u8]>,
     context: &OperationContext,
     label: &str,
-    mut spool: Option<&mut std::fs::File>,
+    mut capture: Capture<'_>,
 ) -> Result<GitOutput, GitError> {
     if context.cancellation.is_cancelled() {
         return Err(GitError("Git cancelled".into()));
@@ -447,9 +514,11 @@ async fn run_child(
     cmd.process_group(0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| GitError(format!("Git spawn: {e}")))?;
+    let mut child = {
+        let _guard = process_exec_lock().map_err(|e| GitError(e.to_string()))?;
+        cmd.spawn()
+            .map_err(|e| GitError(format!("Git spawn: {e}")))?
+    };
     let pid = child
         .id()
         .ok_or_else(|| GitError("Git missing pid".into()))? as i32;
@@ -466,7 +535,22 @@ async fn run_child(
         let mut od = false;
         let mut ed = false;
         let mut sent = 0usize;
-        const LIMIT: usize = 16 * 1024 * 1024;
+        let limit = if matches!(capture, Capture::Pack) {
+            PACK_LIMIT + 256 * 1024
+        } else {
+            16 * 1024 * 1024
+        };
+        let large = matches!(capture, Capture::Pack);
+        let limit_error = || {
+            GitError(
+                if large {
+                    "Pack output exceeded limit"
+                } else {
+                    "Git output exceeded 16 MiB"
+                }
+                .into(),
+            )
+        };
         while !od || !ed || stdin.is_some() {
             if sent == data.len() {
                 stdin.take();
@@ -478,17 +562,17 @@ async fn run_child(
                 r = stdout.read(&mut ob), if !od => {
                     let n = r.map_err(|e| GitError(e.to_string()))?;
                     if n == 0 { od = true; }
-                    else if let Some(file) = &mut spool {
+                    else if let Capture::Spool(file) = &mut capture {
                         std::io::Write::write_all(file, &ob[..n]).map_err(|e| GitError(e.to_string()))?;
                     } else {
-                        if n > LIMIT - out.len() - err.len() { return Err(GitError("Git output exceeded 16 MiB".into())); }
+                        if n > limit - out.len() - err.len() { return Err(limit_error()); }
                         out.extend_from_slice(&ob[..n]);
                     }
                 }
                 r = stderr.read(&mut eb), if !ed => {
                     let n = r.map_err(|e| GitError(e.to_string()))?;
                     if n == 0 { ed = true; } else {
-                        if n > LIMIT - out.len() - err.len() { return Err(GitError("Git output exceeded 16 MiB".into())); }
+                        if n > limit - out.len() - err.len() || large && n + err.len() > 65536 { return Err(limit_error()); }
                         err.extend_from_slice(&eb[..n]);
                     }
                 }

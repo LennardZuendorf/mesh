@@ -13,6 +13,22 @@ async fn main() -> ExitCode {
             }
         }
         [action] if action == "store" || action == "erase" => {}
+        [action, state]
+            if matches!(action.as_str(), "ssh-prepare" | "ssh-public" | "ssh-verify") =>
+        {
+            let reply = match provider::ssh_setup(action, std::path::Path::new(state)).await {
+                Ok(data) => serde_json::json!({"ok": data}),
+                Err(error) => serde_json::json!({"error": error}),
+            };
+            println!("{reply}");
+        }
+        [action, state] if action == "private-gh-login" => {
+            let reply = match provider::private_gh_setup(std::path::Path::new(state)).await {
+                Ok(data) => serde_json::json!({"ok": data}),
+                Err(error) => serde_json::json!({"error": error}),
+            };
+            println!("{reply}");
+        }
         [action, profile, generation, image] if action == "guided-login" => {
             if let Err(err) = provider::guided_login(profile, generation, image).await {
                 eprintln!("Dedicated GitHub login failed ({err:?}).");

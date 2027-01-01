@@ -25,6 +25,7 @@ const RULES = [
   [/^docs\/assets\/icon\.svg$/, ['panel', 'app']],
   // Prose no check reads.
   [/^(docs\/.+|[^/]+\.md|LICENSE|packaging\/.+\.md)$/, []],
+  [/^skills\//, ['rust', 'headless']],
   [/^repo-sync\.mjs$/, ['js']],
   [/^repo-sync\.test\.mjs$/, ['js', 'parity']],
   [/^packaging\/homebrew\//, ['brew']],

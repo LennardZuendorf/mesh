@@ -30,6 +30,7 @@ fn error(e: TransportError) -> BackupError {
         TransportError::Denied => BackupError::AccessDenied,
         TransportError::Changed => BackupError::Stale,
         TransportError::Invalid => BackupError::Unverified,
+        TransportError::HistoryCapacity => BackupError::Capacity,
         TransportError::Unavailable => BackupError::Unavailable,
     }
 }
@@ -39,6 +40,7 @@ fn local_history(path: &Path) -> Result<TransportTarget> {
         .symlink_metadata()
         .map_err(|_| BackupError::Unverified)?;
     Ok(TransportTarget {
+        network: None,
         url: path.to_str().ok_or(BackupError::UnsafePath)?.into(),
         device_ref: DEVICE_REF.into(),
         args: vec![],
@@ -102,7 +104,8 @@ impl Incoming {
                 }
                 None
             } else {
-                let target = transport_target(&enrollment.provider, profile, b)?;
+                let target =
+                    transport_target(&enrollment.provider, profile, b, Some(reg.revision))?;
                 if target.identity != branch.identity {
                     return Err(BackupError::IdentityMismatch);
                 }

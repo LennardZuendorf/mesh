@@ -67,6 +67,7 @@ pub struct Runtime {
     hash: [u8; 32],
     observer: Option<[u8; 32]>,
     fresh_auth: bool,
+    session: Option<Session>,
 }
 impl Runtime {
     pub fn create(path: &Path) -> io::Result<Self> {
@@ -259,6 +260,7 @@ impl Runtime {
             hash,
             observer,
             fresh_auth,
+            session: None,
         })
     }
     /// Keep a single writer for the private registry and state directories,
@@ -390,6 +392,14 @@ impl Runtime {
         listener.set_nonblocking(true)?;
         UnixListener::from_std(listener)
     }
+    /// Only the wizard that owns the session pipe may enroll sources.
+    pub fn restrict_to_setup(&mut self) {
+        self.session = Some(Session::Setup(unsafe { libc::getppid() }));
+    }
+    pub fn restrict_to_foreground(&mut self, source: meshed_protocol::RootId) {
+        self.session = Some(Session::Foreground(unsafe { libc::getppid() }, source));
+    }
+
     pub async fn serve(
         self,
         handler: Arc<dyn Handler>,
@@ -426,8 +436,8 @@ impl Runtime {
                 result = listener.accept() => {
                     let (stream, _) = result?;
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
-                        let handler = handler.clone(); let hash = self.hash; let observer=self.observer;
-                        tasks.spawn(async move { let _permit = permit; let _ = connection(stream, hash, observer, handler).await; });
+                        let handler = handler.clone(); let hash = self.hash; let observer=self.observer; let parent = self.session.clone();
+                        tasks.spawn(async move { let _permit = permit; let _ = connection(stream, hash, observer, handler, parent).await; });
                     }
                 },
                 Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
@@ -571,11 +581,60 @@ async fn send(stream: &mut UnixStream, frame: &ServerFrameV1) -> io::Result<()> 
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "write timeout"))?
         .map_err(io::Error::other)
 }
+#[derive(Clone)]
+enum Session {
+    Setup(libc::pid_t),
+    Foreground(libc::pid_t, meshed_protocol::RootId),
+}
+impl Session {
+    fn allows(&self, command: &meshed_protocol::CommandV1, pid: Option<libc::pid_t>) -> bool {
+        use meshed_protocol::{
+            CommandV1 as C,
+            backup::{BackupCommand as B, FileCommand as F},
+        };
+        let owner = |parent: &libc::pid_t| *parent > 1 && pid == Some(*parent);
+        match self {
+            Self::Setup(parent) => setup_allowed(command, owner(parent)),
+            Self::Foreground(parent, source) => match command {
+                C::Status => true,
+                C::Backup(B::ListSources) | C::GetOperation { .. } => owner(parent),
+                C::Backup(B::Files(files)) if owner(parent) => match files.as_ref() {
+                    F::History { selection, .. }
+                    | F::Compare { selection, .. }
+                    | F::Extract { selection, .. } => &selection.source == source,
+                    _ => false,
+                },
+                _ => false,
+            },
+        }
+    }
+}
+
+fn setup_allowed(command: &meshed_protocol::CommandV1, owner: bool) -> bool {
+    use meshed_protocol::{
+        CommandV1 as C,
+        backup::{BackupCommand as B, Change},
+    };
+    match command {
+        C::Status => true,
+        C::Backup(
+            B::ListProfiles
+            | B::ListSources
+            | B::Preview(Change::Profile(_) | Change::Synchronize { .. })
+            | B::Details { .. }
+            | B::Confirm(_),
+        )
+        | C::GetOperation { .. } => owner,
+        _ => false,
+    }
+}
+
 async fn connection(
     mut stream: UnixStream,
     hash: [u8; 32],
     observer: Option<[u8; 32]>,
     handler: Arc<dyn Handler>,
+    session: Option<Session>,
 ) -> io::Result<()> {
     let peer = stream.peer_cred()?;
     if peer.uid() != unsafe { libc::geteuid() } {
@@ -624,9 +683,12 @@ async fn connection(
         match frame {
             Ok(ClientFrameV1::Request(request)) => {
                 let id = request.request_id.clone();
-                if context.grants == ClientGrants::Observer
-                    && (!matches!(request.command, meshed_protocol::CommandV1::Status)
-                        || request.idempotency_key.is_some())
+                if session
+                    .as_ref()
+                    .is_some_and(|session| !session.allows(&request.command, peer.pid()))
+                    || context.grants == ClientGrants::Observer
+                        && (!matches!(request.command, meshed_protocol::CommandV1::Status)
+                            || request.idempotency_key.is_some())
                 {
                     send(
                         &mut stream,

@@ -196,3 +196,42 @@ histories. Roll back by stopping only the temporary job. Preserve the
 registry, runtime, writer state, backup histories and version 1 job.
 
 Back to the [Mesh README](../../README.md).
+
+## Build the isolation candidate
+
+Use an Apple Silicon build host with the pinned Rust toolchain, Node and the
+macOS command-line development tools. An isolation candidate requires an
+explicit native dependency lock. Download or build its inputs separately in
+reviewed staging. The package builder reads the lock and copies its inputs.
+It leaves archived CLI releases and the scheduled reader package available.
+
+```sh
+python3 packaging/macos/build.py --isolation-tools /absolute/path/tools-lock.json \
+  --sign-identity 'Developer ID Application: Example (TEAMID)' \
+  --notary-profile mesh-notary
+```
+
+For a disposable local trial, pass `--sign-identity -` and omit
+`--notary-profile`. Keep Gatekeeper enabled for released packages. The
+isolation artifact is `Mesh-isolation-<version>-arm64.zip` in Cargo's configured
+target directory. Extract to a fresh path. Verify the app before using it
+from that absolute location.
+
+The lock is JSON with `version` 1 and a `files` object keyed by installed
+basename. Include `git`, `git-remote-https`, `ssh`, `ssh-keygen`, `gh`, and
+every non-system Mach-O library used by those programs. Each entry has a
+`binary` and `license` object, each with a `path` and lower-case SHA-256
+`sha256`. Paths may be absolute or relative to the lock. Each entry also
+specifies the upstream HTTPS `origin`, exact tool `version` and
+`updateOwner`. Use a native arm64 tool build. Keep the third-party notices
+and source distribution details with the candidate. The builder checks
+input hashes, relocates approved libraries and signs nested code before
+signing the app. It verifies the extracted archive and the final versions.
+
+`Mesh.app/Contents/MacOS` contains `mesh`, `meshed`, `meshed-daemon` and
+`mesh-identity`. Private tools live under `Contents/Helpers` and need no
+PATH entry. The network worker receives bounded Git packs and a pinned
+destination through the daemon's private pipes. Only the local grant holder
+can present a folder picker and reopen its scoped bookmark. Removing an
+owned bookmark receipt revokes future Mesh use of that receipt. The worker's
+sandbox has outbound network access and no folder grants.

@@ -26,13 +26,20 @@ if IFS= read -r another; then exit 1; fi
 impl Transport {
     /// Never expose a credential to local object checks or local ref writes.
     pub(super) async fn private_git(&self, args: &[&str]) -> Result<Vec<u8>, TransportError> {
+        self.private_input(args, None).await
+    }
+    pub(super) async fn private_input(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, TransportError> {
         let env = [("GIT_DIR".into(), self.path.as_os_str().to_owned())];
         let out = ProcessGitRunner::isolated()
             .run(
                 &self.path,
                 &args.iter().map(OsString::from).collect::<Vec<_>>(),
                 Duration::from_secs(120),
-                None,
+                input,
                 &env,
                 &self.context,
             )
@@ -95,6 +102,37 @@ impl Transport {
             }
             ExpectedRef::At(_) => return Err(TransportError::Invalid),
         };
+        if let Some(port) = &t.network {
+            let revisions = match expected {
+                ExpectedRef::Create => format!("{commit}\n"),
+                ExpectedRef::At(id) => format!("{commit}\n^{id}\n"),
+            };
+            let pack = self
+                .private_input(
+                    &["pack-objects", "--revs", "--stdout"],
+                    Some(revisions.as_bytes()),
+                )
+                .await?;
+            let reply = port
+                .exchange(
+                    &t.url,
+                    &t.device_ref,
+                    Exchange::Publish {
+                        old: match expected {
+                            ExpectedRef::Create => None,
+                            ExpectedRef::At(id) => Some(id.into()),
+                        },
+                        tip: commit.into(),
+                        pack,
+                    },
+                )
+                .await?;
+            return if reply.tip.as_deref() == Some(commit) && reply.pack.is_empty() {
+                Ok(())
+            } else {
+                Err(TransportError::Changed)
+            };
+        }
         let hooks = tempfile::Builder::new()
             .prefix("mesh-guard-")
             .tempdir_in(&self.path)

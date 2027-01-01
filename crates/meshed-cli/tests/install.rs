@@ -453,3 +453,75 @@ fn uninstall_preserves_damaged_registry_and_still_requires_exact_job_ownership()
     assert!(fs::read(&registry).unwrap().starts_with(b"{truncated"));
     assert!(!cli(&home, &["service", "preview"]).status.success());
 }
+
+#[test]
+fn install_preview_is_passive_and_approval_binds_the_runtime() {
+    let dir = fixture();
+    let home = dir.path().canonicalize().unwrap();
+    let preview = || {
+        let o = cli(&home, &["install", "--preview", "--json"]);
+        assert!(o.status.success(), "{o:?}");
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["data"].clone()
+    };
+    let p = preview();
+    assert_eq!(p["stage"], "initialize");
+    assert!(!home.join(".local").exists());
+    let apply = [
+        "install",
+        "--approve",
+        "--preview",
+        p["preview_id"].as_str().unwrap(),
+        "--revision",
+        "0",
+        "--key",
+        "test-init",
+        "--json",
+    ];
+    assert!(
+        !cli(&home, &["install", "--approve", "--json"])
+            .status
+            .success()
+    );
+    assert!(cli(&home, &apply).status.success());
+    assert_eq!(preview()["stage"], "setup");
+    assert!(!home.join("Library/LaunchAgents").exists());
+    assert!(!home.join(".local/share/mesh/runtime/daemon.sock").exists());
+    let mut stale = apply;
+    stale[7] = "different-key";
+    assert!(!cli(&home, &stale).status.success());
+}
+#[test]
+fn install_refuses_a_competing_login_writer_and_does_not_prompt_off_tty() {
+    let dir = fixture();
+    let home = dir.path().canonicalize().unwrap();
+    let job = home.join("Library/LaunchAgents/mesh.backup.local.plist");
+    fs::create_dir_all(job.parent().unwrap()).unwrap();
+    fs::write(&job, b"unchanged").unwrap();
+    let out = cli(&home, &["install", "--json"]);
+    let p: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(p["data"]["stage"], "review_owner");
+    assert_eq!(fs::read(job).unwrap(), b"unchanged");
+    assert!(!home.join(".local").exists());
+}
+
+#[test]
+fn first_preview_requires_a_compatible_executable_daemon_before_offering_initialization() {
+    let dir = fixture();
+    let home = dir.path().canonicalize().unwrap();
+    let marker = home.join("meshed-daemon.incompatible");
+    fs::write(&marker, b"").unwrap();
+    for executable in [true, false] {
+        if !executable {
+            fs::remove_file(&marker).unwrap();
+            fs::set_permissions(
+                home.join("meshed-daemon"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        let output = cli(&home, &["install", "--preview", "--json"]);
+        let record: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(record["data"]["stage"], "repair", "{record}");
+        assert!(!home.join(".local/share/mesh").exists());
+    }
+}

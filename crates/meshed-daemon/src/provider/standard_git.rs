@@ -32,7 +32,8 @@ pub(super) fn policy(
     let mut env = Vec::new();
     match &grant.git {
         GitIdentity::Ssh { key_id, host_key } => {
-            let dir = credentials::directory(&provider.identity_root, p, grant)?;
+            let dir = credentials::ssh_directory(&provider.identity_root, p, grant)?;
+            ssh_setup::check_scope(&dir, p, location, None)?;
             let key = dir.join("ssh.key");
             let hosts = dir.join("known_hosts");
             credentials::pin(&key, key_id)?;
@@ -66,7 +67,55 @@ pub(super) fn policy(
             ]);
         }
     }
-    Ok(GitPolicy { args, env })
+    Ok(GitPolicy {
+        args,
+        env,
+        network: None,
+    })
+}
+
+/// Extract credentials only for the already-reviewed worker job. The
+/// transfer process sees these through its dedicated input pipe.
+pub(super) async fn worker_credential(
+    provider: &Provider,
+    p: &Profile,
+    grant: &Grant,
+    location: &Location,
+    repository_id: u64,
+) -> Result<crate::isolation::Credential, BackupError> {
+    use crate::isolation::Credential;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    validate_location(p, location)?;
+    match &grant.git {
+        GitIdentity::Ssh { key_id, host_key } => {
+            let dir = credentials::ssh_directory(&provider.identity_root, p, grant)?;
+            ssh_setup::check_scope(&dir, p, location, Some(repository_id))?;
+            Ok(Credential::Ssh {
+                key: credentials::pin(&dir.join("ssh.key"), key_id)?,
+                known_hosts: credentials::pin(&dir.join("known_hosts"), host_key)?,
+            })
+        }
+        GitIdentity::GithubHttps if matches!(grant.api, Some(GithubAuthority::App { .. })) => {
+            let token = app::git_token(provider, p, grant, repository_id).await?;
+            let authorization = STANDARD.encode(format!("x-access-token:{token}"));
+            Ok(Credential::Https {
+                authorization: format!("Basic {authorization}"),
+            })
+        }
+        GitIdentity::GithubHttps
+            if matches!(grant.api, Some(GithubAuthority::PrivateGh { .. })) =>
+        {
+            let token = private_gh::git_token(provider, p).await?;
+            let Account::Github { login, .. } = &p.account else {
+                return Err(BackupError::Invalid);
+            };
+            let authorization = STANDARD.encode(format!("{login}:{token}"));
+            Ok(Credential::Https {
+                authorization: format!("Basic {authorization}"),
+            })
+        }
+        _ => Err(BackupError::Unsupported),
+    }
 }
 
 fn exact_request(data: &str, location: &Location) -> Result<(), BackupError> {
@@ -187,6 +236,9 @@ pub async fn credential_operation() -> Result<(), BackupError> {
                     login.as_str(),
                     container_gh::git_token(&provider, &p, grant).await?,
                 ),
+                Some(GithubAuthority::PrivateGh { .. }) => {
+                    (login.as_str(), private_gh::git_token(&provider, &p).await?)
+                }
                 None => return Err(BackupError::AccessDenied),
             }
         }

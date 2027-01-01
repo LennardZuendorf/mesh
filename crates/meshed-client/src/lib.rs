@@ -5,9 +5,12 @@ use meshed_protocol::{
     Revision, SecretBytes, ServerFrameV1, StatusEventV1, StatusSnapshotV1, VERSION, read_frame,
     write_frame,
 };
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use std::{
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
+};
 use tokio::{
     net::UnixStream,
     time::{Instant, timeout_at},
@@ -112,26 +115,104 @@ async fn by_deadline<T>(
     result
 }
 
+/// The kernel PID and filesystem identity of one authenticated daemon endpoint.
+#[derive(Clone, Copy)]
+pub struct DaemonPeer {
+    pub pid: u32,
+    pub endpoint: [u64; 4],
+}
+
+fn check_endpoint(socket: &Path, expected: [u64; 4]) -> Result<(), ClientError> {
+    let path = socket.parent().ok_or(ClientError::UntrustedPeer)?;
+    let dir = path
+        .symlink_metadata()
+        .map_err(|_| ClientError::UntrustedPeer)?;
+    let entry = socket
+        .symlink_metadata()
+        .map_err(|_| ClientError::UntrustedPeer)?;
+    if !dir.is_dir()
+        || !entry.file_type().is_socket()
+        || [dir.dev(), dir.ino(), entry.dev(), entry.ino()] != expected
+    {
+        return Err(ClientError::UntrustedPeer);
+    }
+    Ok(())
+}
+
 pub struct DaemonClient {
     socket: PathBuf,
     credential: SecretBytes,
+    pin: Option<DaemonPeer>,
 }
 impl DaemonClient {
     pub async fn connect(socket: &Path, credential: SecretBytes) -> Result<Self, ClientError> {
         let client = Self {
             socket: socket.to_owned(),
             credential,
+            pin: None,
         };
         by_deadline(Instant::now() + DEFAULT_TIMEOUT, client.open()).await?;
         Ok(client)
     }
+
+    /// Check the endpoint and any expected process before disclosing the
+    /// credential. Keep the authenticated process pinned on every reconnect.
+    pub async fn connect_pinned(
+        socket: &Path,
+        credential: SecretBytes,
+        endpoint: [u64; 4],
+        expected_pid: Option<u32>,
+    ) -> Result<(Self, DaemonPeer), ClientError> {
+        let mut client = Self {
+            socket: socket.to_owned(),
+            credential,
+            pin: None,
+        };
+        let (_, pid) = by_deadline(
+            Instant::now() + DEFAULT_TIMEOUT,
+            client.open_checked(Some(endpoint), expected_pid),
+        )
+        .await?;
+        let pin = DaemonPeer {
+            pid: pid.ok_or(ClientError::UntrustedPeer)?,
+            endpoint,
+        };
+        client.pin = Some(pin);
+        Ok((client, pin))
+    }
+
     async fn open(&self) -> Result<UnixStream, ClientError> {
+        let endpoint = self.pin.map(|pin| pin.endpoint);
+        let pid = self.pin.map(|pin| pin.pid);
+        self.open_checked(endpoint, pid)
+            .await
+            .map(|(stream, _)| stream)
+    }
+
+    async fn open_checked(
+        &self,
+        endpoint: Option<[u64; 4]>,
+        expected_pid: Option<u32>,
+    ) -> Result<(UnixStream, Option<u32>), ClientError> {
+        if let Some(endpoint) = endpoint {
+            check_endpoint(&self.socket, endpoint)?;
+        }
         let mut stream = UnixStream::connect(&self.socket)
             .await
             .map_err(ClientError::Connect)?;
         let peer = stream.peer_cred().map_err(ClientError::Connect)?;
-        if peer.uid() != unsafe { libc::geteuid() } {
+        let pid = peer
+            .pid()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0);
+        if peer.uid() != unsafe { libc::geteuid() }
+            || (endpoint.is_some() && pid.is_none())
+            || expected_pid.is_some_and(|expected| pid != Some(expected))
+        {
             return Err(ClientError::UntrustedPeer);
+        }
+        if let Some(endpoint) = endpoint {
+            check_endpoint(&self.socket, endpoint)?;
         }
         write_frame(
             &mut stream,
@@ -142,7 +223,12 @@ impl DaemonClient {
         )
         .await?;
         match read_frame(&mut stream).await? {
-            ServerFrameV1::Authenticated { .. } => Ok(stream),
+            ServerFrameV1::Authenticated { .. } => {
+                if let Some(endpoint) = endpoint {
+                    check_endpoint(&self.socket, endpoint)?;
+                }
+                Ok((stream, pid))
+            }
             ServerFrameV1::Error(error) => Err(ClientError::Api(error)),
             _ => Err(ClientError::UnexpectedFrame),
         }

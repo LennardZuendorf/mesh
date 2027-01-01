@@ -437,7 +437,14 @@ impl Actor {
     /// worker. No remote wait holds the capture queue or actor mutex.
     pub async fn run_backups(
         self: Arc<Self>,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), ApiErrorV1> {
+        self.run_backups_for(stop, None).await
+    }
+    pub async fn run_backups_for(
+        self: Arc<Self>,
         mut stop: tokio::sync::watch::Receiver<bool>,
+        scope: Option<(meshed_protocol::RootId, u64)>,
     ) -> Result<(), ApiErrorV1> {
         use crate::{
             backup::read_save,
@@ -454,7 +461,9 @@ impl Actor {
             e.provider.clone(),
             service.permits.clone(),
         ));
-        let q = Arc::new(CaptureQueue::with_delivery(e.owner.clone(), delivery));
+        let mut queue = CaptureQueue::with_delivery(e.owner.clone(), delivery);
+        queue.scope = scope.clone();
+        let q = Arc::new(queue);
         let (halt, rx) = tokio::sync::watch::channel(false);
         let scanner = tokio::spawn(q.clone().run(rx));
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
@@ -474,7 +483,13 @@ impl Actor {
                 }
             }
             let Ok(reg) = e.registry() else { break true };
+            if scope.as_ref().is_some_and(|(_, rev)| *rev != reg.revision) {
+                break true;
+            }
             for id in service.refresh.lock().unwrap().drain() {
+                if scope.as_ref().is_some_and(|(source, _)| *source != id) {
+                    continue;
+                }
                 q.signal(id, crate::watch::ScanCause::Resume);
             }
             let mut rows = Vec::new();
@@ -538,7 +553,9 @@ impl Actor {
                         row.state = AggregateStateV1::Pending;
                     }
                 }
-                if s.mode == SourceMode::Backup {
+                if s.mode == SourceMode::Backup
+                    || scope.as_ref().is_some_and(|(selected, _)| selected != id)
+                {
                     row.state = AggregateStateV1::Paused;
                     if let Some(local) = &mut row.backup {
                         local.pending = false;

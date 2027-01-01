@@ -17,6 +17,7 @@ test('each changed path selects only the parts it can affect', () => {
     ['packaging/macos/README.md', ''],
     ['docs/spec/tech.md', 'spec'],
     ['docs/superpowers/plans/x.md', 'spec'],
+    ['skills/mesh/SKILL.md', 'rust headless'],
     ['repo-sync.mjs', 'js'],
     ['repo-sync.test.mjs', 'parity js'],
     ['packaging/homebrew/render', 'brew'],

@@ -20,12 +20,16 @@ use tokio_util::sync::CancellationToken;
 mod app;
 mod container_gh;
 mod credentials;
+pub(crate) mod private_gh;
+mod ssh_setup;
 mod standard_git;
 mod transfer;
 pub use transfer::ReviewedBranch;
 pub(crate) use transfer::Transfer;
 
 pub use container_gh::{guided_login, login};
+pub use private_gh::private_gh_setup;
+pub use ssh_setup::ssh_setup;
 pub use standard_git::credential_operation;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,6 +66,7 @@ pub struct Provider {
 /// Prefix Git arguments and environment for the isolated runner only.
 #[derive(Clone)]
 pub struct GitPolicy {
+    pub network: Option<std::sync::Arc<dyn meshed_core::backup::transport::NetworkPort>>,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
 }
@@ -427,9 +432,61 @@ impl Provider {
         }
     }
 
+    pub(crate) fn verified_ssh_ref(
+        &self,
+        profile: &Profile,
+        location: &Location,
+        repository_id: Option<u64>,
+    ) -> Result<Option<String>, BackupError> {
+        let Transport::Isolated { grant } = &profile.transport else {
+            return Ok(None);
+        };
+        if !matches!(grant.git, GitIdentity::Ssh { .. }) {
+            return Ok(None);
+        }
+        let dir = credentials::ssh_directory(&self.identity_root, profile, grant)?;
+        ssh_setup::verified_ref(&dir, profile, location, repository_id)
+    }
+
+    fn check_ssh_ref(
+        &self,
+        profile: &Profile,
+        location: &Location,
+        repository_id: Option<u64>,
+        target_ref: &str,
+    ) -> Result<(), BackupError> {
+        if self
+            .verified_ssh_ref(profile, location, repository_id)?
+            .is_some_and(|verified| verified != target_ref)
+        {
+            return Err(BackupError::IdentityMismatch);
+        }
+        Ok(())
+    }
+
+    fn requires_package(&self, p: &Profile) -> Result<bool, BackupError> {
+        let Transport::Isolated { grant } = &p.transport else {
+            return Ok(false);
+        };
+        if matches!(grant.api, Some(GithubAuthority::PrivateGh { .. })) {
+            return Ok(true);
+        }
+        if !matches!(grant.git, GitIdentity::Ssh { .. }) {
+            return Ok(false);
+        }
+        match credentials::ssh_directory(&self.identity_root, p, grant) {
+            Ok(dir) => Ok(dir.file_name().is_some_and(|name| name == "ssh")),
+            Err(BackupError::SignInRequired) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     // Keep v1 test adapters scoped to the reserved fixture domain. Neither
     // profile data nor PATH can select an executable or a host login.
     fn authorized(&self, p: &Profile) -> Result<(), BackupError> {
+        if self.requires_package(p)? {
+            transfer::package_policy(crate::isolation::bundled_tool("git"), true)?;
+        }
         if matches!(p.transport, Transport::Local | Transport::Isolated { .. })
             || (self.gh.is_some() && remote_hostname(&p.host) == Some("example.test"))
         {
@@ -489,6 +546,9 @@ impl Provider {
 
     pub fn transport(&self, p: &Profile, location: &Location) -> Result<GitPolicy, BackupError> {
         self.authorized(p)?;
+        if self.requires_package(p)? {
+            return Err(BackupError::Unsupported);
+        }
         validate_location(p, location)?;
         let mut args = vec![];
         let mut env = vec![];
@@ -555,7 +615,11 @@ impl Provider {
             }
         };
         env.push(("GIT_ALLOW_PROTOCOL".into(), protocol.into()));
-        Ok(GitPolicy { args, env })
+        Ok(GitPolicy {
+            args,
+            env,
+            network: None,
+        })
     }
 
     pub(crate) fn bound_policy(
@@ -563,7 +627,24 @@ impl Provider {
         p: &Profile,
         b: &Binding,
         id: Option<u64>,
+        source_revision: Option<u64>,
     ) -> Result<GitPolicy, BackupError> {
+        self.check_ssh_ref(p, &b.location, id, &b.device_ref)?;
+        if transfer::packaged(self, p)? {
+            validate_location(p, &b.location)?;
+            let mut binding = b.clone();
+            binding.remote_id = Some(id.ok_or(BackupError::Unverified)?);
+            return Ok(GitPolicy {
+                network: Some(std::sync::Arc::new(transfer::Network(
+                    self.clone(),
+                    p.clone(),
+                    binding,
+                    source_revision,
+                ))),
+                args: vec![],
+                env: vec![],
+            });
+        }
         let mut policy = self.transport(p, &b.location)?;
         if let Transport::Isolated {
             grant:
@@ -593,7 +674,7 @@ impl Provider {
         location: &Location,
     ) -> Result<(bool, Option<(u64, u64)>), BackupError> {
         private_dir(&self.storage)?;
-        let GitPolicy { mut args, env } = self.transport(p, location)?;
+        let GitPolicy { mut args, env, .. } = self.transport(p, location)?;
         let runner = ProcessGitRunner::isolated();
         let ctx = self.context();
         let path = Path::new(&location.url);
@@ -648,7 +729,17 @@ impl Provider {
         Ok((!output.stdout.is_empty(), identity))
     }
 
-    pub async fn check_empty(&self, p: &Profile, location: &Location) -> Result<(), BackupError> {
+    pub async fn check_empty(
+        &self,
+        p: &Profile,
+        location: &Location,
+        target_ref: &str,
+        source_revision: u64,
+    ) -> Result<(), BackupError> {
+        self.check_ssh_ref(p, location, None, target_ref)?;
+        if transfer::packaged(self, p)? {
+            return transfer::empty(self, p, location, target_ref, source_revision).await;
+        }
         if self.refs(p, location).await?.0 {
             return Err(BackupError::NotEmpty);
         }
@@ -709,6 +800,9 @@ impl Provider {
                 GithubAuthority::Container { .. } => {
                     container_gh::request(self, p, grant, endpoint, input).await
                 }
+                GithubAuthority::PrivateGh { .. } => {
+                    private_gh::request(self, p, grant, endpoint, input).await
+                }
             };
         }
         let gh = self.gh.as_deref().ok_or(BackupError::SignInRequired)?;
@@ -739,7 +833,7 @@ impl Provider {
         Self::decode_response(&output, input.is_some())
     }
 
-    fn decode_response(
+    pub(crate) fn decode_response(
         output: &meshed_core::GitOutput,
         created: bool,
     ) -> Result<Option<Value>, BackupError> {
@@ -844,7 +938,10 @@ impl Provider {
         let user = self.get(p, "/user").await?.ok_or(BackupError::Unverified)?;
         let id = numeric_id(&user)?;
         if let Transport::Isolated { grant } = &p.transport
-            && let Some(GithubAuthority::Container { account_id, .. }) = grant.api
+            && let Some(
+                GithubAuthority::Container { account_id, .. }
+                | GithubAuthority::PrivateGh { account_id },
+            ) = grant.api
             && id != account_id
         {
             return Err(BackupError::IdentityMismatch);
@@ -927,9 +1024,11 @@ impl Provider {
         if b.profile_id != p.profile_id || b.profile_revision != p.revision || b.owner != p.owner {
             return Err(BackupError::IdentityMismatch);
         }
+        self.check_ssh_ref(p, &b.location, b.remote_id, &b.device_ref)?;
         let access = self
             .inspect_access(p, Some(&b.location), Some(&b.access))
             .await?;
+        self.check_ssh_ref(p, &b.location, access.repository_id, &b.device_ref)?;
         if b.remote_id.is_some() && access.missing {
             return Err(BackupError::AccessDenied);
         }

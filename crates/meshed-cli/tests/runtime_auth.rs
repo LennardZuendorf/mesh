@@ -150,3 +150,20 @@ async fn discovery_never_borrows_admin_when_observer_is_missing_or_invalid() {
             .is_err()
     );
 }
+
+#[test]
+fn existing_owner_requires_the_reviewed_process_image() {
+    let pid = std::process::id();
+    let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert!(!runtime::matches_daemon(
+        pid,
+        &executable.with_file_name("another-daemon"),
+        false
+    ));
+    assert_eq!(
+        runtime::matches_daemon(pid, &executable, false),
+        cfg!(any(target_os = "macos", target_os = "linux"))
+    );
+    #[cfg(target_os = "macos")]
+    assert!(!runtime::matches_daemon(pid, &executable, true));
+}

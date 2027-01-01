@@ -16,6 +16,10 @@ Run `mesh`, `mesh help`, `mesh -h` or `mesh --help` for the command tree. The co
 
 **Running `meshed` with no arguments can commit and push.** Use `mesh run` for an explicit version 1 sync. For compatibility the exact job invocation `mesh --config /absolute/config --state-dir /absolute/state --log-dir /absolute/logs` is also live. Partial paths or a repository selector alone do not start a sync. Use `--check` or `--dry-run` explicitly when testing a configuration. Use [the version 1 guide](operations.md) for configuration checks, dry runs, LaunchAgent rendering and scheduled sync.
 
+## Guided installation
+
+Start with [the setup guide](install.md). `mesh install --preview --json` inspects local setup. `mesh install` guides a person on a terminal. `mesh install --skills-only` previews [agent instructions](agents.md) independently of a writer. Use [SSH handover and private gh](ssh-handover.md) for a dedicated identity. The signed isolation package is a development target.
+
 ## Inspect delivery
 
 In this development build, start with passive inventory. No runtime argument is required.
@@ -51,7 +55,7 @@ requires an observer. To view an old admin-only runtime, explicitly select
 its directory with `--runtime`. The scheduled reports build reads local logs
 separately.
 
-Set `RUNTIME` to the canonical absolute path of an existing private daemon runtime. The directory must belong to you with mode 0700. It contains the local socket and the owner-only 0600 credential. Keep the credential private. Only `mesh init` initializes new local state. Discovery never starts a daemon. The following commands work in observer, admin and writer modes.
+Set `RUNTIME` to the canonical absolute path of an existing private daemon runtime. The directory must belong to you with mode 0700. It contains the local socket and the owner-only 0600 credential. Keep the credential private. Use `mesh init` or approve initialization in `mesh install` for new local state. Discovery never starts a daemon. The following commands work in all three daemon modes. Both `repo list` and `repo show` require administrator credentials even in observer mode.
 
 ```sh
 mesh status show --runtime "$RUNTIME"
@@ -81,6 +85,7 @@ tools its identity uses before starting setup.
 | Identity | Requirements |
 | --- | --- |
 | GitHub App | `/usr/bin/curl`, `/usr/bin/openssl` and a dedicated App signer. See [GitHub App setup](../github-app.md). |
+| Private GitHub CLI (development) | Signed macOS isolation package, bundled gh and a dedicated Mesh Keychain entry. |
 | Containerized GitHub CLI | Docker Desktop or Kiri on macOS, or `/usr/bin/docker` on Linux. Provide the local Docker socket and reviewed image described below. |
 | SSH | `/usr/bin/ssh`, a dedicated key and independently verified host keys. |
 | Standard HTTPS | macOS Keychain via `/usr/bin/security`, or Linux Secret Service via `/usr/bin/secret-tool` and the private user bus at `/run/user/<uid>/bus`. |
@@ -103,6 +108,7 @@ Save the public grant references with `--save-grant` at a new absolute path.
 | Selection | API identity | Git transport |
 | --- | --- | --- |
 | `--method app` | GitHub App installation | HTTPS with a repository-scoped token |
+| `--method private-gh` | Dedicated Mesh account credential | HTTPS through the bundled worker |
 | `--method container` | Dedicated container account on GitHub.com | HTTPS through the Mesh credential helper |
 | `--method ssh` | `--api-method app` | Dedicated SSH key and pinned host keys |
 

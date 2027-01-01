@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 
+import isolation
+
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "crates/meshed-menu-bar"
 BINARY = "meshed-menu-bar"
@@ -20,10 +22,11 @@ SCHEDULED_VERSION = "0.2.2-beta.5"
 
 
 def run(*args, cwd=ROOT, **kwargs):
-    return subprocess.run(args, cwd=cwd, check=True, **kwargs)
+    kwargs.setdefault("check", True)
+    return subprocess.run(args, cwd=cwd, **kwargs)
 
 
-def assemble(app, binary, version, cli=None):
+def assemble(app, binary, version, cli=None, isolated=None):
     config = json.loads((CRATE / "tauri.conf.json").read_text())
     info = plistlib.loads((CRATE / "Info.plist").read_bytes())
     icon = CRATE / next(i for i in config["bundle"]["icon"] if i.endswith(".icns"))
@@ -50,7 +53,12 @@ def assemble(app, binary, version, cli=None):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy(binary, contents / "MacOS" / BINARY)
     shutil.copy(icon, contents / "Resources" / icon.name)
-    run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
+    if isolated:
+        binaries, lock, identity = isolated
+        isolation.assemble(contents, version, binaries, lock, identity, run)
+        isolation.sign(app, identity, run)
+    else:
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
 
 
 def check(app, version, scratch, scheduled=False):
@@ -168,7 +176,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scheduled", action="store_true",
                         help="Package the scheduled-log reader as a local beta DMG and cask")
+    parser.add_argument("--isolation-tools", type=Path, metavar="LOCK",
+                        help="Package native isolation tools from an explicitly pinned dependency lock")
+    parser.add_argument("--sign-identity", metavar="IDENTITY",
+                        help="Developer ID Application identity, or '-' for a disposable ad hoc build")
+    parser.add_argument("--notary-profile", metavar="PROFILE",
+                        help="Notarize and staple the signed isolation package using this Keychain profile")
     args = parser.parse_args()
+    if args.isolation_tools and (args.scheduled or not args.sign_identity):
+        parser.error("--isolation-tools requires --sign-identity and a daemon build")
+    if (args.sign_identity or args.notary_profile) and not args.isolation_tools:
+        parser.error("isolation signing options require --isolation-tools")
+    if args.notary_profile and args.sign_identity == "-":
+        parser.error("notarization requires a Developer ID signing identity")
     if sys.platform != "darwin" or platform.machine() != "arm64":
         raise SystemExit("Mesh.app requires a native Apple Silicon macOS build host")
     run("npm", "ci", "--ignore-scripts", cwd=CRATE / "ui")
@@ -179,17 +199,41 @@ def main():
     target = Path(metadata["target_directory"])
     features = "tauri/custom-protocol" + (",scheduled-logs" if args.scheduled else "")
     binary = build_binary(BINARY, BINARY, "--features", features)
-    output = target / f"Mesh-{version}-{platform.machine()}.zip"
+    isolated = None
+    label = "Mesh"
+    if args.isolation_tools:
+        label = "Mesh-isolation"
+        binaries = {
+            name: build_binary(package, name)
+            for package, names in (
+                ("meshed-cli", ("mesh", "meshed")),
+                ("meshed-daemon", ("meshed-daemon", "mesh-identity", "mesh-transfer", "mesh-pre-push")),
+            )
+            for name in names
+        }
+        isolated = (binaries, args.isolation_tools, args.sign_identity)
+    output = target / f"{label}-{version}-{platform.machine()}.zip"
     with tempfile.TemporaryDirectory(dir=target) as folder:
         stage = Path(folder)
         if args.scheduled:
             return scheduled_dmg(stage, target, binary, version)
         app = stage / "Mesh.app"
-        assemble(app, binary, version)
+        assemble(app, binary, version, isolated=isolated)
         archive = stage / output.name
-        run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", app, archive)
+        run("ditto", "-c", "-k", "--keepParent", app, archive)
+        if args.notary_profile:
+            run("xcrun", "notarytool", "submit", archive, "--keychain-profile",
+                args.notary_profile, "--wait")
+            run("xcrun", "stapler", "staple", app)
+            archive.unlink()
+            run("ditto", "-c", "-k", "--keepParent", app, archive)
         run("ditto", "-x", "-k", archive, stage / "check")
-        check(stage / "check/Mesh.app", version, stage)
+        extracted = stage / "check/Mesh.app"
+        check(extracted, version, stage)
+        if isolated:
+            isolation.check(extracted, version, run)
+        if args.notary_profile:
+            run("xcrun", "stapler", "validate", extracted)
         os.replace(archive, output)
     print(output)
 

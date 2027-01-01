@@ -14,6 +14,10 @@ Each folder is a separate source with its own history and destinations.
 One daemon can manage multiple non-overlapping folders. For a Git working
 tree that already syncs with `origin` and `mirror`, see [repository sync](operations.md).
 
+## Guided setup in the candidate
+
+See [guided installation](install.md) for the temporary session, persistent folder permission and separate login approval. Keep the existing setup below for releases without the wizard. Never run both on one runtime.
+
 ## Start a local daemon
 
 [Install Mesh](../../README.md#install) or [build from source](../../README.md#build-from-source).

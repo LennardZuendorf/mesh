@@ -20,6 +20,33 @@ const PAYLOAD: &str = "backup-claims.json";
 const LIMIT: usize = 4 * 1024 * 1024;
 pub type OwnershipError = io::Error;
 
+pub const MANAGED_HANDOFF_SUPPORT: &str = "Managed handoff journal is enforced at startup.";
+pub const MANAGED_HANDOFF_JOURNAL: &str = "managed-handoff.json";
+
+/// Inspect the private handoff journal while holding the runtime exclusion.
+pub fn managed_handoff_pending(base: &Path) -> io::Result<bool> {
+    let path = base.join(MANAGED_HANDOFF_JOURNAL);
+    let file = match crate::config::open_regular(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let meta = file.metadata()?;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if meta.uid() != uid || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 {
+        return Err(invalid());
+    }
+    let bytes = read_bounded(file, 1024 * 1024)?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let pending = document.get("pending").ok_or_else(invalid)?;
+    let prior = document.get("prior").ok_or_else(invalid)?;
+    if !(prior.is_null() || prior.is_object()) || !(pending.is_null() || pending.is_object()) {
+        return Err(invalid());
+    }
+    Ok(!pending.is_null())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Claims {

@@ -169,6 +169,7 @@ pub struct Delivery {
 fn reason(e: TransportError) -> BackupError {
     match e {
         TransportError::Denied => BackupError::AccessDenied,
+        TransportError::HistoryCapacity => BackupError::Capacity,
         TransportError::Unavailable => BackupError::Unavailable,
         TransportError::Invalid => BackupError::Unverified,
         TransportError::Changed => BackupError::IdentityMismatch,
@@ -192,7 +193,7 @@ impl Delivery {
         &self,
         runner: &LockGuard,
         id: &TargetId,
-    ) -> Result<(Profile, Binding, SourcePermit), BackupError> {
+    ) -> Result<(Profile, Binding, SourcePermit, u64), BackupError> {
         let reg = RegistryStore::new(self.owner.registry.clone())
             .load()
             .map_err(|_| BackupError::Io)?;
@@ -213,16 +214,16 @@ impl Delivery {
             .owner
             .admit(runner, &source.claim())
             .map_err(|_| BackupError::Conflict)?;
-        Ok((p.clone(), b.clone(), permit))
+        Ok((p.clone(), b.clone(), permit, reg.revision))
     }
 
     async fn start(
         &self,
         id: &TargetId,
         save: &Save,
-    ) -> Result<(Profile, Binding, Attempt, BindingPermit), BackupError> {
+    ) -> Result<(Profile, Binding, Attempt, BindingPermit, u64), BackupError> {
         let runner = self.owner.runner().await?;
-        let (p, b, source) = self.active(&runner, id)?;
+        let (p, b, source, source_revision) = self.active(&runner, id)?;
         let permit = self.permits.try_acquire(id)?.ok_or(BackupError::Conflict)?;
         let history = History::new(self.history_path(&b));
         if history
@@ -269,13 +270,13 @@ impl Delivery {
         row.phase = Phase::Checking;
         row.retry_at = None;
         write_record(&record_path(&self.owner.state, "attempt", id)?, &row)?;
-        Ok((p, b, row, permit))
+        Ok((p, b, row, permit, source_revision))
     }
 
-    async fn publish(&self, row: &Attempt) -> Result<(), BackupError> {
+    async fn publish(&self, row: &Attempt, source_revision: u64) -> Result<(), BackupError> {
         let runner = self.owner.runner().await?;
-        let (p, b, _source) = self.active(&runner, &row.target)?;
-        if fingerprint(&p, &b) != row.fingerprint {
+        let (p, b, _source, revision) = self.active(&runner, &row.target)?;
+        if revision != source_revision || fingerprint(&p, &b) != row.fingerprint {
             return Err(BackupError::Stale);
         }
         write_record(
@@ -285,12 +286,14 @@ impl Delivery {
     }
 
     pub async fn attempt(&self, id: &TargetId, save: &Save) -> Result<Receipt, BackupError> {
-        let (p, b, mut row, permit) = self.start(id, save).await?;
-        let result = self.transfer(&p, &b, &permit, save, &mut row).await;
+        let (p, b, mut row, permit, source_revision) = self.start(id, save).await?;
+        let result = self
+            .transfer(&p, &b, &permit, save, &mut row, source_revision)
+            .await;
         if let Err(e) = &result {
             row.fail(*e);
         }
-        self.publish(&row).await?;
+        self.publish(&row, source_revision).await?;
         result
     }
 
@@ -301,9 +304,10 @@ impl Delivery {
         permit: &BindingPermit,
         save: &Save,
         row: &mut Attempt,
+        source_revision: u64,
     ) -> Result<Receipt, BackupError> {
         let ready = Provisioner::new(&self.owner.state, self.provider.clone())
-            .ensure(p, b, permit)
+            .ensure(p, b, permit, source_revision)
             .await?;
         let remote_id = ready.remote_id;
         if row
@@ -346,11 +350,13 @@ impl Delivery {
             if row.in_flight.is_some() {
                 return Err(BackupError::Conflict);
             }
-            self.provider.check_empty(p, &b.location).await?;
+            self.provider
+                .check_empty(p, &b.location, &b.device_ref, source_revision)
+                .await?;
         }
         row.phase = Phase::Pushing;
         row.in_flight = Some(save.commit.clone());
-        self.publish(row).await?;
+        self.publish(row, source_revision).await?;
         let expected = current
             .as_deref()
             .map_or(ExpectedRef::Create, ExpectedRef::At);
@@ -375,15 +381,15 @@ async fn push_and_verify(
         return Err(BackupError::Conflict);
     }
     let after = transport.read_device(target).await.map_err(reason)?;
-    if after.as_deref() == Some(commit) {
-        return Ok(());
-    }
+
     let prior = match expected {
         ExpectedRef::Create => None,
         ExpectedRef::At(oid) => Some(oid),
     };
-    if after.as_deref() != prior {
-        return Err(BackupError::Conflict);
+    use meshed_core::source::{Readback, readback};
+    match readback(commit, prior, after.as_deref()) {
+        Readback::Verified => Ok(()),
+        Readback::Unchanged => Err(pushed.err().map(reason).unwrap_or(BackupError::Unavailable)),
+        Readback::Diverged => Err(BackupError::Conflict),
     }
-    Err(pushed.err().map(reason).unwrap_or(BackupError::Unavailable))
 }

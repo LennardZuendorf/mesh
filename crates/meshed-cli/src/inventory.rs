@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-fn fingerprint(path: &Path) -> Option<String> {
+pub(crate) fn fingerprint(path: &Path) -> Option<String> {
     if path.canonicalize().ok()? != path {
         return None;
     }
@@ -239,7 +239,7 @@ pub async fn inspect(kind: &'static str, args: &[OsString]) -> Result<u8, String
     }
     let data = json!({
         "mode":mode, "version":env!("CARGO_PKG_VERSION"), "healthy":healthy,
-        "scheduled":job, "daemon":daemon_status, "binaries":binaries, "viewer":viewer, "next_steps":steps
+        "skills":crate::skills::inventory(), "scheduled":job, "daemon":daemon_status, "binaries":binaries, "viewer":viewer, "next_steps":steps
     });
     let record = Record {
         kind,

@@ -929,7 +929,9 @@ async fn explicit_rebind_of_uncertain_creation_checks_an_empty_repository_withou
     let permit = permits.try_acquire(&b.binding_id).unwrap().unwrap();
     respond(&ctx, "POST /user/repos", 0, json!({}));
     assert!(matches!(
-        provision.ensure(&profile, b, &permit).await,
+        provision
+            .ensure(&profile, b, &permit, f.service.registry().unwrap().revision)
+            .await,
         Err(BackupError::Unverified)
     ));
     drop(permit);
@@ -977,7 +979,12 @@ async fn explicit_rebind_of_uncertain_creation_checks_an_empty_repository_withou
         .unwrap()
         .unwrap();
     provision
-        .ensure(&profile, replacement, &permit)
+        .ensure(
+            &profile,
+            replacement,
+            &permit,
+            f.service.registry().unwrap().revision,
+        )
         .await
         .unwrap();
     assert_eq!(fs::read(evidence).unwrap(), bytes);

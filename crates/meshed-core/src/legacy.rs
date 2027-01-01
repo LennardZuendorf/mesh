@@ -303,7 +303,13 @@ async fn cycle<R: GitRunner>(
             }
         }
     }
-    if tips.len() != selected.len() {
+    if crate::sync::admit_inputs(
+        selected.iter().map(|t| t.id.as_str()),
+        tips.iter().map(|(name, id)| (*name, Some(id.as_str()))),
+        false,
+    )
+    .is_none()
+    {
         return Err("Fetch failed; no local commits, merges, or pushes performed. Both remotes must be reachable; retry later".into());
     }
     for (name, sha) in &tips {
@@ -421,7 +427,10 @@ async fn cycle<R: GitRunner>(
     }
     for (index, (name, sha)) in tips.iter().enumerate() {
         ready(g, r, &current).await?;
-        if ancestor(g, sha, &current).await? {
+        use crate::sync::{Integration, integration};
+        let included = ancestor(g, sha, &current).await?;
+        let decision = integration(included, !included && ancestor(g, &current, sha).await?);
+        if decision == Integration::Incorporated {
             line(
                 file,
                 o.emit,
@@ -432,7 +441,7 @@ async fn cycle<R: GitRunner>(
             }
             continue;
         }
-        let ff = ancestor(g, &current, sha).await?;
+        let ff = decision == Integration::FastForward;
         let merged = merge_tip(g, name, sha, &current, ff).await?;
         current = merged;
         if let Some((_, report)) = ordered.as_mut() {
@@ -484,7 +493,10 @@ async fn cycle<R: GitRunner>(
                     .await
                     .ok()
                     .and_then(|out| exact_advertised_oid(&out, &target.target_ref).ok())
-                    .is_some_and(|sha| sha == current);
+                    .is_some_and(|sha| {
+                        crate::source::readback(&current, None, Some(&sha))
+                            == crate::source::Readback::Verified
+                    });
                 if let Some((_, report)) = ordered.as_mut() {
                     report.targets[index].delivery = if verified {
                         Delivery::Verified {

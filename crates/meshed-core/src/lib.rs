@@ -2,6 +2,7 @@
 pub mod backup;
 pub mod candidate;
 pub mod config;
+pub mod folder_grant;
 pub mod git;
 pub mod legacy;
 pub mod locks;

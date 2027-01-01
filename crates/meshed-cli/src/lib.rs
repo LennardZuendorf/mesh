@@ -4,12 +4,18 @@ mod brand;
 mod daemon;
 mod evidence;
 mod files;
+mod handoff;
+mod identity;
 mod install;
 mod inventory;
+mod launcher;
 mod operations;
 mod output;
+mod package;
 mod preview;
 mod runtime;
+mod setup;
+mod skills;
 mod status;
 mod tui;
 mod viewer;
@@ -78,6 +84,15 @@ async fn run(name: &'static str) -> Result<u8, String> {
     if name == "mesh" {
         let cmd = argv.get(1).and_then(|a| a.to_str());
         let tail = &argv[1..];
+        if cmd == Some("install") {
+            if tail.get(1).is_some_and(|s| s == "--skills-only") {
+                return skills::entry(&tail[2..]);
+            }
+            return setup::entry(&tail[1..]).await;
+        }
+        if cmd == Some("help") && tail.get(1).is_some_and(|s| s == "install") {
+            return setup::entry(&["--help".into()]).await;
+        }
         let json = tail.iter().any(|a| a == "--json");
         if cmd == Some("help")
             && tail.len() == 2
@@ -146,6 +161,9 @@ async fn run(name: &'static str) -> Result<u8, String> {
         }
         Ok(Entry::Help(text)) => local_output(text.as_bytes()),
         Ok(Entry::Completion(script)) => local_output(&script),
+        Ok(Entry::Identity(cmd)) => tokio::task::spawn_blocking(move || identity::run(cmd))
+            .await
+            .map_err(|_| "Identity helper unavailable.")?,
         Ok(Entry::Tui(path)) => tui::run(&path).await,
         Ok(Entry::Daemon(options)) => daemon::run(options).await,
         Err(error) if error.json => {

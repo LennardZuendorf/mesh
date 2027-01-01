@@ -7,6 +7,8 @@ read access to the repository can read the files and retained history.
 To try Mesh without a GitHub account, use the [local folder example](../README.md#data-mesh)
 or the [repository sync example](../README.md#repository-sync).
 
+The [development wizard](operators/install.md) supports App delivery over HTTPS and a separate App API grant with [dedicated SSH transport](operators/ssh-handover.md). Use a new generation when changing either identity. Never paste the App key into a wizard prompt or an agent conversation.
+
 ## Prepare Mesh
 
 [Install Mesh](../README.md#install) and keep the four binaries from the same

@@ -806,6 +806,9 @@ fn profile_failure(profile: &Profile, error: BackupError) -> Failure {
             Some(GithubAuthority::App { .. }) => {
                 "Check the App installation on the selected host, signer digest and private app.pem for this generation. Preview again with mesh destination setup."
             }
+            Some(GithubAuthority::PrivateGh { .. }) => {
+                "Review the Mesh-owned Keychain credential for the selected host and generation."
+            }
             None => failure.next,
         },
         AccessDenied if grant.api.is_some() => {
@@ -935,6 +938,7 @@ fn profile_line(p: &Profile) -> String {
         Transport::Isolated { grant } => {
             let route = match (&grant.git, &grant.api) {
                 (GitIdentity::GithubHttps, Some(GithubAuthority::App { .. })) => "GitHub App",
+                (GitIdentity::GithubHttps, Some(GithubAuthority::PrivateGh { .. })) => "private gh",
                 (GitIdentity::GithubHttps, Some(GithubAuthority::Container { .. })) => {
                     "container gh"
                 }
@@ -986,12 +990,28 @@ fn relative(path: &RelativePath) -> String {
 }
 
 pub(crate) fn revisions(value: &mut Value) {
+    visit_ids(value, &mut |id| {
+        if id.is_number() {
+            *id = Value::String(id.to_string());
+        }
+    });
+}
+
+pub(crate) fn restore_numeric_ids(value: &mut Value) {
+    visit_ids(value, &mut |id| {
+        if let Some(number) = id.as_str().and_then(|text| decimal(text).ok()) {
+            *id = Value::from(number);
+        }
+    });
+}
+
+fn visit_ids(value: &mut Value, visit: &mut impl FnMut(&mut Value)) {
     match value {
-        Value::Array(values) => values.iter_mut().for_each(revisions),
+        Value::Array(values) => values.iter_mut().for_each(|value| visit_ids(value, visit)),
         Value::Object(map) => {
-            for (k, v) in map {
+            for (key, value) in map {
                 if matches!(
-                    k.as_str(),
+                    key.as_str(),
                     "revision"
                         | "profile_revision"
                         | "user_id"
@@ -1001,11 +1021,10 @@ pub(crate) fn revisions(value: &mut Value) {
                         | "account_id"
                         | "remote_id"
                         | "repository_id"
-                ) && v.is_number()
-                {
-                    *v = Value::String(v.to_string());
+                ) {
+                    visit(value);
                 } else {
-                    revisions(v);
+                    visit_ids(value, visit);
                 }
             }
         }
@@ -1025,6 +1044,9 @@ fn human_preview(change: &Change, p: &Preview) -> Vec<String> {
             "Replace all explicit exclusions with the paths shown below.".into()
         });
         lines.push("Previously excluded files may enter future backups. Existing backup history is preserved.".into());
+    }
+    if matches!(change, Change::Synchronize { .. }) {
+        lines.push("Backup commit author and committer · Mesh <mesh@localhost>".into());
     }
     lines.extend(p.effects.iter().map(|e| safe(e)));
     for source in &p.sources {

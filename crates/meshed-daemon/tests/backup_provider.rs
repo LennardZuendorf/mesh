@@ -430,7 +430,10 @@ async fn generic_owner_unknown() {
     let access = service.inspect_binding(&p, &b).await.unwrap();
     assert!(access.incomplete);
     assert!(access.identity.is_some());
-    service.check_empty(&p, &b.location).await.unwrap();
+    service
+        .check_empty(&p, &b.location, &b.device_ref, 19)
+        .await
+        .unwrap();
     let offline = dir.path().join("offline");
     fs::rename(&path, &offline).unwrap();
     assert_eq!(
@@ -527,14 +530,20 @@ os.execv('/usr/bin/git',['git','upload-pack',str(root / 'empty.git')])
     ] {
         let target = binding(&p, url);
         service.inspect_binding(&p, &target).await.unwrap();
-        service.check_empty(&p, &target.location).await.unwrap();
+        service
+            .check_empty(&p, &target.location, &target.device_ref, 19)
+            .await
+            .unwrap();
     }
     let mut b = binding(&p, "ssh://git@example.test/team/archive/notes.git");
     // Generic Git does not attest to a reader list. Require a reviewed
     // policy without treating that review as evidence of private visibility.
     b.access.private = false;
     assert_eq!(service.inspect_binding(&p, &b).await.unwrap().private, None);
-    service.check_empty(&p, &b.location).await.unwrap();
+    service
+        .check_empty(&p, &b.location, &b.device_ref, 19)
+        .await
+        .unwrap();
     let git = |args: &[&str]| {
         std::process::Command::new("/usr/bin/git")
             .env_clear()
@@ -557,7 +566,10 @@ os.execv('/usr/bin/git',['git','upload-pack',str(root / 'empty.git')])
         .success()
     );
     assert_eq!(
-        service.check_empty(&p, &b.location).await.unwrap_err(),
+        service
+            .check_empty(&p, &b.location, &b.device_ref, 19)
+            .await
+            .unwrap_err(),
         BackupError::NotEmpty
     );
 }
@@ -1102,7 +1114,7 @@ os.execv('/usr/bin/git',['git','upload-pack',str(root/'empty.git')])
     );
     tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        provider.check_empty(&profile, &location),
+        provider.check_empty(&profile, &location, "refs/heads/main", 19),
     )
     .await
     .unwrap()
@@ -1118,14 +1130,18 @@ os.execv('/usr/bin/git',['git','upload-pack',str(root/'empty.git')])
     ] {
         pin(&identity.join(name), "replacement");
         assert_eq!(
-            provider.check_empty(&profile, &location).await,
+            provider
+                .check_empty(&profile, &location, "refs/heads/main", 19)
+                .await,
             Err(BackupError::IdentityMismatch)
         );
         pin(&identity.join(name), original);
     }
     fs::set_permissions(identity.join("ssh.key"), fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
-        provider.check_empty(&profile, &location).await,
+        provider
+            .check_empty(&profile, &location, "refs/heads/main", 19)
+            .await,
         Err(BackupError::UnsafePath)
     );
 }
@@ -1247,7 +1263,7 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
     for _ in 0..2 {
         tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            provider.check_empty(&profile, &location),
+            provider.check_empty(&profile, &location, "refs/heads/main", 19),
         )
         .await
         .unwrap()
@@ -1334,6 +1350,7 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
     let mut reviewed = ReviewedBranch {
         binding: b,
         generation: 3,
+        source_revision: 19,
         tip,
     };
     for mismatch in [
@@ -1341,6 +1358,7 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
         "branch",
         "review",
         "revision",
+        "source_revision",
         "source",
         "endpoint",
         "account",
@@ -1354,6 +1372,7 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
             "branch" => configured.target_ref = "refs/heads/other".into(),
             "review" => bad.binding.access.reviewed = false,
             "revision" => bad.binding.profile_revision = Revision(2),
+            "source_revision" => bad.source_revision = 18,
             "source" => bad.binding.source_id = RootId("other".into()),
             "endpoint" => configured.url = "git@example.test:alex/other.git".into(),
             "account" => bad.binding.owner = "other".into(),
@@ -1363,7 +1382,7 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
         }
         assert!(
             provider
-                .preflight_branch(&source, &configured, &profile, &bad)
+                .preflight_branch(&source, 19, &configured, &profile, &bad)
                 .await
                 .is_err(),
             "{mismatch}"
@@ -1371,13 +1390,13 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
     }
     assert!(!dir.join("calls").exists());
     provider
-        .preflight_branch(&source, &target, &profile, &reviewed)
+        .preflight_branch(&source, 19, &target, &profile, &reviewed)
         .await
         .unwrap();
     reviewed.tip = "a".repeat(40);
     assert_eq!(
         provider
-            .preflight_branch(&source, &target, &profile, &reviewed)
+            .preflight_branch(&source, 19, &target, &profile, &reviewed)
             .await
             .unwrap_err(),
         BackupError::Stale

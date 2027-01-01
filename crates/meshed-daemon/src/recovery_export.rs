@@ -31,6 +31,8 @@ pub struct RecoveryRecord {
     pub profile: Profile,
     pub binding: Binding,
     pub version: Option<Version>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revision: Option<u64>,
 }
 
 pub fn record(
@@ -80,6 +82,7 @@ pub fn record(
         profile,
         binding,
         version,
+        source_revision: Some(reg.revision),
     };
     result.validate()?;
     Ok(result)
@@ -91,6 +94,7 @@ impl RecoveryRecord {
         let b = &self.binding;
         let oid = |s: &str| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit());
         if self.format != 1
+            || self.source_revision == Some(0)
             || !text(&self.label, 256)
             || !text(&p.label, 256)
             || !safe_id(&p.profile_id.0)
@@ -99,7 +103,7 @@ impl RecoveryRecord {
             || !matches!(
                 b.device_ref.as_str(),
                 crate::backup::REMOTE_DEVICE_REF | "refs/heads/main"
-            )
+            ) && !crate::backup::valid_ssh_branch(p, b)
             || b.revision.0 == 0
             || p.revision.0 == 0
             || p.byte_limit == 0
@@ -332,7 +336,15 @@ async fn recover_selected(
         .version
         .as_ref()
         .map(|v| (v.commit.as_str(), v.tree.as_str()));
-    let opened = crate::history::fetch(&provider, &r.profile, &r.binding, &dir, proof).await?;
+    let opened = crate::history::fetch(
+        &provider,
+        &r.profile,
+        &r.binding,
+        &dir,
+        proof,
+        r.source_revision,
+    )
+    .await?;
     // Fetch without holding a runner lock. Reacquire every writer in
     // canonical order before staging and retain the guards through rename.
     let guards = extraction.lock()?;
@@ -460,6 +472,7 @@ async fn without_record(
         profile,
         binding,
         version: None,
+        source_revision: None,
     })
 }
 

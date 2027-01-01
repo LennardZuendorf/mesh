@@ -14,6 +14,28 @@ use std::{collections::HashSet, path::Path};
 /// Every binding owns separate storage, with one well-known device branch.
 pub(crate) const REMOTE_DEVICE_REF: &str = "refs/heads/mesh-device";
 
+pub(crate) fn valid_ssh_branch(
+    p: &meshed_protocol::backup::Profile,
+    b: &meshed_protocol::backup::Binding,
+) -> bool {
+    use meshed_protocol::backup::{GitIdentity, GithubAuthority, Grant, Transport};
+    matches!(
+        &p.transport,
+        Transport::Isolated {
+            grant: Grant {
+                git: GitIdentity::Ssh { .. },
+                api: Some(GithubAuthority::App { .. }),
+                ..
+            }
+        }
+    ) && meshed_core::targets::validate_target_fields(
+        &b.binding_id.0,
+        &b.location.url,
+        &b.device_ref,
+    )
+    .is_ok()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRecord {
@@ -189,7 +211,7 @@ impl Registry {
                 || id != &b.binding_id.0
                 || !ids.insert(id)
                 || (b.device_ref != REMOTE_DEVICE_REF
-                    && !(b.device_ref == "refs/heads/main"
+                    && !((b.device_ref == "refs/heads/main" || valid_ssh_branch(p, b))
                         && self
                             .sources
                             .get(&b.source_id.0)

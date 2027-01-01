@@ -61,7 +61,7 @@ pub(crate) fn entry(args: &[OsString]) -> Result<u8, String> {
     }
 }
 
-fn private(path: &Path, directory: bool) -> bool {
+pub(super) fn private(path: &Path, directory: bool) -> bool {
     path.symlink_metadata().is_ok_and(|m| {
         // SAFETY: geteuid has no preconditions.
         m.uid() == unsafe { libc::geteuid() }
@@ -73,16 +73,61 @@ fn private(path: &Path, directory: bool) -> bool {
     })
 }
 
-fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure> {
-    let storage = || Failure::new(3, "unsafe_storage", STORAGE, INSPECT);
-    let daemon_error = || {
-        Failure::new(
-            3,
-            "daemon_unavailable",
-            DAEMON,
-            "Check mesh --version and meshed-daemon --version.",
+pub(crate) fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure> {
+    prepare_bound(init, approval, None)
+}
+
+fn daemon_error() -> Failure {
+    Failure::new(
+        3,
+        "daemon_unavailable",
+        DAEMON,
+        "Check mesh --version and meshed-daemon --version.",
+    )
+}
+pub(crate) fn verified_daemon(daemon: &Path) -> Result<fs::File, Failure> {
+    let uid = unsafe { libc::geteuid() };
+    let file = meshed_core::config::open_regular(daemon).map_err(|_| daemon_error())?;
+    let binary = file.metadata().map_err(|_| daemon_error())?;
+    if ![0, uid].contains(&binary.uid())
+        || binary.mode() & 0o022 != 0
+        || binary.mode() & 0o111 == 0
+        || daemon.canonicalize().ok().as_deref() != Some(daemon)
+    {
+        return Err(daemon_error());
+    }
+    let version = Command::new(daemon)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg("--version")
+        .output()
+        .map_err(|_| daemon_error())?;
+    let current = daemon.symlink_metadata().map_err(|_| daemon_error())?;
+    if !version.status.success()
+        || version.stdout != concat!("meshed-daemon ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        || (
+            binary.dev(),
+            binary.ino(),
+            binary.ctime(),
+            binary.ctime_nsec(),
+        ) != (
+            current.dev(),
+            current.ino(),
+            current.ctime(),
+            current.ctime_nsec(),
         )
-    };
+    {
+        return Err(daemon_error());
+    }
+    Ok(file)
+}
+
+pub(crate) fn prepare_bound(
+    init: bool,
+    approval: Option<(&str, &str)>,
+    receipt: Option<&str>,
+) -> Result<Record, Failure> {
+    let storage = || Failure::new(3, "unsafe_storage", STORAGE, INSPECT);
     let home = env::var("HOME").map_err(|_| storage())?;
     let home = Path::new(&home);
     if !home.is_absolute() || home.canonicalize().ok().as_deref() != Some(home) {
@@ -107,44 +152,8 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
             "Mesh runtime path is too long for a local socket.",
         ));
     }
-    let verified_daemon = || {
-        let file = meshed_core::config::open_regular(&daemon).map_err(|_| daemon_error())?;
-        let binary = file.metadata().map_err(|_| daemon_error())?;
-        if ![0, uid].contains(&binary.uid())
-            || binary.mode() & 0o022 != 0
-            || binary.mode() & 0o111 == 0
-            || daemon.canonicalize().ok().as_ref() != Some(&daemon)
-        {
-            return Err(daemon_error());
-        }
-        let version = Command::new(&daemon)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .arg("--version")
-            .output()
-            .map_err(|_| daemon_error())?;
-        let current = daemon.symlink_metadata().map_err(|_| daemon_error())?;
-        if !version.status.success()
-            || version.stdout
-                != concat!("meshed-daemon ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
-            || (
-                binary.dev(),
-                binary.ino(),
-                binary.ctime(),
-                binary.ctime_nsec(),
-            ) != (
-                current.dev(),
-                current.ino(),
-                current.ctime(),
-                current.ctime_nsec(),
-            )
-        {
-            return Err(daemon_error());
-        }
-        Ok(file)
-    };
     if init {
-        verified_daemon()?;
+        verified_daemon(&daemon)?;
     }
     let mut dir = DirBuilder::new();
     dir.mode(0o700);
@@ -174,7 +183,22 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
             INSPECT,
         )
     };
+    let init_unowned = || {
+        meshed_core::ownership::existing_owner(home).is_none()
+            && matches!(home.join("Library/LaunchAgents/mesh.backup.local.plist").symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+            && crate::handoff::loaded() == Some(false)
+    };
+    let _init_parent = if init {
+        let init_parent = fs::File::open(base.parent().expect("share")).map_err(|_| storage())?;
+        init_parent.try_lock().map_err(|_| refused())?;
+        Some(init_parent)
+    } else {
+        None
+    };
     let staging = if init {
+        if !init_unowned() {
+            return Err(refused());
+        }
         if !matches!(base.symlink_metadata(),Err(e) if e.kind()==io::ErrorKind::NotFound) {
             return Err(refused());
         }
@@ -243,6 +267,20 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
         return Err(storage());
     }
     if let Some(staging) = staging {
+        if let Some(value) = receipt {
+            let mut f = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(staging.path().join("init.receipt"))
+                .map_err(|_| storage())?;
+            f.write_all(value.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|_| storage())?;
+        }
+        if !init_unowned() {
+            return Err(refused());
+        }
         move_exclusive(staging.path(), &base).map_err(|_| refused())?;
         let _ = staging.keep();
         let runtime = base.join("runtime");
@@ -283,7 +321,7 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
     guard.try_lock().map_err(|_| conflict())?;
     let missing =
         |p: &Path| matches!(p.symlink_metadata(),Err(e) if e.kind()==io::ErrorKind::NotFound);
-    if !missing(&runtime.join("daemon.sock")) {
+    if !missing(&runtime.join("daemon.sock")) || crate::handoff::pending_at(&base).unwrap_or(true) {
         return Err(conflict());
     }
     // Bind each approved launch definition to its original executable. A
@@ -291,6 +329,9 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
     let mut xml = launch_agent(&argv);
     let mut managed = daemon.clone();
     let removing = !missing(&job);
+    if !removing && crate::handoff::loaded() != Some(false) {
+        return Err(conflict());
+    }
     let receipt_path = |bytes: &[u8]| {
         let digest: String = Sha256::digest(bytes)
             .iter()
@@ -358,6 +399,17 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
         (false, false) if matches_job(&archive) && matches_receipt() => "rollback",
         _ => return Err(conflict()),
     };
+    // A draining writer can outlive its socket. Hold exclusion through
+    // publication so login cannot inherit an unfinished operation.
+    let _runner = if approval.is_none() || removing {
+        None
+    } else {
+        Some(
+            meshed_core::acquire_lock(&state.join("runner.lock"))
+                .map_err(|_| conflict())?
+                .ok_or_else(conflict)?,
+        )
+    };
     let mut hash = Sha256::new();
     hash.update(action);
     hash.update(xml.as_bytes());
@@ -368,7 +420,7 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
         if !private(&registry, false) {
             return Err(storage());
         }
-        let mut binary = verified_daemon()?;
+        let mut binary = verified_daemon(&daemon)?;
         let mut buf = vec![0; 65536];
         loop {
             let n = binary.read(&mut buf).map_err(|_| daemon_error())?;
@@ -422,7 +474,10 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
             } else {
                 (&archive, &job)
             };
-            if !matches_job(src) || !matches_receipt() {
+            if !matches_job(src)
+                || !matches_receipt()
+                || (action == "rollback" && crate::handoff::loaded() != Some(false))
+            {
                 return Err(conflict());
             }
             move_exclusive(src, dst).map_err(|_| conflict())?;
@@ -457,7 +512,10 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
         if !matches_receipt() {
             return Err(conflict());
         }
-        publish(agents, &job, xml.as_bytes())?;
+        if crate::handoff::loaded() != Some(false) {
+            return Err(conflict());
+        }
+        publish(&base, &job, xml.as_bytes())?;
         return Ok(Record {
             kind: "service_installed",
             exit: 0,
@@ -501,6 +559,24 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
             "Preview only. Check for custom jobs and version 1 writers first. Never start a second writer. Command for {count} enrolled sources:\n{shell}{offer}"
         ),
     })
+}
+
+pub(super) fn managed_job(home: &Path, daemon: &Path) -> String {
+    let base = home.join(".local/share/mesh");
+    launch_agent(&[
+        daemon,
+        Path::new("--runtime"),
+        &base.join("runtime"),
+        Path::new("--registry"),
+        &base.join("registry.json"),
+        Path::new("--writer-state"),
+        &base.join("state"),
+        Path::new("--writer-logs"),
+        &base.join("logs"),
+        Path::new("--interval-seconds"),
+        Path::new("300"),
+        Path::new("--no-v1"),
+    ])
 }
 
 fn launch_agent(argv: &[&Path]) -> String {

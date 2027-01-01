@@ -17,6 +17,7 @@ import tempfile
 import termios
 import time
 import uuid
+from types import SimpleNamespace
 
 
 def until(predicate, seconds=10):
@@ -185,20 +186,174 @@ def mutate(f, action, key, *, state="succeeded", **fields):
     return op
 
 
+def guided_installation(f):
+    home = f.root / "home"
+    folder = f.root / "trial"
+    folder.mkdir()
+    (folder / "test.txt").write_bytes(b"first copy\n")
+    for remote in ["primary.git", "copy.git"]:
+        f.git(f.root, "init", "--bare", "-b", "main", remote)
+        (f.root / remote).chmod(0o700)
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
+                              stderr=slave, start_new_session=True, **f.options) as child:
+            transcript = bytearray()
+            def reply(prompt, answer):
+                start = len(transcript)
+                deadline = time.monotonic() + 20
+                while prompt not in transcript[start:]:
+                    assert time.monotonic() < deadline and child.poll() is None, transcript
+                    if select.select([master], [], [], 0.1)[0]:
+                        transcript.extend(os.read(master, 8192))
+                os.write(master, answer + b"\n")
+            try:
+                reply(b"Initialize private storage?", b"y")
+                reply(b"Start this local session", b"y")
+                reply(b"Choose [", b"local")
+                reply(b"Local profile name?", b"disk")
+                reply(b"Apply this exact preview", b"y")
+                reply(b"Choose [", b"folder")
+                reply(b"Absolute folder path?", bytes(folder))
+                reply(b"Primary (", b"disk=" + bytes(f.root / "primary.git"))
+                reply(b"Additional copy", b"disk=" + bytes(f.root / "copy.git"))
+                reply(b"Additional copy", b"")
+                reply(b"Exclude relative", b"")
+                reply(b"Reviewed repository readers", b"y")
+                reply(b"Apply this exact preview", b"y")
+                reply(b"Choose [", b"status")
+                reply(b"Choose [", b"done")
+                reply(b"Approve this foreground writer", b"y")
+                until(lambda: all((f.root / repo / "refs/heads/main").exists()
+                                  for repo in ["primary.git", "copy.git"]), seconds=40)
+                for repo in ["primary.git", "copy.git"]:
+                    assert f.git(f.root / repo, "show", "main:test.txt") == b"first copy"
+                tip = f.git(f.root / "primary.git", "rev-parse", "main")
+                assert f.git(f.root / "copy.git", "rev-parse", "main") == tip
+                registry = json.loads((home / ".local/share/mesh/registry.json").read_bytes())
+                source, = registry["sources"]
+                output = f.root / "trial-restore"
+                reply(b"Check each copy", b"restore")
+                for attempt in range(2):
+                    reply(b"Source ID for the restore trial?", source.encode())
+                    reply(b"Full version to restore?", tip)
+                    reply(b"New output directory", bytes(output))
+                    reply(b"Restore this version", b"y")
+                    if attempt == 0:
+                        until(lambda: (output / "test.txt").is_file())
+                        # Wait for the next prompt before moving the successful extraction.
+                        reply(b"Check each copy", b"restore")
+                        output.rename(f.root / "first-restored")
+                    else:
+                        reply(b"Check each copy", b"stop")
+                for restored in [output, f.root / "first-restored"]:
+                    assert (restored / "test.txt").read_bytes() == (folder / "test.txt").read_bytes()
+                if os.uname().sysname == "Darwin":
+                    reply(b"optional mesh launcher", b"n")
+                reply(b"agent skill installation", b"n")
+                if os.uname().sysname == "Darwin":
+                    reply(b"optional login startup", b"n")
+                assert child.wait(timeout=15) == 0, transcript
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert not (home / ".local/share/mesh/runtime/daemon.sock").exists()
+    assert not (home / "Library/LaunchAgents").exists()
+    assert record(f.run(f.cli, "install", "--json"))["data"]["stage"] == "setup"
+
+
 def installation(f):
     def run(*args):
         return record(f.run(f.cli, *args, "--json"))["data"]
 
     home = f.root / "home"
     runtime = home / ".local/share/mesh/runtime"
-    assert run("init")["runtime"] == str(runtime)
+    review = run("install", "--preview")
+    assert review["stage"] == "initialize" and not runtime.exists()
+    assert review["revision"] == review["resume"]["revision"] == "0"
+    init = ("install", "--approve", "--preview", review["preview_id"],
+            "--revision", str(review["revision"]), "--key", "first-run")
+    assert run(*init)["runtime"] == str(runtime)
+    assert run(*init)["replayed"]
+    assert run("install", "--preview")["stage"] == "setup"
     for name in ("admin.credential", "observer.credential"):
         assert (runtime / name).stat().st_mode & 0o777 == 0o600
     plan = run("service", "preview")
     assert plan["action"] == "install" and plan["argv"][0] == str(f.daemon[0])
+    # Closing the parent's private pipe must drain and release ownership,
+    # including when the wizard disappears before the user finishes setup.
+    for _ in range(2):
+        child = subprocess.Popen([*plan["argv"], "--setup-session"],
+                                 stdin=subprocess.PIPE, stderr=subprocess.PIPE, **f.options)
+        try:
+            until(lambda: child.poll() is not None or (runtime / "daemon.sock").exists())
+            assert child.poll() is None, child.stderr.read()
+            attached = run("install", "--preview")
+            assert attached["stage"] == "attach" and attached["capabilities"]["attach"]
+            assert attached["inventory"]["owner_pid"] == child.pid
+            assert run("doctor")["mode"] == "daemon"
+            # Even an authenticated admin (here the parent of the daemon)
+            # may not submit normal writer mutations to the setup transport.
+            native(SimpleNamespace(runtime=runtime), {"sync_now": {"repo_id": "unrelated"}},
+                   "blocked-test", error="unauthorized")
+            other = subprocess.run([*plan["argv"], "--setup-session"], input=b"",
+                                   capture_output=True, timeout=5, **f.options)
+            assert other.returncode != 0 and child.poll() is None
+        finally:
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0, child.stderr.read()
+        assert not (runtime / "daemon.sock").exists()
+        assert run("service", "preview")["action"] == "install"
+    # A daemon at another path can authenticate using the same runtime but
+    # cannot authorize setup with this installation's helpers or grants.
+    foreign_daemon = f.root / "foreign-daemon"
+    shutil.copy2(plan["argv"][0], foreign_daemon)
+    child = subprocess.Popen([foreign_daemon, *plan["argv"][1:], "--setup-session"],
+                             stdin=subprocess.PIPE, stderr=subprocess.PIPE, **f.options)
+    try:
+        until(lambda: child.poll() is not None or (runtime / "daemon.sock").is_socket())
+        assert child.poll() is None, "foreign daemon exited during startup"
+        review = run("install", "--preview")
+        assert review["stage"] == "attach" and not review["capabilities"]["attach"]
+        assert review["inventory"]["owner_pid"] == child.pid
+        assert review["blocking_code"] == "owner_incompatible"
+        assert child.poll() is None
+    finally:
+        child.stdin.close()
+        assert child.wait(timeout=10) == 0, child.stderr.read()
+    assert not (runtime / "daemon.sock").exists()
+    # Old foreground approvals cannot start a writer against a new registry.
+    denied = subprocess.run([*plan["argv"], "--foreground-revision", "0"],
+                            input=b"", capture_output=True, timeout=10, **f.options)
+    assert denied.returncode != 0 and not (runtime / "daemon.sock").exists()
+    revision = run("install", "--preview")["revision"]
+    session = subprocess.Popen([*plan["argv"], "--foreground-revision", str(revision)],
+                               stdin=subprocess.PIPE, stderr=subprocess.PIPE, **f.options)
+    try:
+        until(lambda: session.poll() is not None or (runtime / "daemon.sock").is_socket())
+        assert session.poll() is None, session.stderr.read()
+        native(SimpleNamespace(runtime=runtime), {"sync_now": {"repo_id": "unrelated"}},
+               "blocked-foreground", error="unauthorized")
+        assert run("doctor")["mode"] == "daemon"
+    finally:
+        session.stdin.close()
+        assert session.wait(timeout=15) == 0, session.stderr.read()
+    assert not (runtime / "daemon.sock").exists()
     if os.uname().sysname == "Darwin":
         job = home / "Library/LaunchAgents/mesh.backup.local.plist"
         assert not job.exists()
+        runner = runtime.parent / "state/runner.lock"
+        with runner.open("xb") as lock:
+            lock.write(b"retained")
+        try:
+            f.run(f.cli, "service", "install", "--preview", run("service", "preview")["preview_id"],
+                  "--approve", "--json", exit_code=3)
+            assert not job.exists() and runner.read_bytes() == b"retained"
+        finally:
+            runner.unlink()
         for action in ("install", "uninstall", "rollback"):
             current = run("service", "preview")
             assert current["action"] == action
@@ -795,7 +950,7 @@ def main():
     if binaries[0] == binaries[1] or not all(p.is_file() and os.access(p, os.X_OK)
                                            for p in binaries):
         parser.error("two different executable files required")
-    for case in [installation, legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
+    for case in [guided_installation, installation, legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
         with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as temp:
             case(Fixture(Path(temp), *binaries))
             print(f"ok {case.__name__}", flush=True)

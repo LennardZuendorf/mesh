@@ -53,7 +53,7 @@ async fn provision(root: &Path) -> Result<(), BackupError> {
         .try_acquire(&binding.binding_id)?
         .unwrap();
     Provisioner::new(root, provider)
-        .ensure(&profile, &binding, &permit)
+        .ensure(&profile, &binding, &permit, 19)
         .await
         .map(|_| ())
 }

@@ -487,7 +487,9 @@ impl Enrollment {
                 && !review.before.bindings.contains_key(&id.0)
                 && review.after.sources[&b.source_id.0].mode != SourceMode::Sync
             {
-                self.provider.check_empty(profile, &b.location).await?;
+                self.provider
+                    .check_empty(profile, &b.location, &b.device_ref, review.after.revision)
+                    .await?;
             }
         }
         self.lookup(ctx, &c.preview_id)?;
@@ -747,6 +749,13 @@ impl Enrollment {
                     },
                     _ => return Err(BackupError::Invalid),
                 };
+                let device_ref = if reg.sources[&key].mode == SourceMode::Sync {
+                    self.provider
+                        .verified_ssh_ref(p, &location, None)?
+                        .unwrap_or_else(|| "refs/heads/main".into())
+                } else {
+                    crate::backup::REMOTE_DEVICE_REF.into()
+                };
                 reg.bindings.insert(
                     name.clone(),
                     Binding {
@@ -765,12 +774,7 @@ impl Enrollment {
                             incomplete: true,
                         },
                         remote_id: None,
-                        device_ref: if reg.sources[&key].mode == SourceMode::Sync {
-                            "refs/heads/main"
-                        } else {
-                            crate::backup::REMOTE_DEVICE_REF
-                        }
-                        .into(),
+                        device_ref,
                     },
                 );
             }
@@ -903,7 +907,9 @@ impl Enrollment {
                             return Err(BackupError::Collision);
                         }
                         if !proposed && s.mode != SourceMode::Sync {
-                            self.provider.check_empty(p, &b.location).await?;
+                            self.provider
+                                .check_empty(p, &b.location, &b.device_ref, reg.revision)
+                                .await?;
                         }
                         preview.effects.push(format!(
                             "{} {}",

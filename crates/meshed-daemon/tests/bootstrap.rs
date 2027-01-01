@@ -763,3 +763,79 @@ fn help_needs_no_runtime_and_never_initializes() {
         assert!(dir.path().read_dir().unwrap().next().is_none());
     }
 }
+
+#[test]
+fn login_restart_pauses_when_handoff_is_pending_or_unreadable() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    let root = common::short_tempdir();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = root.path().join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let registry = root.path().join("registry.json");
+    let state = root.path().join("state");
+    let logs = root.path().join("logs");
+    fs::create_dir(&state).unwrap();
+    fs::create_dir(&logs).unwrap();
+    fs::write(
+        &registry,
+        br#"{"version":2,"revision":1,"repositories":{}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o600)).unwrap();
+    let base = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_meshed-daemon"));
+        command
+            .arg("--runtime")
+            .arg(&runtime)
+            .arg("--registry")
+            .arg(&registry);
+        command
+    };
+    assert!(base().arg("--init").status().unwrap().success());
+    let original = fs::read(runtime.join("status.json")).unwrap();
+    let journal = root
+        .path()
+        .join(meshed_core::ownership::MANAGED_HANDOFF_JOURNAL);
+    for marker in [
+        br#"{"pending":{"phase":"before publication"},"prior":null}"#.as_slice(),
+        br#"{"pending":{"phase":"after publication"},"prior":null}"#.as_slice(),
+        b"malformed",
+    ] {
+        fs::write(&journal, marker).unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut child = base()
+            .arg("--writer-state")
+            .arg(&state)
+            .arg("--writer-logs")
+            .arg(&logs)
+            .args(["--interval-seconds", "300", "--no-v1"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("daemon failed to defer startup");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("startup deferred"));
+        assert!(!runtime.join("daemon.sock").exists());
+        assert_eq!(fs::read(runtime.join("status.json")).unwrap(), original);
+    }
+}

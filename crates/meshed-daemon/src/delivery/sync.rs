@@ -358,20 +358,23 @@ impl Delivery {
         b: &Binding,
         permit: &BindingPermit,
         transport: &Transport,
+        source_revision: u64,
     ) -> Result<ReadyTarget> {
         let provision = Provisioner::new(&self.owner.state, self.provider.clone());
-        match provision.ensure(p, b, permit).await {
+        match provision.ensure(p, b, permit, source_revision).await {
             Err(BackupError::NotEmpty) => {
                 // Read an existing repository only after checking provisioning
                 // identity and access. A first populated tip still requires
                 // review before any local integration or publication.
-                let t = transport_target(&self.provider, p, b)?;
+                let t = transport_target(&self.provider, p, b, Some(source_revision))?;
                 let tip = transport
                     .read_device(&t)
                     .await
                     .map_err(reason)?
                     .ok_or(BackupError::Conflict)?;
-                provision.ensure_existing(p, b, permit, &tip).await
+                provision
+                    .ensure_existing(p, b, permit, &tip, source_revision)
+                    .await
             }
             other => other,
         }
@@ -417,7 +420,9 @@ impl Delivery {
                 reapprove_creation: false,
                 journal: prior.clone().unwrap_or_else(|| Journal::new(p, b)),
             };
-            let result = self.inspect_input(&mut row, &history, &incoming).await;
+            let result = self
+                .inspect_input(&mut row, &history, &incoming, reg.revision)
+                .await;
             if self.sync_registry(runner, permit, source)? != reg {
                 return Err(BackupError::Stale);
             }
@@ -542,6 +547,16 @@ impl Delivery {
         if let Some(error) = failure {
             return Err(error);
         }
+        let admitted = meshed_core::sync::admit_inputs(
+            targets.iter().map(|id| id.0.as_str()),
+            rows.iter()
+                .map(|row| (row.binding.binding_id.0.as_str(), row.tip.as_deref())),
+            true,
+        )
+        .ok_or(BackupError::Unverified)?;
+        if admitted != tips {
+            return Err(BackupError::Stale);
+        }
         Ok(Inputs {
             state: self.owner.state.clone(),
             registry: reg,
@@ -557,6 +572,7 @@ impl Delivery {
         row: &mut Input,
         history: &History,
         incoming: &Transfer,
+        source_revision: u64,
     ) -> Result<()> {
         let transport = &incoming.transport;
         let p = &row.profile;
@@ -575,7 +591,7 @@ impl Delivery {
             }
         }
         let ready = self
-            .prepare_destination(p, b, &row.permit, transport)
+            .prepare_destination(p, b, &row.permit, transport, source_revision)
             .await?;
         let remote_id = ready.remote_id;
         let local = ready.identity;
@@ -675,7 +691,9 @@ impl Delivery {
             if repaired || o.trusted.is_some() || o.unreviewed.is_some() || a.last.is_some() {
                 return Err(BackupError::BranchMissing);
             }
-            self.provider.check_empty(p, &b.location).await?;
+            self.provider
+                .check_empty(p, &b.location, &b.device_ref, source_revision)
+                .await?;
         }
         if changed {
             a.failures = 0;
@@ -804,7 +822,13 @@ impl Delivery {
                 continue;
             }
             let result = self
-                .send(&mut row, save, &outgoing.transport, &dispatch)
+                .send(
+                    &mut row,
+                    save,
+                    &outgoing.transport,
+                    &dispatch,
+                    inputs.registry.revision,
+                )
                 .await;
             valid()?;
             check_evidence(
@@ -850,9 +874,10 @@ impl Delivery {
         save: &Save,
         transport: &Transport,
         dispatch: &impl Fn() -> F,
+        source_revision: u64,
     ) -> Result<Receipt> {
         let ready = Provisioner::new(&self.owner.state, self.provider.clone())
-            .ensure(&row.profile, &row.binding, &row.permit)
+            .ensure(&row.profile, &row.binding, &row.permit, source_revision)
             .await?;
         if ready.remote_id != row.observation().remote_id
             || ready.identity != row.observation().local
@@ -870,7 +895,12 @@ impl Delivery {
                 Some(old) => ExpectedRef::At(old),
                 None => {
                     self.provider
-                        .check_empty(&row.profile, &row.binding.location)
+                        .check_empty(
+                            &row.profile,
+                            &row.binding.location,
+                            &row.binding.device_ref,
+                            source_revision,
+                        )
                         .await?;
                     ExpectedRef::Create
                 }
