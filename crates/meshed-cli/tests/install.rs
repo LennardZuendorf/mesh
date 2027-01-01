@@ -212,6 +212,38 @@ fn approved(home: &Path, action: &str) {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn interrupted_install_can_retry_before_publication_and_uninstall_afterward() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = fixture();
+    let home = dir.path().canonicalize().unwrap();
+    assert!(cli(&home, &["init"]).status.success());
+    let plan = review(&home, "install");
+    let id = plan["preview_id"].as_str().unwrap();
+    let agents = home.join("Library/LaunchAgents");
+    let job = agents.join("mesh.backup.local.plist");
+    let scratch = agents.join(format!(".mesh-{id}.tmp"));
+    let other = agents.join("unrelated.plist");
+
+    // Reconstruct an interrupted install with its receipt and staged bytes.
+    approved(&home, "install");
+    fs::rename(&job, &scratch).unwrap();
+    let bytes = fs::read(&scratch).unwrap();
+    fs::write(&other, b"preserve").unwrap();
+    let retry = cli(&home, &["service", "install", "--preview", id, "--approve"]);
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(fs::read(&job).unwrap(), bytes);
+    assert_eq!(fs::metadata(&job).unwrap().nlink(), 1);
+
+    // No cleanup of previous staging files is required to archive the job.
+    approved(&home, "uninstall");
+    assert!(!job.exists());
+    assert_eq!(fs::read(scratch).unwrap(), bytes);
+    assert_eq!(fs::read(other).unwrap(), b"preserve");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn moved_package_can_archive_a_verified_old_job_and_install_the_new_path() {
     let dir = fixture();
     let home = dir.path().canonicalize().unwrap();

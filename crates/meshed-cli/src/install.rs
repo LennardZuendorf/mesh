@@ -440,33 +440,24 @@ fn prepare(init: bool, approval: Option<(&str, &str)>) -> Result<Record, Failure
                 ),
             });
         }
-        if missing(&receipt) {
-            let mut file = tempfile::NamedTempFile::new_in(&base).map_err(|_| storage())?;
-            file.write_all(managed.as_os_str().as_encoded_bytes())
+        // A crash before publication may leave a private scratch file. A
+        // retry uses a fresh name, and a published file always has one link.
+        let publish = |parent: &Path, dst: &Path, bytes: &[u8]| {
+            let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| storage())?;
+            file.write_all(bytes)
                 .and_then(|_| file.as_file().sync_all())
                 .map_err(|_| storage())?;
-            file.persist_noclobber(&receipt).map_err(|_| conflict())?;
+            move_exclusive(file.path(), dst).map_err(|_| conflict())?;
+            file.disable_cleanup(true);
+            Ok::<(), Failure>(())
+        };
+        if missing(&receipt) {
+            publish(&base, &receipt, managed.as_os_str().as_encoded_bytes())?;
         }
         if !matches_receipt() {
             return Err(conflict());
         }
-        let tmp = agents.join(format!(".mesh-{id}.tmp"));
-        let mut f = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|_| storage())?;
-        let saved = f
-            .write_all(xml.as_bytes())
-            .and_then(|_| f.sync_all())
-            .and_then(|_| fs::hard_link(&tmp, &job));
-        if let (Ok(a), Ok(b)) = (f.metadata(), tmp.symlink_metadata())
-            && (a.dev(), a.ino()) == (b.dev(), b.ino())
-        {
-            let _ = fs::remove_file(tmp);
-        }
-        saved.map_err(|_| conflict())?;
+        publish(agents, &job, xml.as_bytes())?;
         return Ok(Record {
             kind: "service_installed",
             exit: 0,

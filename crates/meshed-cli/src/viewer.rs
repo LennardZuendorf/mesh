@@ -95,10 +95,14 @@ fn copy(location: &str, root: &Path) -> Option<Value> {
     {
         return None;
     }
-    let version = field("MeshPackageVersion")
+    let package = field("MeshPackageVersion");
+    let version = package
         .or_else(|| field("CFBundleShortVersionString"))
         .filter(|v| valid_version(v));
-    let source = field("MeshSourceVersion").filter(|v| valid_version(v));
+    // Only the standard app uses its bundle version as the source version.
+    let source = field("MeshSourceVersion")
+        .or(version.filter(|_| package.is_none()))
+        .filter(|v| valid_version(v));
     Some(json!({"location":location,"version":version,"source_version":source}))
 }
 
@@ -118,6 +122,16 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     fn bundle(root: &Path, package: &str) {
+        fixture(
+            root,
+            &format!(
+                r#"<key>MeshPackageVersion</key><string>{package}</string>
+<key>MeshSourceVersion</key><string>0.3.2</string>"#
+            ),
+        );
+    }
+
+    fn fixture(root: &Path, extra: &str) {
         let dir = root.join("Mesh.app/Contents");
         fs::create_dir_all(dir.join("MacOS")).unwrap();
         fs::write(dir.join("MacOS/meshed-menu-bar"), b"never execute this").unwrap();
@@ -129,13 +143,30 @@ mod tests {
 <string>meshed-menu-bar</string>
 <key>CFBundleIdentifier</key><string>com.meshed.status</string>
 <key>CFBundleShortVersionString</key><string>0.2.2</string>
-<key>MeshPackageVersion</key><string>{package}</string>
-<key>MeshSourceVersion</key><string>0.3.2</string>
+{extra}
 </dict></plist>"#
             ),
         )
         .unwrap();
     }
+    #[test]
+    fn outdated_standard_app_reports_its_bundle_version_for_doctor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let system = base.join("system");
+        let user = base.join("user");
+        fixture(&system, "");
+        fixture(
+            &user,
+            "<key>MeshPackageVersion</key><string>0.2.2-beta.5</string>",
+        );
+        let output = inventory(&system, &user, None);
+        let source = &output["copies"][0]["source_version"];
+        assert_eq!(source, "0.2.2");
+        assert_ne!(source, env!("CARGO_PKG_VERSION"));
+        assert!(output["copies"][1]["source_version"].is_null());
+    }
+
     #[test]
     fn distinguishes_installed_and_running_duplicates_without_paths() {
         let dir = tempfile::tempdir().unwrap();
