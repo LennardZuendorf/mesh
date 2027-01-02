@@ -2,7 +2,7 @@
 
 <img src="docs/assets/icon.svg" alt="" width="96" align="right">
 
-**Sync folders in both directions, keep file history and restore earlier versions.**
+**Sync folders and Git checkouts in both directions.**
 
 [![release](https://img.shields.io/github/v/release/LennardZuendorf/mesh?sort=semver&label=release&labelColor=2A2A30&color=5B8DEF)](https://github.com/LennardZuendorf/mesh/releases/latest)
 [![ci](https://img.shields.io/github/actions/workflow/status/LennardZuendorf/mesh/ci.yml?branch=main&label=ci&labelColor=2A2A30)](https://github.com/LennardZuendorf/mesh/actions/workflows/ci.yml)
@@ -12,7 +12,8 @@
 
 Mesh keeps your files in their usual folders. Save a note on your laptop or push an
 edit from another clone. Mesh tracks both changes and shows which version reached
-each destination. Git stores the history outside your folders.
+each destination. For a plain folder, Mesh stores Git history separately.
+For an existing checkout, Mesh uses the history already in the repository.
 
 ## How Mesh works
 
@@ -50,8 +51,10 @@ copies in your chosen order, and verifies delivery at each location. Pending
 changes stay local during an outage. [Review incoming deletions and conflicts](docs/operators/folder-backup.md#review-incoming-changes)
 before they change your files.
 
-Already syncing a Git working tree with `origin` and `mirror`? Keep using
-[repository sync](#repository-sync). Never run two writers on the same folder.
+Mesh gives each source one writer. If a scheduled job already syncs your
+[Git checkout](#repository-sync), the installer leaves that job in charge.
+You can inspect it with `mesh status` in the development build without
+enrolling the checkout again.
 
 ## Install
 
@@ -279,12 +282,17 @@ to recover from a copy or restore in place.
 
 ## Repository sync
 
-Use `meshed` for an existing Git working tree with exactly two remotes,
-`origin` and `mirror`. This mode uses your Git configuration, signing, hooks
-and ignore rules. It never force-pushes, rebases or resolves conflicts for you.
+For a checkout with exactly two remotes, `origin` and `mirror`, use
+`mesh run` in the development build. It reads your version 1 configuration and preserves
+Git signing, hooks and ignore rules. Mesh stops on conflicts and never
+force-pushes or rebases.
+
+Existing jobs and scripts can keep calling `meshed`. It runs the same
+repository sync as `mesh run` and keeps the original command-line defaults.
+On v0.3.2, use `meshed` in place of `mesh run` in the trial below.
 
 > [!WARNING]
-> Running `meshed` without arguments starts a live sync for every repository in
+> Both `mesh run` and bare `meshed` can commit and push every repository in
 > `~/.config/repo-sync/repos.json`. Use `--check` and `--dry-run` first.
 
 <details>
@@ -331,14 +339,14 @@ cat > "$root/repos.json" <<EOF
   ]
 }
 EOF
-meshed --config "$root/repos.json" --check
+mesh run --config "$root/repos.json" --check
 
 # 3. Edit a file and preview the sync.
 echo "hello" > note.md
-meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs" --dry-run
+mesh run --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs" --dry-run
 
 # 4. Sync to the two disposable remotes.
-meshed --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs"
+mesh run --config "$root/repos.json" --state-dir "$root/state" --log-dir "$root/logs"
 MESH_TRIAL
 ```
 
@@ -398,7 +406,7 @@ The default file is `~/.config/repo-sync/repos.json`. Unknown keys are rejected.
 ### Run it on a schedule
 
 On macOS, a LaunchAgent can run Mesh every 15 minutes while you are logged in and the Mac is
-awake. `meshed --render-launch-agent` prints the file. Start it only after a manual run has
+awake. `mesh --render-launch-agent` prints the file. Start it only after a manual run has
 succeeded. Follow
 [the operations guide](docs/operators/operations.md#enable-the-shared-fifteen-minute-schedule).
 
