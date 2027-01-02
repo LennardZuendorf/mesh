@@ -1,6 +1,7 @@
 """folder-backup/17. Explicit binaries with temporary sockets, homes and remotes."""
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -114,6 +115,17 @@ class BackupFixture(Fixture):
         return synced
 
 
+def unlocked(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def interrupt_writer(f, phase, *, holds_runner):
     """Crash only this writer. Retain its exact stale files for inspection."""
@@ -131,6 +143,10 @@ def interrupt_writer(f, phase, *, holds_runner):
     finally:
         proc.kill()
         assert proc.wait(timeout=5) == -signal.SIGKILL
+
+    # A child the daemon was spawning holds its locks until it execs.
+    until(lambda: all(map(unlocked, (f.runtime, f.runtime / "daemon.lock",
+                                     f.root, f.state, f.logs))))
 
     # Startup must not steal stale exclusions. Only the harness knows which
     # socket and runner belonged to its own dead child. Never touch Git locks.

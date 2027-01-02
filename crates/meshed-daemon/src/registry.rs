@@ -417,6 +417,13 @@ struct Transaction {
     bytes: Vec<u8>,
     registry: Registry,
 }
+// A concurrent fork may keep a duplicate descriptor until exec. Closing only
+// ours would leave the next transaction blocked by our own lock.
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        let _ = self._lock.unlock();
+    }
+}
 fn open_at(
     dir: &std::fs::File,
     name: &std::ffi::CStr,
@@ -960,3 +967,7 @@ impl Registry {
             .collect())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/registry_lock.rs"]
+mod lock_tests;
