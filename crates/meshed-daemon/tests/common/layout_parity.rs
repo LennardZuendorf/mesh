@@ -460,10 +460,8 @@ async fn stale_generation_and_changed_order_block_both_reviewed_layouts() {
     // Refresh ownership so the stale publication is rejected for its old
     // destination generation, independently of the invalidated source lease.
     drop(permit);
-    let permit = f
-        .owner
-        .admit(&guard, &next.sources["notes"].claim())
-        .unwrap();
+    let permit =
+        common::admit_after_release(&f.owner, &guard, &next.sources["notes"].claim()).unwrap();
     assert!(matches!(
         worker
             .publish_inputs(&guard, &permit, pending, &update, &evidence)

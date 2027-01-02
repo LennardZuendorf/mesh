@@ -792,10 +792,9 @@ impl Fixture {
                 .publish(&runner, next.revision, next.source_claims())
                 .unwrap();
         }
-        let source = self
-            .owner
-            .admit(&runner, &next.sources["notes"].claim())
-            .unwrap();
+        let source =
+            common::admit_after_release(&self.owner, &runner, &next.sources["notes"].claim())
+                .unwrap();
         (runner, source)
     }
 

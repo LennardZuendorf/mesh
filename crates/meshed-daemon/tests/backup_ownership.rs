@@ -292,22 +292,7 @@ fn ownership_is_checked_after_the_previous_lock_is_released_and_on_recheck() {
     );
     drop(inherited);
 
-    // Other parallel tests also launch children. Recheck admission under the
-    // same runner after transient contention, never after an ownership error.
-    let admit = |candidate: &Claim| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match owner.admit(&runner, candidate) {
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                result => break result,
-            }
-        }
-    };
+    let admit = |candidate: &Claim| common::admit_after_release(&owner, &runner, candidate);
     assert!(matches!(admit(&competitor), Err(e) if e.kind() == std::io::ErrorKind::Other));
     let worker = admit(&claim).unwrap();
     configure(dir.path(), &claim.root);
