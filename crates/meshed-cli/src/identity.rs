@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{IsTerminal, stdout},
+    io::{IsTerminal, Write, stdout},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     time::Duration,
@@ -282,6 +282,30 @@ fn public_pins(profile: &Value) -> Result<(u64, u64, String), Failure> {
     Ok((user_id, owner_id, login))
 }
 
+// Consent details belong on the operator's terminal, never the diagnostic stream.
+// Refuse to ask for approval if the preview could not be displayed.
+fn show_guided(data: &Value) -> Result<(), Failure> {
+    display_on_terminal(&mut stdout().lock(), data)
+}
+
+fn display_on_terminal(
+    terminal: &mut (impl Write + IsTerminal),
+    data: &Value,
+) -> Result<(), Failure> {
+    if !terminal.is_terminal() {
+        return Err(Failure::input(
+            "Identity setup requires an interactive terminal.",
+        ));
+    }
+    write_preview(terminal, data)
+}
+
+fn write_preview(terminal: &mut impl Write, data: &Value) -> Result<(), Failure> {
+    writeln!(terminal, "{}", human(data)?)
+        .and_then(|_| terminal.flush())
+        .map_err(|_| Failure::input("Could not display the identity review."))
+}
+
 fn human(data: &Value) -> Result<String, Failure> {
     let revision = data["revision"].as_u64().unwrap_or_default();
     if let Some(login) = data["login"].as_str() {
@@ -413,7 +437,7 @@ pub(crate) async fn guided_ssh(
         request("ssh-public", &input, Mutation::default(), None).await?
     } else {
         let preview = request("ssh-prepare", &input, Mutation::default(), None).await?;
-        eprintln!("{}", human(&preview)?);
+        show_guided(&preview)?;
         let (question, import) = ssh_preparation(&preview["setup"]);
         if !crate::setup::confirm(&question)? {
             return Ok(None);
@@ -434,12 +458,12 @@ pub(crate) async fn guided_ssh(
         )
         .await?
     };
-    eprintln!("{}", human(&identity)?);
+    show_guided(&identity)?;
     let preview = request("ssh-verify", &input, Mutation::default(), None).await?;
     if preview["identity"] != identity["identity"] {
         return Err(blocked("ssh-verify", BackupError::Stale));
     }
-    eprintln!("{}", human(&preview)?);
+    show_guided(&preview)?;
     if !crate::setup::confirm(
         "Registered the displayed public key and ready to verify this exact branch?",
     )? {
@@ -449,7 +473,7 @@ pub(crate) async fn guided_ssh(
     if verified["identity"] != identity["identity"] || verified["tip"].as_str().is_none() {
         return Err(blocked("ssh-verify", BackupError::Stale));
     }
-    eprintln!("{}", human(&verified)?);
+    show_guided(&verified)?;
     Ok(Some(verified["identity"]["setup"]["profile"].clone()))
 }
 
@@ -461,7 +485,7 @@ pub(crate) async fn guided_gh(state: PathBuf, file: PathBuf) -> Result<Option<Va
         json: false,
     };
     let preview = request(GH_LOGIN, &input, Mutation::default(), None).await?;
-    eprintln!("{}", human(&preview)?);
+    show_guided(&preview)?;
     if !crate::setup::confirm("Verify and save a dedicated credential for this identity?")? {
         return Ok(None);
     }
@@ -480,7 +504,7 @@ pub(crate) async fn guided_gh(state: PathBuf, file: PathBuf) -> Result<Option<Va
     if profile != &preview["setup"] {
         return Err(blocked(GH_LOGIN, BackupError::Stale));
     }
-    eprintln!("{}", human(&result)?);
+    show_guided(&result)?;
     Ok(Some(profile.clone()))
 }
 
@@ -687,7 +711,7 @@ fn ssh_preview_discloses_the_separate_app_and_account_without_private_material()
             "creation false",
             "deploy_key",
         ] {
-            assert!(rendered.contains(expected), "{rendered}");
+            assert!(rendered.contains(expected));
         }
         assert!(!rendered.contains("not-for-display"));
     }
@@ -740,10 +764,10 @@ fn private_gh_preview_discloses_each_reviewed_scope_field() {
         let mut next = preview.clone();
         *next.pointer_mut(field).unwrap() = changed;
         let rendered = human(&next).unwrap();
-        assert_ne!(first, rendered);
-        assert!(rendered.contains(expected), "{rendered}");
+        assert!(first != rendered);
+        assert!(rendered.contains(expected));
     }
-    assert!(first.contains("account ID 9007199254740993"), "{first}");
+    assert!(first.contains("account ID 9007199254740993"));
 }
 
 #[test]
@@ -768,4 +792,53 @@ fn private_gh_preview_rejects_a_login_different_from_the_reviewed_profile() {
         "account":{"github":{"user_id":42,"owner_id":12,"login":"reviewed"}}
     }});
     assert_eq!(human(&preview).unwrap_err().code, "protocol");
+}
+
+#[test]
+fn guided_identity_refuses_redirected_output_before_writing() {
+    let mut redirected = tempfile::tempfile().unwrap();
+    let preview = json!({"login":"fixture", "owner":"example", "host":"github.com"});
+    assert_eq!(
+        display_on_terminal(&mut redirected, &preview)
+            .unwrap_err()
+            .code,
+        "invalid_input"
+    );
+    assert_eq!(redirected.metadata().unwrap().len(), 0);
+}
+
+#[test]
+fn guided_preview_requires_successful_write_and_flush() {
+    #[derive(Default)]
+    struct Display {
+        bytes: Vec<u8>,
+        fail_write: bool,
+        fail_flush: bool,
+        flushed: bool,
+    }
+    impl Write for Display {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.bytes.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushed = true;
+            if self.fail_flush {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        }
+    }
+    let data = json!({"login":"fixture","owner":"example","host":"github.com"});
+    let mut display = Display::default();
+    write_preview(&mut display, &data).unwrap();
+    assert!(display.flushed);
+    assert!(display.bytes.ends_with(b"for example\n"));
+    display.fail_flush = true;
+    assert!(write_preview(&mut display, &data).is_err());
+    display.fail_flush = false;
+    display.fail_write = true;
+    assert!(write_preview(&mut display, &data).is_err());
 }
