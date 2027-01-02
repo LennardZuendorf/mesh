@@ -8,6 +8,7 @@ render=$here/render
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 fails=0
+triple=aarch64-apple-darwin
 pass() { printf '  PASS [%s]\n' "$1"; }
 fail() { printf '  FAIL [%s] %s\n' "$1" "$2"; fails=$((fails + 1)); }
 sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
@@ -15,14 +16,12 @@ sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' '
 make_dist() { # <dir> <version>
   mkdir -p "$1"
   : >"$1/SHA256SUMS"
-  for triple in aarch64-apple-darwin; do
-    name=mesh-$2-$triple.tar.gz
-    mkdir -p "$1/stage"
-    printf '%s\n' "$triple" >"$1/stage/mesh"
-    touch "$1/stage/README.md" "$1/stage/meshed" "$1/stage/meshed-daemon" "$1/stage/mesh-identity"
-    tar -czf "$1/$name" -C "$1/stage" mesh meshed "${3:-meshed-daemon}" "${4:-mesh-identity}"
-    printf '%s  %s\n' "$(sum "$1/$name")" "$name" >>"$1/SHA256SUMS"
-  done
+  name=mesh-$2-$triple.tar.gz
+  mkdir -p "$1/stage"
+  printf '%s\n' "$triple" >"$1/stage/mesh"
+  touch "$1/stage/README.md" "$1/stage/meshed" "$1/stage/meshed-daemon" "$1/stage/mesh-identity"
+  tar -czf "$1/$name" -C "$1/stage" mesh meshed "${3:-meshed-daemon}" "${4:-mesh-identity}"
+  printf '%s  %s\n' "$(sum "$1/$name")" "$name" >>"$1/SHA256SUMS"
 }
 
 # A stable release renders one formula with one verified pin.
@@ -33,10 +32,8 @@ if [ "$(find "$scratch/out" -type f | wc -l)" -eq 1 ] && [ -f "$formula" ]; then
 if [ "$(grep -c 'releases/download/v1.2.3/mesh-1.2.3-' "$formula")" -eq 1 ]; then pass one-url; else fail one-url "url count"; fi
 if grep -q '^  depends_on :macos$' "$formula" && ! grep -q 'linux' "$formula"; then pass macos-only; else fail macos-only "formula must require macOS and name no Linux archive"; fi
 ok=1
-for triple in aarch64-apple-darwin; do
-  expected=$(sum "$scratch/ok/mesh-1.2.3-$triple.tar.gz")
-  grep -A1 "mesh-1.2.3-$triple.tar.gz\"" "$formula" | grep -q "sha256 \"$expected\"" || ok=0
-done
+expected=$(sum "$scratch/ok/mesh-1.2.3-$triple.tar.gz")
+grep -A1 "mesh-1.2.3-$triple.tar.gz\"" "$formula" | grep -q "sha256 \"$expected\"" || ok=0
 if [ "$ok" -eq 1 ]; then pass pins-match; else fail pins-match "a sha256 is not the archive's"; fi
 if sed -n '/^  on_macos do$/,/^  end$/p' "$formula" | grep -q '^    depends_on arch: :arm64$' &&
    ! grep -q 'x86_64-apple-darwin' "$formula" &&
@@ -81,12 +78,10 @@ refuses missing-daemon "$scratch/old" 'missing meshed-daemon'
 make_dist "$scratch/old-helper" 1.2.3 meshed-daemon README.md
 refuses missing-helper "$scratch/old-helper" 'missing mesh-identity'
 
-for triple in aarch64-apple-darwin; do
-  bad=$scratch/bad-hash-$triple
-  cp -R "$scratch/ok" "$bad"
-  printf 'changed\n' >"$bad/mesh-1.2.3-$triple.tar.gz"
-  refuses "bad-hash-$triple" "$bad" 'checksum mismatch'
-done
+bad=$scratch/bad-hash
+cp -R "$scratch/ok" "$bad"
+printf 'changed\n' >"$bad/mesh-1.2.3-$triple.tar.gz"
+refuses bad-hash "$bad" 'checksum mismatch'
 
 make_dist "$scratch/missing" 1.2.3
 rm "$scratch/missing/mesh-1.2.3-aarch64-apple-darwin.tar.gz"
