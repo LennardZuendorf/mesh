@@ -20,7 +20,7 @@ Rehearse scheduler changes with a disposable job. Record the candidate artifact 
 
 ### Binary distribution
 
-A `vX.Y.Z` tag equal to the Cargo workspace version publishes the native `meshed` CLI as a GitHub release: `mesh-<version>-<triple>.tar.gz` for Apple silicon macOS and static musl Linux on `aarch64` and `x86_64`, plus `SHA256SUMS` (`.github/workflows/release.yml`). A tag with a prerelease suffix publishes a prerelease. Published assets are immutable; a broken release gets a new patch version. Stable releases notify the shared Homebrew tap through its `notify.yml`; the tap renders `packaging/homebrew/render` at the tag into `Formula/mesh.rb` (`brew install LennardZuendorf/tap/mesh`). The formula's test runs only `--version` and `--check` against a throwaway configuration.
+A `vX.Y.Z` tag equal to the Cargo workspace version publishes the native `meshed` CLI as a GitHub release: `mesh-<version>-<triple>.tar.gz` for Apple silicon macOS only (Linux and Intel Mac are neither built nor tested), plus `SHA256SUMS` (`.github/workflows/release.yml`). A tag with a prerelease suffix publishes a prerelease. Published assets are immutable; a broken release gets a new patch version. Stable releases notify the shared Homebrew tap through its `notify.yml`; the tap renders `packaging/homebrew/render` at the tag into `Formula/mesh.rb` (`brew install LennardZuendorf/tap/mesh`). The formula's test runs only `--version` and `--check` against a throwaway configuration.
 
 Distribution is not installation. Publishing or `brew install` changes no configured repository, installed service or scheduler; Live admission below still governs any installed writer.
 
@@ -102,8 +102,8 @@ Record dated outcomes and limits in release evidence. Rollback preserves Git his
 - **`packaging/homebrew/render <release-dir> <out-dir>`** — POSIX `sh`, writes only `<out>/Formula/mesh.rb`, no
   network and no token; it refuses a `SHA256SUMS` that does not name exactly one mesh version.
   `packaging/homebrew/render.test.sh` executes it against seeded release directories, including the refusal.
-- **`.github/workflows/release.yml`**, on tag `vX.Y.Z`: `plan` (version, prerelease flag) → `build` ×3
-  (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, and `aarch64-apple-darwin`. Each runs
+- **`.github/workflows/release.yml`**, on tag `vX.Y.Z`: `plan` (version, prerelease flag) → `build`
+  (`aarch64-apple-darwin`, which runs
   `cargo test --workspace --locked` for its target) → `assemble` → `publish` (drafts, then publishes — assets
   may only be replaced while the release is a draft) → `notify-tap`, which calls the tap's shared
   `LennardZuendorf/homebrew-tap/.github/workflows/notify.yml@main`.

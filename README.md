@@ -58,9 +58,10 @@ enrolling the checkout again.
 
 ## Install
 
-Use **Apple silicon macOS** or **Linux on arm64 or x86_64** with Git at
-`/usr/bin/git`. Intel Mac builds ended with v0.2.1. Folder sync requires
-v0.3.1 or later. Choose one CLI installation method per shell.
+Mesh supports **Apple silicon macOS only**. Tests and releases run on macOS;
+Linux and Intel Mac builds are not published or tested. Linux builds ended with
+v0.4.0 and Intel Mac builds with v0.2.1. Use Git at `/usr/bin/git`. Folder sync
+requires v0.3.1 or later. Choose one CLI installation method per shell.
 
 | Method | When to use it |
 | --- | --- |
@@ -136,8 +137,6 @@ Check `uname -s` and `uname -m` to select the filename ending.
 | System | Archive ending |
 | --- | --- |
 | macOS arm64 | `aarch64-apple-darwin.tar.gz` |
-| Linux arm64 | `aarch64-unknown-linux-musl.tar.gz` |
-| Linux x86_64 | `x86_64-unknown-linux-musl.tar.gz` |
 
 In the download directory, set `archive` to the exact filename. This example
 checks only the selected archive and extracts it into a fresh directory.

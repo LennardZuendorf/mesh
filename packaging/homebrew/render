@@ -5,12 +5,12 @@
 # after downloading every release asset into <release-dir>. It writes only
 # <out-dir>/Formula/mesh.rb. No network, no token, POSIX sh only.
 #
-# <release-dir> must hold SHA256SUMS naming exactly one version and the three archives below, and
+# <release-dir> must hold SHA256SUMS naming exactly one version and the archive below, and
 # every archive on disk must match its recorded digest.
 set -eu
 unset CDPATH
 
-TRIPLES='aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl'
+TRIPLES='aarch64-apple-darwin'
 REPOSITORY=LennardZuendorf/mesh
 
 die() { printf 'render: %s\n' "$*" >&2; exit 1; }
@@ -37,7 +37,7 @@ printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9]
   die "not a stable version: $version"
 
 archives=$(grep -c '  mesh-.*\.tar\.gz$' "$sums" || true)
-[ "$archives" -eq 3 ] || die "SHA256SUMS must list exactly three mesh archives, found $archives"
+[ "$archives" -eq 1 ] || die "SHA256SUMS must list exactly one mesh archive, found $archives"
 
 digest() { # <triple>: the verified digest of that archive
   name=mesh-$version-$1.tar.gz
@@ -68,22 +68,14 @@ class Mesh < Formula
   homepage "https://github.com/$REPOSITORY"
   license "Apache-2.0"
 
+  depends_on :macos
+
   on_macos do
     depends_on arch: :arm64
 
     on_arm do
       url "$base/mesh-$version-aarch64-apple-darwin.tar.gz"
       sha256 "$(digest aarch64-apple-darwin)"
-    end
-  end
-  on_linux do
-    on_arm do
-      url "$base/mesh-$version-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "$(digest aarch64-unknown-linux-musl)"
-    end
-    on_intel do
-      url "$base/mesh-$version-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "$(digest x86_64-unknown-linux-musl)"
     end
   end
 

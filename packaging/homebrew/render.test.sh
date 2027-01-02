@@ -15,7 +15,7 @@ sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' '
 make_dist() { # <dir> <version>
   mkdir -p "$1"
   : >"$1/SHA256SUMS"
-  for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+  for triple in aarch64-apple-darwin; do
     name=mesh-$2-$triple.tar.gz
     mkdir -p "$1/stage"
     printf '%s\n' "$triple" >"$1/stage/mesh"
@@ -25,14 +25,15 @@ make_dist() { # <dir> <version>
   done
 }
 
-# A stable release renders one formula with three verified pins.
+# A stable release renders one formula with one verified pin.
 make_dist "$scratch/ok" 1.2.3
 if sh "$render" "$scratch/ok" "$scratch/out" 2>"$scratch/err"; then pass render-ok; else fail render-ok "$(cat "$scratch/err")"; fi
 formula=$scratch/out/Formula/mesh.rb
 if [ "$(find "$scratch/out" -type f | wc -l)" -eq 1 ] && [ -f "$formula" ]; then pass only-formula; else fail only-formula "$(find "$scratch/out" -type f)"; fi
-if [ "$(grep -c 'releases/download/v1.2.3/mesh-1.2.3-' "$formula")" -eq 3 ]; then pass three-urls; else fail three-urls "url count"; fi
+if [ "$(grep -c 'releases/download/v1.2.3/mesh-1.2.3-' "$formula")" -eq 1 ]; then pass one-url; else fail one-url "url count"; fi
+if grep -q '^  depends_on :macos$' "$formula" && ! grep -q 'linux' "$formula"; then pass macos-only; else fail macos-only "formula must require macOS and name no Linux archive"; fi
 ok=1
-for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+for triple in aarch64-apple-darwin; do
   expected=$(sum "$scratch/ok/mesh-1.2.3-$triple.tar.gz")
   grep -A1 "mesh-1.2.3-$triple.tar.gz\"" "$formula" | grep -q "sha256 \"$expected\"" || ok=0
 done
@@ -80,7 +81,7 @@ refuses missing-daemon "$scratch/old" 'missing meshed-daemon'
 make_dist "$scratch/old-helper" 1.2.3 meshed-daemon README.md
 refuses missing-helper "$scratch/old-helper" 'missing mesh-identity'
 
-for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+for triple in aarch64-apple-darwin; do
   bad=$scratch/bad-hash-$triple
   cp -R "$scratch/ok" "$bad"
   printf 'changed\n' >"$bad/mesh-1.2.3-$triple.tar.gz"
@@ -88,7 +89,7 @@ for triple in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-lin
 done
 
 make_dist "$scratch/missing" 1.2.3
-rm "$scratch/missing/mesh-1.2.3-aarch64-unknown-linux-musl.tar.gz"
+rm "$scratch/missing/mesh-1.2.3-aarch64-apple-darwin.tar.gz"
 refuses missing-archive "$scratch/missing" 'missing'
 
 make_dist "$scratch/pre" 1.2.3-rc.1
@@ -100,13 +101,13 @@ cat "$scratch/two-b/SHA256SUMS" >>"$scratch/two/SHA256SUMS"
 cp "$scratch/two-b"/*.tar.gz "$scratch/two/"
 refuses two-versions "$scratch/two" 'exactly one'
 
-make_dist "$scratch/incomplete" 1.2.3
-grep -v 'x86_64-unknown-linux-musl' "$scratch/ok/SHA256SUMS" >"$scratch/incomplete/SHA256SUMS"
-refuses two-archives "$scratch/incomplete" 'exactly three'
+make_dist "$scratch/linux" 1.2.3
+printf '%s  mesh-1.2.3-x86_64-unknown-linux-musl.tar.gz\n' "$(sum "$scratch/linux/mesh-1.2.3-aarch64-apple-darwin.tar.gz")" >>"$scratch/linux/SHA256SUMS"
+refuses linux-archive "$scratch/linux" 'exactly one'
 
 make_dist "$scratch/extra" 1.2.3
 printf '%s  mesh-1.2.3-x86_64-apple-darwin.tar.gz\n' "$(sum "$scratch/extra/mesh-1.2.3-aarch64-apple-darwin.tar.gz")" >>"$scratch/extra/SHA256SUMS"
-refuses intel-mac-archive "$scratch/extra" 'exactly three'
+refuses intel-mac-archive "$scratch/extra" 'exactly one'
 
 mkdir -p "$scratch/nosums"
 refuses no-sums "$scratch/nosums" 'missing'
