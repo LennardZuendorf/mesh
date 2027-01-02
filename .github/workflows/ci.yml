@@ -118,6 +118,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      # The installer hashes each executable on every review. Linux embeds debug
+      # symbols in the binaries. Keep debug assertions and omit those symbols.
+      CARGO_PROFILE_DEV_DEBUG: "0"
       PLAN: ${{ needs.changes.outputs.plan }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

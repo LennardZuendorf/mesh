@@ -20,6 +20,11 @@ import uuid
 from types import SimpleNamespace
 
 
+# One install approval can fingerprint both debug binaries several times
+# before printing the next prompt. Bound each step, including JSON previews.
+INSTALL_STEP_SECONDS = 90
+
+
 def until(predicate, seconds=10):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -63,8 +68,9 @@ class Fixture:
         self.run(*self.daemon, "--init")
 
     def run(self, *args, exit_code=0):
+        installer = args[:2] in ((self.cli, "install"), (self.cli, "service"))
         result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=45, **self.options)
+                                timeout=INSTALL_STEP_SECONDS if installer else 45, **self.options)
         assert result.returncode == exit_code, (args, result.returncode,
                                                  result.stdout, result.stderr)
         return result.stdout
@@ -203,7 +209,7 @@ def guided_installation(f):
     def finish(process, start):
         # The wizard can spend ten seconds draining its daemon before it
         # fingerprints both binaries again. Keep reading the PTY throughout.
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + INSTALL_STEP_SECONDS
         while process.poll() is None:
             if time.monotonic() >= deadline:
                 raise AssertionError(("installer did not exit", transcript[start:][-2048:]))
@@ -218,9 +224,11 @@ def guided_installation(f):
                               stderr=slave, start_new_session=True, **f.options) as child:
             def reply(prompt, answer, before_answer=None):
                 start = len(transcript)
-                deadline = time.monotonic() + 20
+                deadline = time.monotonic() + INSTALL_STEP_SECONDS
                 while prompt not in transcript[start:]:
-                    assert time.monotonic() < deadline and child.poll() is None, transcript
+                    if time.monotonic() >= deadline or child.poll() is not None:
+                        raise AssertionError(("waiting for installer prompt", prompt,
+                                              child.returncode, transcript[-2048:]))
                     if select.select([master], [], [], 0.1)[0]:
                         transcript.extend(os.read(master, 8192))
                 if before_answer is not None:
