@@ -453,28 +453,51 @@ fn common(root: &Package, next: &Package, rollback: bool) -> bool {
         )
 }
 
-fn lock_daemon(path: &Path, runtime: &File) -> io::Result<File> {
+// A concurrent fork may keep a duplicate descriptor until exec. Closing only
+// our copy would leave the next review or apply blocked by our own lock.
+struct HandoffLock<T: std::borrow::Borrow<File>>(T);
+
+impl<T: std::borrow::Borrow<File>> Drop for HandoffLock<T> {
+    fn drop(&mut self) {
+        let _ = self.0.borrow().unlock();
+    }
+}
+
+fn lock_daemon(path: &Path, runtime: &File) -> io::Result<HandoffLock<File>> {
     if !install::private(&path.join("daemon.lock"), false) {
         return Err(invalid());
     }
     let daemon = skills::open_at(runtime, c"daemon.lock", libc::O_RDONLY, 0)?;
     daemon.try_lock()?;
-    Ok(daemon)
+    Ok(HandoffLock(daemon))
 }
 
-fn review_owner(
+struct ReviewedOwner<'a> {
+    endpoint: Option<[u64; 4]>,
+    _runtime_lease: Option<HandoffLock<&'a File>>,
+}
+
+fn review_owner<'a>(
     path: &Path,
-    runtime: &File,
+    runtime: &'a File,
     registered: Option<&launch::Registration>,
     jobs: &impl launch::Scheduler,
-) -> io::Result<Option<[u64; 4]>> {
+) -> io::Result<ReviewedOwner<'a>> {
     let owner = launch::runtime_owner(path, registered, jobs)?;
-    if owner.is_none() {
-        runtime.try_lock()?;
-        let _daemon = lock_daemon(path, runtime)?;
-        stopped(path)?;
+    if owner.is_some() {
+        return Ok(ReviewedOwner {
+            endpoint: owner,
+            _runtime_lease: None,
+        });
     }
-    Ok(owner)
+    runtime.try_lock()?;
+    let lease = HandoffLock(runtime);
+    let _daemon = lock_daemon(path, runtime)?;
+    stopped(path)?;
+    Ok(ReviewedOwner {
+        endpoint: None,
+        _runtime_lease: Some(lease),
+    })
 }
 
 fn review(
@@ -519,20 +542,20 @@ fn review(
             return Err(invalid());
         }
         let registered = jobs.inspect(&profile.home, &[&change.old.daemon, &change.new.daemon])?;
-        let owner = review_owner(&paths.runtime, &runtime_file, registered.as_ref(), jobs)?;
+        let reviewed = review_owner(&paths.runtime, &runtime_file, registered.as_ref(), jobs)?;
         change.launcher.validate(profile, storage.as_ref())?;
         change.skills.validate(profile, storage.as_ref())?;
         return Ok(Review {
             change,
             registered,
-            owner,
+            owner: reviewed.endpoint,
             registry: observed_registry,
             registry_revision,
         });
     }
     let old = verify(&current)?;
     let registered = jobs.inspect(&profile.home, &[&old.daemon])?;
-    let owner = review_owner(&paths.runtime, &runtime_file, registered.as_ref(), jobs)?;
+    let reviewed = review_owner(&paths.runtime, &runtime_file, registered.as_ref(), jobs)?;
     let new = match candidate {
         Some(daemon) => verify(daemon)?,
         None => {
@@ -578,7 +601,7 @@ fn review(
     Ok(Review {
         change,
         registered,
-        owner,
+        owner: reviewed.endpoint,
         registry: observed_registry,
         registry_revision,
     })
@@ -650,7 +673,7 @@ fn apply(
         registry_revision: _,
     } = approved;
     let bindings = profile.storage(true)?.ok_or_else(invalid)?;
-    let _bindings = skills::lock(&bindings)?;
+    let _bindings = HandoffLock(skills::lock(&bindings)?);
     let binding_store = Pin::from(&bindings.metadata()?);
     let (base_pin, base) = opened(profile, &paths.base)?;
     let (runtime_pin, runtime) = opened(profile, &paths.runtime)?;
@@ -703,10 +726,12 @@ fn apply(
     let runner = meshed_core::acquire_lock(&paths.state.join("runner.lock"))
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("runner exclusion is retained or busy"))?;
+    let mut _runtime_lease = None;
     let idle_lease = if approved_owner.is_none() {
         // An idle registration has no process to authenticate. Keep the
         // runtime exclusive while disarming it and publishing the replacement.
         runtime.try_lock()?;
+        _runtime_lease = Some(HandoffLock(&runtime));
         Some(lock_daemon(&paths.runtime, &runtime)?)
     } else {
         None
@@ -753,7 +778,10 @@ fn apply(
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match runtime.try_lock() {
-                Ok(()) => break,
+                Ok(()) => {
+                    _runtime_lease = Some(HandoffLock(&runtime));
+                    break;
+                }
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -1396,6 +1424,23 @@ mod tests {
         ] {
             assert_eq!(report.data["capabilities"][key], false);
         }
+    }
+
+    #[test]
+    fn handoff_releases_locks_even_if_another_process_inherited_the_descriptors() {
+        let (_dir, _profile, paths, _old, _new) = fixture();
+        let runtime = File::open(&paths.runtime).unwrap();
+        let daemon = lock_daemon(&paths.runtime, &runtime).unwrap();
+        let _inherited_daemon = daemon.0.try_clone().unwrap();
+        drop(daemon);
+        lock_daemon(&paths.runtime, &runtime).unwrap();
+        let jobs = Jobs::default();
+        let _inherited_runtime = runtime.try_clone().unwrap();
+        let lease = review_owner(&paths.runtime, &runtime, None, &jobs).unwrap();
+        let next = File::open(&paths.runtime).unwrap();
+        assert!(next.try_lock().is_err());
+        drop(lease);
+        next.try_lock().unwrap();
     }
 
     #[test]

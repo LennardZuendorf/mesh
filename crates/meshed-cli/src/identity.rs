@@ -241,7 +241,9 @@ pub(crate) fn run(command: Identity) -> u8 {
         .and_then(|runtime| runtime.block_on(request(action, &input, mutation, import_fd)));
     match result {
         Ok(mut data) => {
-            let human = human(&data);
+            let Ok(human) = human(&data) else {
+                return Failure::protocol().report(input.json);
+            };
             revisions(&mut data);
             write_record(
                 &mut stdout().lock(),
@@ -263,24 +265,44 @@ pub(crate) fn run(command: Identity) -> u8 {
     }
 }
 
-fn human(data: &Value) -> String {
+// Render only the public pins required for consent. Never format the raw account object.
+fn public_pins(profile: &Value) -> Result<(u64, u64, String), Failure> {
+    let meshed_protocol::backup::Account::Github {
+        user_id,
+        owner_id,
+        login,
+        ..
+    } = serde_json::from_value(profile["account"].clone()).map_err(|_| Failure::protocol())?
+    else {
+        return Err(Failure::protocol());
+    };
+    if login.is_empty() || login.chars().any(char::is_control) {
+        return Err(Failure::protocol());
+    }
+    Ok((user_id, owner_id, login))
+}
+
+fn human(data: &Value) -> Result<String, Failure> {
     let revision = data["revision"].as_u64().unwrap_or_default();
     if let Some(login) = data["login"].as_str() {
         let host = data["host"].as_str().unwrap_or_default();
         let owner = data["owner"].as_str().unwrap_or_default();
-        return match data["preview"].as_str() {
+        return Ok(match data["preview"].as_str() {
             Some(preview) => {
                 let profile = &data["setup"];
-                let account = &profile["account"]["github"];
+                let (user_id, owner_id, reviewed_login) = public_pins(profile)?;
+                if reviewed_login != login {
+                    return Err(Failure::protocol());
+                }
                 let grant = &profile["transport"]["isolated"]["grant"];
                 let profile_id = profile["profile_id"].as_str().unwrap_or_default();
                 format!(
                     "Review private gh sign-in as {login} at {host} for {owner}\nProfile {profile_id} · GitHub account ID {} · owner ID {}\nCredential generation {} · repository creation {}\nIssue a dedicated token for Mesh with the intended repository scope. To save it, repeat with --confirm {preview}, --revision {revision}, --key and --import-fd for the selected protected file.",
-                    account["user_id"], account["owner_id"], grant["generation"], grant["create"],
+                    user_id, owner_id, grant["generation"], grant["create"],
                 )
             }
             None => format!("Saved private gh credential for {login} at {host} for {owner}"),
-        };
+        });
     }
     let registration = data["registration"].as_str().unwrap_or_default();
     if let Some(preview) = data["preview"].as_str() {
@@ -298,14 +320,14 @@ fn human(data: &Value) -> String {
         let profile = &setup["profile"];
         let grant = &profile["transport"]["isolated"]["grant"];
         let app = &grant["api"]["app"];
-        let account = &profile["account"]["github"];
+        let (user_id, owner_id, login) = public_pins(profile)?;
         let scope = format!(
             "Repository ID {} · owner {} (ID {})\nGitHub account {} (ID {}) · generation {}\nGitHub App {} · installation {} · repository creation {}\nSSH scope {}",
             setup["repository_id"],
             profile["owner"],
-            account["owner_id"],
-            account["login"],
-            account["user_id"],
+            owner_id,
+            login,
+            user_id,
             grant["generation"],
             app["app_id"],
             app["installation_id"],
@@ -314,20 +336,22 @@ fn human(data: &Value) -> String {
         );
         if data["stage"] == "verify_preview" {
             let key = data["identity"]["fingerprint"].as_str().unwrap_or_default();
-            return format!(
+            return Ok(format!(
                 "Verify SSH read access to {url} at {branch}\nHost {host} ({fingerprint})\n{scope}\nKey {key}\nRun the verification preview with --json and save its data.setup as ssh-verify.json. Use --file ssh-verify.json with --confirm and --revision from that same JSON response and a new --key. This review has preview {preview} and revision {revision}."
-            );
+            ));
         }
         let (action, _) = ssh_preparation(setup);
-        return format!(
+        return Ok(format!(
             "{action}\nStage a dedicated SSH key for {url} at {branch}\nHost {host} ({fingerprint})\n{scope}\n{registration}\nRepeat with --confirm {preview}, --revision {revision} and --key to prepare."
-        );
+        ));
     }
     let identity = &data["identity"];
     let fingerprint = identity["fingerprint"].as_str().unwrap_or_default();
     if let Some(tip) = data["tip"].as_str() {
         let branch = data["branch"].as_str().unwrap_or_default();
-        return format!("Read verified for {branch} at {tip}\nKey {fingerprint}\nWrite unverified");
+        return Ok(format!(
+            "Read verified for {branch} at {tip}\nKey {fingerprint}\nWrite unverified"
+        ));
     }
     let key = identity["public_key"].as_str().unwrap_or_default();
     let url = identity["setup"]["location"]["url"]
@@ -336,9 +360,9 @@ fn human(data: &Value) -> String {
     let files = &identity["setup"]["profile"]["transport"]["isolated"]["grant"]["git"]["ssh"];
     let key_id = files["key_id"].as_str().unwrap_or_default();
     let host_key = files["host_key"].as_str().unwrap_or_default();
-    format!(
+    Ok(format!(
         "Repository {url}\nPublic key {key}\nPublic key fingerprint {fingerprint}\nKey file SHA-256 (--key-id) {key_id}\nKnown hosts file SHA-256 (--host-key) {host_key}\n{registration}"
-    )
+    ))
 }
 
 fn protected_file(action: &str, path: &str) -> Result<File, Failure> {
@@ -389,7 +413,7 @@ pub(crate) async fn guided_ssh(
         request("ssh-public", &input, Mutation::default(), None).await?
     } else {
         let preview = request("ssh-prepare", &input, Mutation::default(), None).await?;
-        eprintln!("{}", human(&preview));
+        eprintln!("{}", human(&preview)?);
         let (question, import) = ssh_preparation(&preview["setup"]);
         if !crate::setup::confirm(&question)? {
             return Ok(None);
@@ -410,12 +434,12 @@ pub(crate) async fn guided_ssh(
         )
         .await?
     };
-    eprintln!("{}", human(&identity));
+    eprintln!("{}", human(&identity)?);
     let preview = request("ssh-verify", &input, Mutation::default(), None).await?;
     if preview["identity"] != identity["identity"] {
         return Err(blocked("ssh-verify", BackupError::Stale));
     }
-    eprintln!("{}", human(&preview));
+    eprintln!("{}", human(&preview)?);
     if !crate::setup::confirm(
         "Registered the displayed public key and ready to verify this exact branch?",
     )? {
@@ -425,7 +449,7 @@ pub(crate) async fn guided_ssh(
     if verified["identity"] != identity["identity"] || verified["tip"].as_str().is_none() {
         return Err(blocked("ssh-verify", BackupError::Stale));
     }
-    eprintln!("{}", human(&verified));
+    eprintln!("{}", human(&verified)?);
     Ok(Some(verified["identity"]["setup"]["profile"].clone()))
 }
 
@@ -437,7 +461,7 @@ pub(crate) async fn guided_gh(state: PathBuf, file: PathBuf) -> Result<Option<Va
         json: false,
     };
     let preview = request(GH_LOGIN, &input, Mutation::default(), None).await?;
-    eprintln!("{}", human(&preview));
+    eprintln!("{}", human(&preview)?);
     if !crate::setup::confirm("Verify and save a dedicated credential for this identity?")? {
         return Ok(None);
     }
@@ -456,7 +480,7 @@ pub(crate) async fn guided_gh(state: PathBuf, file: PathBuf) -> Result<Option<Va
     if profile != &preview["setup"] {
         return Err(blocked(GH_LOGIN, BackupError::Stale));
     }
-    eprintln!("{}", human(&result));
+    eprintln!("{}", human(&result)?);
     Ok(Some(profile.clone()))
 }
 
@@ -650,7 +674,7 @@ fn ssh_preview_discloses_the_separate_app_and_account_without_private_material()
                 "api":{"app":{"app_id":52,"installation_id":96,"signer_id":"not-for-display"}}}}}}
     });
     for stage in ["preview", "verify_preview"] {
-        let rendered = human(&json!({"preview":"abc","setup":setup,"stage":stage}));
+        let rendered = human(&json!({"preview":"abc","setup":setup,"stage":stage})).unwrap();
         for expected in [
             "Repository ID 45",
             "acme",
@@ -692,12 +716,12 @@ fn guided_ssh_import_requires_an_explicit_pin_and_protected_selection() {
 fn private_gh_preview_discloses_each_reviewed_scope_field() {
     let profile = json!({
         "profile_id": "copy-a",
-        "account": {"github": {"user_id": 9_007_199_254_740_993_u64, "owner_id": 87}},
+        "account": {"github": {"user_id": 9_007_199_254_740_993_u64, "owner_id": 87, "login": "test-user"}},
         "transport": {"isolated": {"grant": {"generation": 3, "create": false}}},
     });
     let preview = json!({"preview": "approved-scope", "revision": 9, "host": "fixture.ghe.com",
         "owner": "team", "login": "test-user", "setup": profile});
-    let first = human(&preview);
+    let first = human(&preview).unwrap();
     for (field, changed, expected) in [
         ("/setup/profile_id", json!("copy-b"), "Profile copy-b"),
         ("/setup/account/github/user_id", json!(90), "account ID 90"),
@@ -715,9 +739,33 @@ fn private_gh_preview_discloses_each_reviewed_scope_field() {
     ] {
         let mut next = preview.clone();
         *next.pointer_mut(field).unwrap() = changed;
-        let rendered = human(&next);
+        let rendered = human(&next).unwrap();
         assert_ne!(first, rendered);
         assert!(rendered.contains(expected), "{rendered}");
     }
     assert!(first.contains("account ID 9007199254740993"), "{first}");
+}
+
+#[test]
+fn preview_rejects_non_numeric_pins_and_control_characters_and_omits_context() {
+    let mut preview = json!({"preview":"abc","setup":{"profile":{"account":{"github":{
+        "user_id": 42,"owner_id": 12,"login":"example","context":"hidden-context"
+    }}}}});
+    assert!(!human(&preview).unwrap().contains("hidden-context"));
+    let fields = "/setup/profile/account/github";
+    preview.pointer_mut(fields).unwrap()["user_id"] = json!({"private":"not for display"});
+    assert!(human(&preview).is_err());
+    preview.pointer_mut(fields).unwrap()["user_id"] = json!(42);
+    preview.pointer_mut(fields).unwrap()["login"] = json!("example\nforged");
+    assert!(human(&preview).is_err());
+    preview["setup"]["profile"]["account"] = json!({"generic":{"name":"private-name"}});
+    assert_eq!(human(&preview).unwrap_err().code, "protocol");
+}
+
+#[test]
+fn private_gh_preview_rejects_a_login_different_from_the_reviewed_profile() {
+    let preview = json!({"preview":"abc","login":"other","setup":{
+        "account":{"github":{"user_id":42,"owner_id":12,"login":"reviewed"}}
+    }});
+    assert_eq!(human(&preview).unwrap_err().code, "protocol");
 }

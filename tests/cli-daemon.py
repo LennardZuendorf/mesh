@@ -198,10 +198,24 @@ def guided_installation(f):
         f.git(f.root, "init", "--bare", "-b", "main", remote)
         (f.root / remote).chmod(0o700)
     master, slave = pty.openpty()
+    transcript = bytearray()
+
+    def finish(process, start):
+        # The wizard can spend ten seconds draining its daemon before it
+        # fingerprints both binaries again. Keep reading the PTY throughout.
+        deadline = time.monotonic() + 45
+        while process.poll() is None:
+            if time.monotonic() >= deadline:
+                raise AssertionError(("installer did not exit", transcript[start:][-2048:]))
+            if select.select([master], [], [], 0.1)[0]:
+                transcript.extend(os.read(master, 8192))
+        while select.select([master], [], [], 0)[0]:
+            transcript.extend(os.read(master, 8192))
+        return process.returncode
+
     try:
         with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
                               stderr=slave, start_new_session=True, **f.options) as child:
-            transcript = bytearray()
             def reply(prompt, answer, before_answer=None):
                 start = len(transcript)
                 deadline = time.monotonic() + 20
@@ -259,7 +273,7 @@ def guided_installation(f):
                 reply(b"agent skill installation", b"n")
                 if os.uname().sysname == "Darwin":
                     reply(b"optional login startup", b"n")
-                assert child.wait(timeout=15) == 0, transcript
+                assert finish(child, 0) == 0, transcript
             finally:
                 if child.poll() is None:
                     child.terminate()
@@ -269,9 +283,7 @@ def guided_installation(f):
         assert installed["inventory"]["configured"]["active"]
 
         def check_finished(process, start, *, exit_code=0, forbidden=()):
-            exit_status = process.wait(timeout=10)
-            while select.select([master], [], [], 0)[0]:
-                transcript.extend(os.read(master, 8192))
+            exit_status = finish(process, start)
             output = transcript[start:]
             assert exit_status == exit_code, output
             for prompt in (*forbidden, b"optional mesh launcher", b"agent skill installation",
@@ -321,6 +333,17 @@ def guided_installation(f):
             journal.write_bytes(invalid_journal)
             journal.chmod(0o600)
 
+        def invalidate_after_rescan():
+            # The first prompt can precede the startup scan. Wait for the
+            # fresh edit on both copies before testing journal reinspection.
+            def delivered():
+                refs = [(f.root / repo / "refs/heads/main").read_bytes().strip()
+                        for repo in ("primary.git", "copy.git")]
+                return refs[0] == refs[1] and refs[0] != tip
+
+            until(delivered, seconds=60)
+            invalidate_journal()
+
         for foreground in (False, True):
             start = len(transcript)
             with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
@@ -328,9 +351,10 @@ def guided_installation(f):
                 try:
                     reply(b"Start this local session", b"y")
                     if foreground:
+                        (folder / "test.txt").write_bytes(b"second copy\n")
                         reply(b"Choose [", b"done")
                         reply(b"Approve this foreground writer", b"y")
-                        reply(b"Check each copy", b"stop", invalidate_journal)
+                        reply(b"Check each copy", b"stop", invalidate_after_rescan)
                     else:
                         reply(b"Choose [", b"done", invalidate_journal)
                     forbidden = () if foreground else (b"Approve this foreground writer",)

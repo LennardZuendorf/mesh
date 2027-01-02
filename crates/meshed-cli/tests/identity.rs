@@ -136,7 +136,7 @@ fn setup(key_id: &str, host_key: &str) -> Value {
     json!({
         "profile": {
             "profile_id": LARGE.to_string(), "revision": LARGE,
-            "account": {"github": {"user_id": LARGE + 1, "owner_id": LARGE + 2}},
+            "account": {"github": {"user_id": LARGE + 1, "owner_id": LARGE + 2, "login": "fixture"}},
             "transport": {"isolated": {"grant": {
                 "api": {"app": {"app_id": LARGE + 3, "installation_id": LARGE + 4}},
                 "git": {"ssh": {"key_id": key_id, "host_key": host_key}}
