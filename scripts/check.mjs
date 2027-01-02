@@ -90,7 +90,7 @@ export const jobs = {
   // The only CI test job. It also covers code behind cfg(target_os = "macos") and the
   // LaunchAgent cases that need plutil.
   'test-macos'(plan) {
-    if (plan.rust) clippy();
+    if (plan.rust) { buildPanel(); clippy(); }
     jobs.test(plan);
   },
 
