@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-cli"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-client"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "libc",
  "meshed-config",
@@ -2137,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-config"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "url",
@@ -2145,7 +2145,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-core"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "libc",
  "meshed-config",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-daemon"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-menu-bar"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "block2",
  "libc",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "meshed-protocol"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
