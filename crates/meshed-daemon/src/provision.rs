@@ -343,7 +343,10 @@ impl Provisioner {
     }
 }
 
-fn check_readers(b: &Binding, access: &crate::provider::Access) -> Result<(), BackupError> {
+pub(crate) fn check_readers(
+    b: &Binding,
+    access: &crate::provider::Access,
+) -> Result<(), BackupError> {
     // Missing storage has no collaborator list yet. After creation we may
     // learn that the list is complete, but never silently add new readers.
     if access.readers.iter().any(|r| !b.access.readers.contains(r)) {

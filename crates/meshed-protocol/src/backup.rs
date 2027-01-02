@@ -78,9 +78,39 @@ pub struct Profile {
 
 pub const GITHUB_FILE_LIMIT: u64 = 100 * 1024 * 1024;
 
+/// Only canonical GitHub Cloud names may select a managed API authority.
+/// Do not reinterpret a generic Git profile as a GitHub installation.
+pub fn github_host(host: &str) -> bool {
+    host == "github.com"
+        || host.strip_suffix(".ghe.com").is_some_and(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 impl Profile {
+    pub fn github_ssh_login(&self) -> &str {
+        // Preserve the exact login of version 1 agent-backed profiles.
+        // Tenant-specific logins belong to explicitly isolated GitHub grants.
+        if matches!(self.transport, Transport::Isolated { .. })
+            && matches!(self.account, Account::Github { .. })
+        {
+            self.host.strip_suffix(".ghe.com").unwrap_or("git")
+        } else {
+            "git"
+        }
+    }
+
     pub fn effective_byte_limit(&self) -> u64 {
-        if self.host.eq_ignore_ascii_case("github.com") {
+        if self.host.eq_ignore_ascii_case("github.com")
+            || (matches!(self.transport, Transport::Isolated { .. })
+                && matches!(self.account, Account::Github { .. })
+                && github_host(&self.host))
+        {
             self.byte_limit.min(GITHUB_FILE_LIMIT)
         } else {
             self.byte_limit

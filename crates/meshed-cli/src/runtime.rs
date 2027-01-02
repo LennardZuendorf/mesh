@@ -32,7 +32,7 @@ fn private(meta: &Metadata, owner: u32, mode: u32) -> bool {
     meta.uid() == owner && meta.mode() & 0o7777 == mode
 }
 
-fn credential(path: &Path) -> Result<SecretBytes, RuntimeError> {
+fn credential(path: &Path, name: &std::ffi::CStr) -> Result<SecretBytes, RuntimeError> {
     let owner = unsafe { libc::geteuid() };
     if !path.is_absolute() {
         return Err(RuntimeError::Unsafe);
@@ -59,7 +59,7 @@ fn credential(path: &Path) -> Result<SecretBytes, RuntimeError> {
     let fd = unsafe {
         libc::openat(
             dir.as_raw_fd(),
-            c"admin.credential".as_ptr(),
+            name.as_ptr(),
             libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         )
     };
@@ -91,7 +91,14 @@ fn credential(path: &Path) -> Result<SecretBytes, RuntimeError> {
 }
 
 pub async fn connect_runtime(path: &Path) -> Result<DaemonClient, RuntimeError> {
-    let secret = credential(path)?;
+    let secret = credential(path, c"admin.credential")?;
+    DaemonClient::connect(&path.join("daemon.sock"), secret)
+        .await
+        .map_err(RuntimeError::Client)
+}
+
+pub async fn connect_observer(path: &Path) -> Result<DaemonClient, RuntimeError> {
+    let secret = credential(path, c"observer.credential")?;
     DaemonClient::connect(&path.join("daemon.sock"), secret)
         .await
         .map_err(RuntimeError::Client)

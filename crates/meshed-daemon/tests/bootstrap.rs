@@ -747,3 +747,19 @@ async fn sigterm_holds_runtime_exclusion_until_blocked_sync_drains() {
     .expect("restart did not stop");
     assert!(status.success());
 }
+
+#[test]
+fn help_needs_no_runtime_and_never_initializes() {
+    let dir = common::short_tempdir();
+    for flag in ["--help", "-h"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_meshed-daemon"))
+            .arg(flag)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(!output.stdout.is_empty());
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+    }
+}

@@ -36,6 +36,8 @@ pub struct RepositoryView {
     pub enabled_count: usize,
     pub oldest_verified_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_delivered_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupView>,
     pub destinations: Vec<DestinationView>,
 }
@@ -74,6 +76,8 @@ pub struct DestinationView {
     pub reason: Option<&'static str>,
     pub has_verification: bool,
     pub verified_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivered_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_verified_version: Option<String>,
 }
@@ -281,6 +285,7 @@ impl StatusProjector {
                                 reason: reason(d),
                                 has_verification: has_verification(d),
                                 verified_at_ms: verified(d),
+                                delivered_at_ms: None,
                                 last_verified_version: r
                                     .backup
                                     .as_ref()
@@ -343,6 +348,7 @@ impl StatusProjector {
                         default_open: attention(r),
                         enabled_count,
                         oldest_verified_at_ms,
+                        oldest_delivered_at_ms: None,
                         destinations,
                     });
                 }

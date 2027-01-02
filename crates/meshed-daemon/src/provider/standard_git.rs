@@ -2,7 +2,11 @@
 use super::*;
 use std::io::{IsTerminal, Read, Write};
 
-fn helper() -> Result<PathBuf, BackupError> {
+fn helper(_provider: &Provider) -> Result<PathBuf, BackupError> {
+    #[cfg(test)]
+    if let Some(dir) = &_provider.test_tools {
+        return Ok(dir.join("mesh-identity"));
+    }
     let exe = std::env::current_exe().map_err(|_| BackupError::Unavailable)?;
     let helper = exe.with_file_name("mesh-identity");
     let meta = helper
@@ -42,7 +46,11 @@ pub(super) fn policy(
             env.push(("GIT_ALLOW_PROTOCOL".into(), "ssh".into()));
         }
         GitIdentity::Https { .. } | GitIdentity::GithubHttps => {
-            let exe = shell_quote(&helper()?)?;
+            #[cfg(test)]
+            if let Some(dir) = &provider.test_tools {
+                env.push(("GIT_EXEC_PATH".into(), dir.into()));
+            }
+            let exe = shell_quote(&helper(provider)?)?;
             let scope = serde_json::to_string(&(p, location)).map_err(|_| BackupError::Invalid)?;
             env.push(("MESH_GIT_SCOPE".into(), scope.into()));
             env.push((

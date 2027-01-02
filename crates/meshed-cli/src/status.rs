@@ -239,7 +239,7 @@ fn rows(
             5,
             "repository_not_found",
             "No registered repository has that ID.",
-            "Use mesh repo list with the same runtime.",
+            "Use mesh repo list --runtime \"$RUNTIME\".",
         ));
     }
     ordered.sort_by_key(|r| match r.state {
@@ -304,7 +304,7 @@ fn rows(
                         | meshed_protocol::backup::SyncStatus::Pending
                 ) {
                     details.push(format!(
-                        "  Inspect changes · mesh sync review {}",
+                        "  Inspect changes · mesh sync review {} --runtime \"$RUNTIME\"",
                         r.repository_id.0
                     ));
                 }
@@ -325,7 +325,7 @@ fn rows(
             {
                 let command = if b.sync.is_some() { "sync" } else { "backup" };
                 details.push(format!(
-                    "  View files · mesh {command} issues {}",
+                    "  View files · mesh {command} issues {} --runtime \"$RUNTIME\"",
                     r.repository_id.0
                 ));
             }
@@ -528,6 +528,7 @@ mod tests {
         };
         let review = render(&data);
         assert!(review.contains("Review incoming deletions"), "{review}");
+        assert!(review.contains(r#"mesh sync review notes --runtime "$RUNTIME""#));
         assert!(!review.contains("Local changes pending"), "{review}");
         assert!(review.contains("Remote file access off"), "{review}");
         let entry = &mut data["repositories"][0];
@@ -569,7 +570,11 @@ mod tests {
         assert!(row["version"].is_null());
         assert_eq!(row["pending_save"]["saved_at"], 200);
         assert!(first.human.contains("3 excluded"));
-        assert!(first.human.contains("mesh sync issues notes"));
+        assert!(
+            first
+                .human
+                .contains(r#"mesh sync issues notes --runtime "$RUNTIME""#)
+        );
         data["repositories"][0]["backup"]["commit"] = json!("d".repeat(40));
         let next = render(&data);
         assert!(

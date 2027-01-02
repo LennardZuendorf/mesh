@@ -47,3 +47,38 @@ async fn guided_answers_build_a_preview_and_can_cancel_before_login() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn guided_ssh_preserves_api_authority_and_transport_pins() {
+    let key = "a".repeat(64);
+    let hosts = "b".repeat(64);
+    let mut answers = ["acme", "ssh", &key, &hosts, "17", "18", &key, "no"].into_iter();
+    let wizard = Cli::parse_from(["setup", "archive", "--host", "example.ghe.com"])
+        .setup
+        .guided(|_| answers.next().map(String::from).ok_or("cancelled"))
+        .unwrap();
+    let CommandV1::Backup(BackupCommand::Preview(Change::Profile(profile))) =
+        wizard.command(&mut None).await.unwrap()
+    else {
+        panic!()
+    };
+    drop(answers);
+    assert_eq!(profile.host, "example.ghe.com");
+    let Transport::Isolated { grant } = profile.transport else {
+        panic!()
+    };
+    assert_eq!(
+        grant.git,
+        GitIdentity::Ssh {
+            key_id: key,
+            host_key: hosts
+        }
+    );
+    assert!(matches!(
+        grant.api,
+        Some(GithubAuthority::App {
+            installation_id: 18,
+            ..
+        })
+    ));
+}

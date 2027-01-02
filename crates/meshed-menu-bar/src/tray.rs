@@ -125,6 +125,22 @@ fn install_wake(sender: mpsc::Sender<u64>) {
     };
     WAKE.with(|slot| *slot.borrow_mut() = Some(Observer { center, observer }));
 }
+fn feed_settings(runtime: &std::path::Path, explicit: bool) -> FeedSettings {
+    use meshed_client::StatusRole;
+    let role = if explicit {
+        StatusRole::for_explicit_runtime(runtime)
+    } else {
+        StatusRole::Observer
+    };
+    FeedSettings {
+        socket: runtime.join("daemon.sock"),
+        credential: runtime.join(match role {
+            StatusRole::Observer => "observer.credential",
+            StatusRole::LegacyAdmin => "admin.credential",
+        }),
+    }
+}
+
 fn runtime_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
     resolve_runtime(
         std::env::args_os().skip(1).collect(),
@@ -147,7 +163,15 @@ fn resolve_runtime(
                 Ok(path)
             }
             None => {
-                Ok(PathBuf::from(home.ok_or("HOME is unavailable")?).join(".local/state/meshed"))
+                let home = PathBuf::from(home.ok_or("HOME is unavailable")?);
+                let current = home.join(".local/share/mesh/runtime");
+                match current.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        Ok(home.join(".local/state/meshed"))
+                    }
+                    Err(e) => Err(e.into()),
+                    Ok(_) => Ok(current),
+                }
             }
         },
         [flag, path] if flag == "--runtime" => Ok(path.into()),
@@ -340,6 +364,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let preview_runtime = std::env::var_os("MESH_MENU_BAR_PREVIEW_RUNTIME").map(PathBuf::from);
         let preview_registry =
             std::env::var_os("MESH_MENU_BAR_PREVIEW_REGISTRY").map(PathBuf::from);
+        let explicit = std::env::args_os().len() > 1 || preview_runtime.is_some();
         let config = PreviewConfig::from_launch(
             &runtime,
             preview_runtime.as_deref(),
@@ -348,10 +373,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if config.availability() != ConfigAvailability::Hidden {
             runtime = preview_runtime.expect("visible config has paired runtime");
         }
-        let settings = FeedSettings {
-            socket: runtime.join("daemon.sock"),
-            credential: runtime.join("admin.credential"),
-        };
+        let settings = feed_settings(&runtime, explicit);
         (Source::Daemon(settings), config)
     };
     let cancel = CancellationToken::new();
@@ -624,6 +646,35 @@ mod runtime_tests {
         let path = std::path::Path::new("/tmp/config space #?%.toml");
         let url = NSURL::from_file_path(path).unwrap();
         assert_eq!(url.to_file_path().unwrap(), path);
+    }
+
+    #[test]
+    fn default_runtime_prefers_mesh_init_and_never_uses_admin() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = home.path().join(".local/share/mesh/runtime");
+        let old = home.path().join(".local/state/meshed");
+        std::fs::create_dir_all(&old).unwrap();
+        let default_path = || resolve_runtime(vec![], None, Some(home.path().into())).unwrap();
+        assert_eq!(default_path(), old);
+        std::fs::write(old.join("admin.credential"), [0; 32]).unwrap();
+        assert_eq!(
+            feed_settings(&old, false).credential,
+            old.join("observer.credential")
+        );
+        assert_eq!(
+            feed_settings(&old, true).credential,
+            old.join("admin.credential")
+        );
+        std::fs::create_dir_all(&runtime).unwrap();
+        assert_eq!(default_path(), runtime);
+        std::fs::write(runtime.join("admin.credential"), [0; 32]).unwrap();
+        let observer = runtime.join("observer.credential");
+        std::fs::write(&observer, [1; 32]).unwrap();
+        let pinned = feed_settings(&runtime, true);
+        std::fs::remove_file(&observer).unwrap();
+        assert_eq!(pinned.credential, observer);
+        std::os::unix::fs::symlink("missing", &observer).unwrap();
+        assert_eq!(feed_settings(&runtime, true).credential, observer);
     }
 
     #[test]

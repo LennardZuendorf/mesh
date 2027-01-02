@@ -474,30 +474,45 @@ async fn cycle<R: GitRunner>(
         ]);
         match g.checked(&a, None, &[]).await {
             Ok(_) => {
+                if let Some(callback) = phase.as_mut() {
+                    callback(TargetPhase::Verifying);
+                }
+                let mut a = args(&["ls-remote", "--refs", "--"]);
+                a.extend([transport.into(), target.target_ref.clone().into()]);
+                let verified = g
+                    .checked(&a, None, &[])
+                    .await
+                    .ok()
+                    .and_then(|out| exact_advertised_oid(&out, &target.target_ref).ok())
+                    .is_some_and(|sha| sha == current);
                 if let Some((_, report)) = ordered.as_mut() {
-                    if let Some(callback) = phase.as_mut() {
-                        callback(TargetPhase::Verifying);
-                    }
-                    let mut a = args(&["ls-remote", "--refs", "--"]);
-                    a.extend([transport.into(), target.target_ref.clone().into()]);
-                    let verified = g
-                        .checked(&a, None, &[])
-                        .await
-                        .ok()
-                        .and_then(|out| exact_advertised_oid(&out, &target.target_ref).ok())
-                        .is_some_and(|sha| sha == current);
                     report.targets[index].delivery = if verified {
                         Delivery::Verified {
                             sha: current.clone(),
                         }
                     } else {
-                        ok = false;
                         Delivery::Failed {
                             reason: DeliveryFailure::VerificationFailed,
                         }
                     };
                 }
-                line(file, o.emit, &format!("{}: {name} OK {current}", r.id))?
+                if verified {
+                    line(
+                        file,
+                        o.emit,
+                        &format!("{}: {name} OK {current} verified", r.id),
+                    )?;
+                } else {
+                    ok = false;
+                    line(
+                        file,
+                        o.emit,
+                        &format!(
+                            "{}: {name} FAILED: push accepted, verification failed",
+                            r.id
+                        ),
+                    )?;
+                }
             }
             Err(e) => {
                 ok = false;

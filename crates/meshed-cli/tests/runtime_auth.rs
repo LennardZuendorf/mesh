@@ -126,3 +126,27 @@ async fn reconnect_reloads_credential_and_preserves_authentication_failure() {
     ));
     peer.await.unwrap();
 }
+
+#[tokio::test]
+async fn discovery_never_borrows_admin_when_observer_is_missing_or_invalid() {
+    let (_dir, path) = fixture();
+    let socket = UnixListener::bind(path.join("daemon.sock")).unwrap();
+    assert!(matches!(
+        runtime::connect_observer(&path).await,
+        Err(RuntimeError::Unavailable)
+    ));
+    symlink(
+        path.join("admin.credential"),
+        path.join("observer.credential"),
+    )
+    .unwrap();
+    assert!(matches!(
+        runtime::connect_observer(&path).await,
+        Err(RuntimeError::Unsafe)
+    ));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), socket.accept())
+            .await
+            .is_err()
+    );
+}

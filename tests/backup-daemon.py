@@ -107,7 +107,7 @@ class BackupFixture(Fixture):
         synced = self.git(self.work, "rev-parse", "HEAD")
         assert synced != old and self.git(self.work, "rev-parse", "HEAD^") == old
         for name, remote in self.remotes.items():
-            event = b" notes: " + name.encode() + b" OK " + synced
+            event = b" notes: " + name.encode() + b" OK " + synced + b" verified"
             assert sum(line.endswith(event) for line in result.stdout.splitlines()) == 1, result
             assert self.git(remote, "rev-parse", "refs/heads/main") == synced
             assert self.git(remote, "show", "main:tracked") == value.encode()

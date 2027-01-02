@@ -315,3 +315,27 @@ pub fn git_location(root: &Path) -> io::Result<Option<crate::source::GitLocation
     }
     Ok(Some(crate::source::GitLocation::new(git, common)))
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistingOwner {
+    PreviousRuntime,
+    LegacyJob,
+}
+
+/// An unreadable location cannot establish that the previous owner is absent.
+pub fn existing_owner(home: &Path) -> Option<ExistingOwner> {
+    let present = |p: &Path| {
+        !p.symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    let previous = home.join(".local/state/meshed");
+    if present(&previous.join("daemon.sock")) || present(&previous.join("admin.credential")) {
+        Some(ExistingOwner::PreviousRuntime)
+    } else if present(&home.join(".config/repo-sync/repos.json"))
+        || present(&home.join("Library/LaunchAgents/com.lennarddib.repo-sync.plist"))
+    {
+        Some(ExistingOwner::LegacyJob)
+    } else {
+        None
+    }
+}

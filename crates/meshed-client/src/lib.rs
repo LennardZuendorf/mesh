@@ -15,6 +15,30 @@ use tokio::{
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Select a status role once per session. A missing runtime or any other
+/// metadata error must never silently select an administrator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StatusRole {
+    Observer,
+    LegacyAdmin,
+}
+
+impl StatusRole {
+    pub fn for_explicit_runtime(path: &Path) -> Self {
+        if matches!(path.join("observer.credential").symlink_metadata(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            && path
+                .join("admin.credential")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        {
+            Self::LegacyAdmin
+        } else {
+            Self::Observer
+        }
+    }
+}
+
 /// A transport failure after dispatch cannot rule out admission of a mutation.
 /// A correlated rejection is returned in ResponseV1::result instead.
 #[derive(Debug)]

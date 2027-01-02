@@ -83,6 +83,22 @@ async fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let first = std::env::args_os().nth(1);
     let flag = first.as_deref().and_then(std::ffi::OsStr::to_str);
+    if args.len() == 1 && matches!(flag, Some("--help" | "-h")) {
+        println!(
+            "Usage: meshed-daemon --runtime DIR --registry FILE [MODE]
+  --init                      Initialize a new private runtime once and exit
+  --admin-state DIR           Admin mode without a writer
+  --writer-state DIR --writer-logs DIR --interval-seconds N
+                              Start a writer (1 to 86400 seconds)
+  --v1-config FILE | --no-v1  Enable folder sync with a writer and explicit ownership policy
+  --github-cli PATH           Trusted absolute gh executable for folder sync
+  --version                   Print the daemon version and exit
+
+Without a mode the daemon observes existing state. Use mesh init for a fresh local trial.
+Run mesh service preview to review a foreground writer before starting sync."
+        );
+        return Ok(());
+    }
     if args.len() == 1 && flag == Some("--version") {
         println!("meshed-daemon {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -180,7 +196,7 @@ async fn run() -> Result<(), String> {
                 logs.clone(),
                 v1_config,
             )
-            .map_err(|_| "invalid backup policy")?,
+            .map_err(|_| "invalid backup policy or conflicting writer ownership")?,
         )
     } else {
         None

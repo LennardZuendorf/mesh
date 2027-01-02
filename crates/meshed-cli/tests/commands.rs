@@ -56,7 +56,12 @@ fn discovery_is_local_and_each_action_has_an_example() {
         for option in ["--runtime", "--json"] {
             assert_eq!(help.contains(option), daemon, "{help}");
         }
-        assert_eq!(help.contains("--key"), *path == "repo pause", "{help}");
+        assert_eq!(
+            help.split_whitespace()
+                .any(|token| token.trim_start_matches('[') == "--key"),
+            *path == "repo pause",
+            "{help}"
+        );
         assert_eq!(help.contains("--wait"), *path == "repo pause", "{help}");
     }
     let pause = run("repo pause --help");
@@ -279,6 +284,16 @@ fn new_shell_completions_include_tui_and_nested_options() {
             0,
         );
         assert!(script.contains("tui") && script.contains("mesh"));
+        for word in [
+            "doctor",
+            "require-healthy",
+            "service",
+            "rollback",
+            "init",
+            "run",
+        ] {
+            assert!(script.contains(word), "{shell} omitted {word}");
+        }
         assert!(!script.contains("meshed") && !script.contains('\x1b'));
         if shell == "fish" {
             assert!(

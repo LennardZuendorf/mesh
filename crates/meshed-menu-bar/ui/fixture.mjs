@@ -2,9 +2,9 @@ export const title = "mesh"
 export const model = {
   scheduled: true, connected: true, aggregate: "Synchronized", attentionCount: 0,
   repositories: ["Brain", "Agents"].map(name => ({
-    name, key: name, state: "Synchronized", enabledCount: 2, oldestVerifiedAtMs: 1800000000000,
+    name, key: name, state: "Synchronized", enabledCount: 2, oldestVerifiedAtMs: 1800000000000, oldestDeliveredAtMs: 1800000000000,
     destinations: ["origin", "mirror"].map(key => ({
-      name: key, key, outcome: "Synchronized", enabled: true, verifiedAtMs: 1800000000000,
+      name: key, key, outcome: "Synchronized", enabled: true, verifiedAtMs: 1800000000000, deliveredAtMs: 1800000000000,
     })),
   })),
 }

@@ -608,3 +608,68 @@ async fn late_socket_collision_preserves_foreign_file_and_cleans_staging() {
             .any(|name| name.to_string_lossy().starts_with('.'))
     );
 }
+
+#[tokio::test]
+async fn observer_can_read_status_but_cannot_dispatch_other_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap().join("runtime");
+    drop(Runtime::create(&path).unwrap());
+    let runtime = Runtime::open(&path).unwrap();
+    let secret = std::fs::read(path.join("observer.credential")).unwrap();
+    assert_ne!(secret, std::fs::read(runtime.credential_path()).unwrap());
+    let socket = runtime.socket_path().to_owned();
+    let handler = Arc::new(TestHandler(AtomicUsize::new(0)));
+    let (shutdown, rx) = watch::channel(false);
+    let task = tokio::spawn({
+        let handler = handler.clone();
+        async move { runtime.serve(handler, rx).await.unwrap() }
+    });
+    let mut stream = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Ok(stream) = UnixStream::connect(&socket).await {
+                break stream;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    write_frame(
+        &mut stream,
+        &ClientFrameV1::Authenticate {
+            version: VERSION,
+            credential: SecretBytes(secret),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(read_frame::<_,ServerFrameV1>(&mut stream).await.unwrap(),ServerFrameV1::Authenticated{client_id} if client_id.0.starts_with("native-observer:"))
+    );
+    for (command, error) in [
+        (CommandV1::Status, ApiErrorV1::Internal),
+        (
+            CommandV1::GetOperation {
+                operation_id: meshed_protocol::OperationId("op".into()),
+            },
+            ApiErrorV1::Unauthorized,
+        ),
+    ] {
+        let request = RequestV1 {
+            version: VERSION,
+            request_id: RequestId("test".into()),
+            command,
+            idempotency_key: None,
+        };
+        write_frame(&mut stream, &ClientFrameV1::Request(request))
+            .await
+            .unwrap();
+        assert!(
+            matches!(read_frame::<_,ServerFrameV1>(&mut stream).await.unwrap(),ServerFrameV1::Response(r) if r.result==Err(error))
+        );
+    }
+    assert_eq!(handler.0.load(Ordering::SeqCst), 1);
+    drop(stream);
+    shutdown.send(true).unwrap();
+    task.await.unwrap();
+}

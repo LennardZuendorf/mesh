@@ -11,7 +11,7 @@ pub(super) fn validate(p: &Profile, grant: &Grant, discovery: bool) -> Result<()
     if grant.generation == 0 || !component(&p.profile_id.0) {
         return Err(BackupError::Invalid);
     }
-    let github = p.host == "github.com";
+    let github = github_host(&p.host) && matches!(p.account, Account::Github { .. });
     match (&p.account, &grant.api) {
         (Account::Generic { name }, None)
             if component(name)
@@ -36,7 +36,7 @@ pub(super) fn validate(p: &Profile, grant: &Grant, discovery: bool) -> Result<()
                 GithubAuthority::Container {
                     account_id,
                     session_id,
-                } if digest(session_id) => *account_id,
+                } if p.host == "github.com" && digest(session_id) => *account_id,
                 _ => return Err(BackupError::Invalid),
             };
             if principal == 0

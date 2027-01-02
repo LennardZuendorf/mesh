@@ -48,6 +48,16 @@ struct WorkerEpoch {
 fn blocked() -> io::Error {
     io::Error::other("source ownership could not be verified")
 }
+// Resolve the home from the reviewed job paths, independent of launchd's environment.
+fn check_managed_owner(state: &Path, v1: Option<&Path>) -> io::Result<()> {
+    if v1.is_none() && state.ends_with(".local/share/mesh/state") {
+        let home = state.ancestors().nth(4).ok_or_else(blocked)?;
+        if meshed_core::ownership::existing_owner(home).is_some() {
+            return Err(blocked());
+        }
+    }
+    Ok(())
+}
 fn held_dir(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
@@ -221,6 +231,7 @@ impl Ownership {
         logs: PathBuf,
         v1: Option<PathBuf>,
     ) -> io::Result<Self> {
+        check_managed_owner(&state, v1.as_deref())?;
         let mut private = vec![state.clone(), runtime, logs, registry.clone()];
         if let Some(path) = &v1 {
             private.push(path.clone());
@@ -251,6 +262,7 @@ impl Ownership {
     pub fn check_startup(&self) -> io::Result<()> {
         let _runner =
             meshed_core::acquire_lock(&self.state.join("runner.lock"))?.ok_or_else(blocked)?;
+        check_managed_owner(&self.state, self.v1.as_deref())?;
         if let Some(path) = &self.v1 {
             let bytes = read_regular_bounded(path, 1024 * 1024)?;
             let value: meshed_protocol::StrictValue =
@@ -322,6 +334,7 @@ impl Ownership {
     ) -> io::Result<()> {
         let conflicts =
             |path: &Path| overlaps(root, path) || common.is_some_and(|c| overlaps(c, path));
+        check_managed_owner(&self.state, self.v1.as_deref())?;
         if self.private.iter().any(|p| conflicts(p)) {
             return Err(blocked());
         }

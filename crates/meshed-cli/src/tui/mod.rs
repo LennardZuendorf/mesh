@@ -169,11 +169,13 @@ async fn session(path: &Path) -> Result<u8, Failure> {
     let mut view = view::View::new(brand::color(), brand::unicode());
     let mut screen = Screen::enter().map_err(terminal_error)?;
     let mut keys = keyboard().map_err(terminal_error)?;
+    // Preserve the selected role across suspend/resume and network reconnects.
+    let role = meshed_client::StatusRole::for_explicit_runtime(path);
     loop {
         let backend = CrosstermBackend::new(BufWriter::new(&mut screen.0));
         let mut terminal = Terminal::new(backend).map_err(terminal_error)?;
         let (tx, mut rx) = mpsc::channel(8);
-        let feed = watch::feed(path, tx);
+        let feed = watch::feed(path, role, tx);
         tokio::pin!(feed);
         let mut generation: Option<Arc<watch::Generation>> = None;
         let mut tick = interval(Duration::from_millis(40));

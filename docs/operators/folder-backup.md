@@ -18,34 +18,92 @@ tree that already syncs with `origin` and `mirror`, see [repository sync](operat
 
 [Install Mesh](../../README.md#install) or [build from source](../../README.md#build-from-source).
 Keep `mesh`, `meshed-daemon`, `mesh-identity` and `meshed` from the same release
-or build together. For a fresh, isolated trial, use a
-short, canonical path outside any source. These commands create private state.
-Keep it across restarts. Never repeat initialization on an existing setup.
+or build together. For a local trial, choose an account without any existing writer.
+Keep the home directory outside synced sources. No provider login is required.
 
 ```sh
-umask 077
-BASE=$(mktemp -d "$HOME/mesh-trial.XXXXXXXX") || exit 1
-export RUNTIME="$BASE/runtime"
-mkdir "$BASE/state" "$BASE/logs"
-printf '%s\n' '{"version":2,"revision":1,"repositories":{}}' > "$BASE/registry.json"
-meshed-daemon --runtime "$RUNTIME" --registry "$BASE/registry.json" --init
-printf 'Run the client with RUNTIME=%s\n' "$RUNTIME"
+mesh init
+mesh service preview
 ```
 
-For this trial choose a machine or isolated account without a version 1 writer.
-Run the following command in the foreground. In a second terminal, set
-`RUNTIME` to the printed path and put the same build on your `PATH`.
+`mesh init` creates private state in `~/.local/share/mesh` and exits.
+It publishes the directory only after initialization succeeds. If the target
+is absent after an error, correct the cause and retry. Mesh refuses to replace
+an existing directory. Preserve any history and never reinitialize
+an existing runtime. The preview prints a foreground command. Neither step
+starts sync or installs a background service.
+
+Check the paths and confirm there is no version 1 writer, including custom
+jobs. Preview, approval and every managed startup check the default
+version 1 configuration, LaunchAgent and previous daemon runtime. Mesh
+repeats these checks before granting access to sources. Resolve any
+previous runtime first. For version 1 jobs follow the coexistence instructions below.
+Otherwise, run the printed command in the foreground to start the daemon.
+In a second terminal or a fresh shell, run
 
 ```sh
-meshed-daemon --runtime "$RUNTIME" --registry "$BASE/registry.json" \
-  --writer-state "$BASE/state" --writer-logs "$BASE/logs" \
-  --interval-seconds 300 --no-v1
+export RUNTIME="$HOME/.local/share/mesh/runtime"
+mesh status show --runtime "$RUNTIME" --json
 ```
+
+Agents can use `mesh init --json` once and `mesh service preview --json`
+on subsequent visits. Check the exit status and `data.action`. Only install and rollback previews
+include a foreground command in `data.argv`. An uninstall preview identifies
+the existing job by `data.managed_daemon` and never offers to start a writer. Launch only after reviewing the arguments
+and approving the writer. On restart, use the same storage and run
+the preview again.
+
+### Optional macOS login job
+
+Use the login job or the foreground command, never both. Before installing,
+stop your foreground daemon. Confirm there is no other job for these sources.
+Review `mesh service preview` again. Check the executable, the number of
+enrolled sources, the private paths, and the proposed LaunchAgent destination.
+Set `ID` to the preview ID and run this only if you want sync to start at login.
+
+```sh
+mesh service install --preview "$ID" --approve
+```
+
+This writes `~/Library/LaunchAgents/mesh.backup.local.plist` once. It does
+not load the job in the current session. At the next login, the job starts
+the writer and restarts it after an unsuccessful exit. The preview ID binds
+the command, executable content and registry. Changed inputs require fresh
+review. Check the job path before removing or replacing installed tools.
+Linux users can run the foreground command. This installer does not create
+a systemd service.
+
+### Remove or restore the login job
+
+Stop and unload any active service before changing the job file. For a job
+loaded in your graphical session, use `launchctl bootout "gui/$(id -u)/mesh.backup.local"`
+after checking the writer is idle. Leave other jobs alone.
+
+Run `mesh service preview` to see the next action. When the exact managed
+job exists, `mesh service uninstall --preview "$ID" --approve` archives
+its definition under the private Mesh directory. This keeps the binaries,
+history, credentials and registry. With the archived job present, preview
+again and use the new ID with `mesh service rollback --preview "$ID" --approve`
+to restore the login job. Rollback restores only the matching job definition.
+These commands never stop a process or replace an unfamiliar job.
+Mesh keeps a private receipt of the approved executable path for each job
+definition. Keep the receipts and archives with the runtime. Missing receipts
+and altered jobs require manual inspection. If a version 1 job or configuration
+appears, you can still archive the Mesh job. Starting or restoring it stays
+blocked pending review of writer ownership.
+
+For a versioned package upgrade, stop and unload the job first. After updating
+the tools, run `mesh service preview`. If it shows the previous executable,
+review and uninstall that job, even if the old executable has disappeared.
+Preview again with the new package and approve the install for its new path.
+To revert, unload and archive the new job, restore the previous package at
+its original path and preview rollback with that package. Each path keeps
+a separate archive. Mesh does not reinstall binaries or reverse data changes.
 
 The interval controls scheduled repository sync. File backup also watches
 for changes and rescans at startup. If the file watcher is unavailable,
 Mesh reports the problem and checks for changes periodically while it retries.
-Ctrl-C stops the daemon. Reuse the same
+Ctrl-C stops the foreground daemon. Reuse the same
 paths and foreground command to restart. Keep the runtime private. It contains
 the socket, local authentication material, status and operation receipts.
 The state directory holds source claims, private history and restore journals.

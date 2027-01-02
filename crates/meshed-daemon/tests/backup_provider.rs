@@ -1257,3 +1257,133 @@ exec /usr/bin/git upload-pack "$dir/empty.git"
         assert!(!path.parent().unwrap().exists());
     }
 }
+
+#[tokio::test]
+async fn reviewed_branch_preflight_is_private_non_applicable_and_pinned() {
+    use meshed_daemon::{provider::ReviewedBranch, registry::Target};
+    use sha2::{Digest, Sha256};
+    let home = storage();
+    let dir = home.path().canonicalize().unwrap();
+    let provider = provider(&dir);
+    let mut profile = github(&dir, "alex", 1);
+    profile.account = Account::Generic { name: "git".into() };
+    let identity = dir.join("identities/alex/3");
+    fs::create_dir_all(&identity).unwrap();
+    for d in identity.ancestors().take(3) {
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let pin = |name: &str| {
+        let path = identity.join(name);
+        fs::write(&path, name).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        Sha256::digest(name)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    profile.transport = Transport::Isolated {
+        grant: Grant {
+            generation: 3,
+            git: GitIdentity::Ssh {
+                key_id: pin("ssh.key"),
+                host_key: pin("known_hosts"),
+            },
+            api: None,
+            create: false,
+        },
+    };
+    let mut b = binding(&profile, "git@example.test:alex/notes.git");
+    b.device_ref = "refs/heads/main".into();
+    let source = b.source_id.clone();
+    let target = Target {
+        id: b.binding_id.0.clone(),
+        url: b.location.url.clone(),
+        enabled: true,
+        target_ref: b.device_ref.clone(),
+        checkpoint_namespace: "refs/meshed/checkpoints".into(),
+    };
+    let remote = bare(&dir);
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("/usr/bin/git")
+            .current_dir(&remote)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let tree = git(&["mktree"]);
+    let tip = git(&["commit-tree", &tree, "-m", "fixture"]);
+    git(&["update-ref", "refs/heads/main", &tip]);
+    let refs = git(&["show-ref"]);
+    fake_gh::script(
+        &dir.join("ssh"),
+        r#"#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+test -z "${SSH_AUTH_SOCK-}"
+case "$PWD" in "$dir"/*/transfer.git) ;; *) exit 1 ;; esac
+printf '%s\n' "$PWD" >> "$dir/calls"
+exec /usr/bin/git upload-pack "$dir/empty.git"
+"#,
+    );
+    let mut reviewed = ReviewedBranch {
+        binding: b,
+        generation: 3,
+        tip,
+    };
+    for mismatch in [
+        "generation",
+        "branch",
+        "review",
+        "revision",
+        "source",
+        "endpoint",
+        "account",
+        "tip",
+        "disabled",
+    ] {
+        let mut bad = reviewed.clone();
+        let mut configured = target.clone();
+        match mismatch {
+            "generation" => bad.generation = 2,
+            "branch" => configured.target_ref = "refs/heads/other".into(),
+            "review" => bad.binding.access.reviewed = false,
+            "revision" => bad.binding.profile_revision = Revision(2),
+            "source" => bad.binding.source_id = RootId("other".into()),
+            "endpoint" => configured.url = "git@example.test:alex/other.git".into(),
+            "account" => bad.binding.owner = "other".into(),
+            "tip" => bad.tip = "0".repeat(40),
+            "disabled" => configured.enabled = false,
+            _ => unreachable!(),
+        }
+        assert!(
+            provider
+                .preflight_branch(&source, &configured, &profile, &bad)
+                .await
+                .is_err(),
+            "{mismatch}"
+        );
+    }
+    assert!(!dir.join("calls").exists());
+    provider
+        .preflight_branch(&source, &target, &profile, &reviewed)
+        .await
+        .unwrap();
+    reviewed.tip = "a".repeat(40);
+    assert_eq!(
+        provider
+            .preflight_branch(&source, &target, &profile, &reviewed)
+            .await
+            .unwrap_err(),
+        BackupError::Stale
+    );
+    assert_eq!(git(&["show-ref"]), refs);
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    assert!(calls.lines().count() >= 4);
+    assert!(calls.lines().all(|path| !Path::new(path).exists()));
+}

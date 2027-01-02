@@ -116,6 +116,7 @@ fn render(
         out.push('\n');
     }
     out.push_str(&heading("Examples"));
+    writeln!(out, "{indent}mesh doctor --json").unwrap();
     writeln!(out, "{indent}mesh help backup").unwrap();
     writeln!(out, "{indent}mesh help repo").unwrap();
     let continuation = " \\\n  ";
