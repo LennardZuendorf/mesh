@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the native `mesh` and compatible `meshed` CLIs plus their daemon for three targets and publishes a GitHub release.
+# Builds the native `mesh` and compatible `meshed` CLIs plus their daemon for Apple silicon macOS and publishes a GitHub release.
 #
 #   tag push vX.Y.Z        build, verify, publish, then notify the Homebrew tap
 #   tag push vX.Y.Z-pre    the same, published as a prerelease; the tap is not notified
@@ -73,8 +73,6 @@ jobs:
       matrix:
         include:
           - { triple: aarch64-apple-darwin, runner: macos-latest }
-          - { triple: x86_64-unknown-linux-musl, runner: ubuntu-latest }
-          - { triple: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
     env:
       TRIPLE: ${{ matrix.triple }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -116,12 +114,6 @@ jobs:
           for binary in mesh meshed meshed-daemon mesh-identity; do
             out=$("$check/$binary" --version)
             [ "$out" = "$binary $VERSION" ] || { echo "::error::$name/$binary reports '$out'"; exit 1; }
-            if [ "${TRIPLE#*linux-musl}" != "$TRIPLE" ]; then
-              case $(file "$check/$binary") in
-                *'statically linked'*|*'static-pie linked'*) ;;
-                *) echo "::error::$name/$binary is not static"; exit 1 ;;
-              esac
-            fi
           done
           python3 tests/cli-daemon.py "$check/mesh" "$check/meshed-daemon"
           python3 tests/backup-daemon.py "$check/mesh" "$check/meshed-daemon" "$check/meshed"
@@ -151,7 +143,7 @@ jobs:
           set -eu
           cd dist
           set -- mesh-"$VERSION"-*.tar.gz
-          [ $# -eq 3 ] || { ls -l; echo "::error::expected three archives, found $#"; exit 1; }
+          [ $# -eq 1 ] || { ls -l; echo "::error::expected one archive, found $#"; exit 1; }
           sha256sum mesh-"$VERSION"-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
       # The exact script the Homebrew tap runs at this tag, against these bytes.

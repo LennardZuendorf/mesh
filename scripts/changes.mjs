@@ -59,8 +59,7 @@ export function outputs(plan) {
     spec: plan.spec,
     lint: test,
     rust: plan.rust,
-    test,
-    test_macos: plan.rust || plan.parity || plan.headless,
+    test_macos: test,
     e2e: plan.app,
     plan: JSON.stringify(plan),
   };
@@ -73,7 +72,6 @@ export function gate(needs) {
     changes: true,
     spec: planned.spec !== 'false',
     lint: planned.lint !== 'false',
-    test: planned.test !== 'false',
     'test-macos': planned.test_macos !== 'false',
     e2e: planned.e2e !== 'false',
   };

@@ -1,7 +1,7 @@
 # Pre-release QA
 
 Run this suite against the commit intended for release. Use clean, disposable
-Linux and macOS guests. Use Apple silicon for macOS. The macOS guest needs its own logged-in desktop
+macOS guests on Apple silicon. Each guest needs its own logged-in desktop
 session for menu bar acceptance.
 
 ## Prepare the guests
@@ -97,11 +97,10 @@ the app at that fixture's runtime and registry.
 ## Check release artifacts and record the result
 
 Use the artifact checks in the [release workflow](../../.github/workflows/release.yml).
-For each supported CLI target, check the archive checksum, extract it, verify
+For the supported CLI target, check the archive checksum, extract it, verify
 the four executable versions and run both Python daemon suites against the
-extracted binaries on a compatible guest. Test macOS on Apple silicon and Linux musl on
-arm64 and x86_64. Check that the package includes `LICENSE` and that
-the Linux binaries are static. Run all three targets natively.
+extracted binaries on an Apple silicon guest. Check that the package includes
+`LICENSE`.
 
 After verifying its checksum against `SHA256SUMS`, set `archive` to the
 absolute path to the guest's CLI archive. Run from the candidate checkout.

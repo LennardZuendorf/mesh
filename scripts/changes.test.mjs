@@ -45,9 +45,8 @@ test('each changed path selects only the parts it can affect', () => {
   assert.equal(selected(['README.md', 'repo-sync.mjs', 'docs/spec/plan.md']), 'spec js');
 });
 
-test('headless fixtures select the test job independently', () => {
+test('headless fixtures select the macOS test job', () => {
   const plan = detect({files: ['tests/backup-daemon.py']});
-  assert.equal(outputs(plan).test, true);
   assert.equal(outputs(plan).test_macos, true);
   assert.equal(outputs(detect({files: ['packaging/macos/render-daemon.py']})).test_macos, true);
   assert.equal(outputs(plan).e2e, false);
@@ -62,12 +61,12 @@ test('a missing comparison, an empty one and a manual run select everything', ()
 test('the ci gate accepts a skipped job only when the plan skipped it', () => {
   const planned = Object.fromEntries(Object.entries(outputs(detect({files: ['docs/spec/tech.md']}))).map(([k, v]) => [k, String(v)]));
   const needs = {changes: {result: 'success', outputs: planned}, spec: {result: 'success'}};
-  for (const job of ['lint', 'test', 'test-macos', 'e2e']) needs[job] = {result: 'skipped'};
+  for (const job of ['lint', 'test-macos', 'e2e']) needs[job] = {result: 'skipped'};
   assert.deepEqual(gate(needs), []);
   assert.deepEqual(gate({...needs, spec: {result: 'skipped'}}), ['spec: skipped']);
-  assert.deepEqual(gate({...needs, test: {result: 'failure'}}), ['test: failure']);
+  assert.deepEqual(gate({...needs, 'test-macos': {result: 'failure'}}), ['test-macos: failure']);
   // A failed `changes` job has no outputs: nothing may count as skipped.
-  assert.equal(gate({changes: {result: 'failure'}, spec: {result: 'skipped'}}).length, 6);
+  assert.equal(gate({changes: {result: 'failure'}, spec: {result: 'skipped'}}).length, 5);
 });
 
 test('changed files cover renames, deletions and, locally, untracked files', t => {

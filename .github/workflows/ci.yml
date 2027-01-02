@@ -27,7 +27,6 @@ jobs:
       spec: ${{ steps.changes.outputs.spec }}
       lint: ${{ steps.changes.outputs.lint }}
       rust: ${{ steps.changes.outputs.rust }}
-      test: ${{ steps.changes.outputs.test }}
       test_macos: ${{ steps.changes.outputs.test_macos }}
       e2e: ${{ steps.changes.outputs.e2e }}
       plan: ${{ steps.changes.outputs.plan }}
@@ -111,35 +110,6 @@ jobs:
       - name: Lint
         run: node scripts/check.mjs lint
 
-  test:
-    name: test
-    needs: changes
-    if: needs.changes.outputs.test == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # The installer hashes each executable on every review. Linux embeds debug
-      # symbols in the binaries. Keep debug assertions and omit those symbols.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      PLAN: ${{ needs.changes.outputs.plan }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-      - name: Rust toolchain
-        run: |
-          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --profile minimal
-          rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test
-        run: node scripts/check.mjs test
-
   # The menu bar is a macOS application: its Tauri/objc2/muda dependencies live
   # under `cfg(target_os = "macos")` and `main.rs` gates `mod tray` behind the
   # same predicate, so the Linux jobs only build a stub `main()` and never
@@ -203,7 +173,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    needs: [changes, spec, lint, test, test-macos, e2e]
+    needs: [changes, spec, lint, test-macos, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
