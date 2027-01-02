@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The checks themselves, so CI and `task check` run the same commands.
 //
-//   check.mjs spec|lint|test|test-macos|e2e   one CI job ($PLAN from changes.mjs, else all of it)
+//   check.mjs spec|lint|test-macos|e2e   one CI job ($PLAN from changes.mjs, else all of it)
 //   check.mjs [--all] [--base <ref>]          what a pull request runs for your changes
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
@@ -87,11 +87,11 @@ export const jobs = {
     if (plan.brew) run('sh', ['packaging/homebrew/render.test.sh']);
   },
 
-  // Code behind cfg(target_os = "macos"), and the LaunchAgent cases that need plutil.
+  // The only CI test job. It also covers code behind cfg(target_os = "macos") and the
+  // LaunchAgent cases that need plutil.
   'test-macos'(plan) {
-    if (plan.rust) { buildPanel(); clippy(); cargoTest(); }
-    if (plan.parity) shared('rust');
-    if (plan.headless) headless();
+    if (plan.rust) clippy();
+    jobs.test(plan);
   },
 
   e2e() {
@@ -119,8 +119,8 @@ function main(argv) {
 
   const plan = all ? everything() : detect({files: changedFiles(ROOT, base, {worktree: true})});
   const wanted = outputs(plan);
-  // `test` already covers on this machine what `test (macos)` runs apart from clippy, which `lint` has.
-  const selected = ['spec', 'lint', 'test', 'e2e'].filter(name => wanted[name]);
+  // `test` is `test (macos)` without clippy, which `lint` has.
+  const selected = ['spec', 'lint', 'test', 'e2e'].filter(name => (name === 'test' ? wanted.test_macos : wanted[name]));
   console.log(`running: ${selected.join(' ') || 'only the secret scan, only prose changed'}`);
   if (!wanted.lint) secretScan(); // otherwise part of `lint`
   for (const name of selected) jobs[name](plan);
