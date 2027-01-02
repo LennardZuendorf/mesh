@@ -60,7 +60,7 @@ enrolling the checkout again.
 
 Mesh supports **Apple silicon macOS only**. Tests and releases run on macOS;
 Linux and Intel Mac builds are not published or tested. Linux builds ended with
-v0.4.0 and Intel Mac builds with v0.2.1. Use Git at `/usr/bin/git`. Folder sync
+v0.3.2 and Intel Mac builds with v0.2.1. Use Git at `/usr/bin/git`. Folder sync
 requires v0.3.1 or later. Choose one CLI installation method per shell.
 
 | Method | When to use it |

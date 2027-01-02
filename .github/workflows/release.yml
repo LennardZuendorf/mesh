@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the native `mesh` and compatible `meshed` CLIs plus their daemon for three targets and publishes a GitHub release.
+# Builds the native `mesh` and compatible `meshed` CLIs plus their daemon for Apple silicon macOS and publishes a GitHub release.
 #
 #   tag push vX.Y.Z        build, verify, publish, then notify the Homebrew tap
 #   tag push vX.Y.Z-pre    the same, published as a prerelease; the tap is not notified
