@@ -39,3 +39,5 @@ pub mod history;
 pub mod recovery_export;
 
 pub mod restore;
+
+pub mod isolation;

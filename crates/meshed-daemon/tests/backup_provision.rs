@@ -98,7 +98,7 @@ impl Fixture {
     }
     async fn attempt(&self) -> Result<(), BackupError> {
         self.service()
-            .ensure(&self.profile, &self.binding, &self.permit)
+            .ensure(&self.profile, &self.binding, &self.permit, 19)
             .await
             .map(|_| ())
     }
@@ -468,7 +468,10 @@ async fn export_before_first_verification_pins_created_repository() {
     respond(&f.ctx, &format!("AFTER {}", f.endpoint), 404, json!({}));
     assert_eq!(f.attempt().await, Err(BackupError::AccessDenied));
     assert_eq!(f.posts().len(), 1);
-    let mut reg = Registry::default();
+    let mut reg = Registry {
+        revision: 19,
+        ..Registry::default()
+    };
     let source = &f.binding.source_id;
     reg.sources.insert(
         source.0.clone(),
@@ -494,12 +497,25 @@ async fn export_before_first_verification_pins_created_repository() {
     let r = export(&reg).unwrap();
     assert_eq!(r.binding.remote_id, Some(8));
     assert!(r.version.is_none());
+    assert_ne!(r.binding.revision.0, reg.revision);
+    assert_eq!(
+        serde_json::to_value(&r).unwrap()["source_revision"],
+        reg.revision
+    );
     let mut replacement = f.meta();
     replacement["id"] = json!(9);
     f.after(replacement);
     let provider = Provider::with_tools(dir, &dir.join("gh"), &dir.join("ssh"));
     assert!(matches!(
-        history::fetch(&provider, &r.profile, &r.binding, dir, None).await,
+        history::fetch(
+            &provider,
+            &r.profile,
+            &r.binding,
+            dir,
+            None,
+            Some(reg.revision)
+        )
+        .await,
         Err(BackupError::IdentityMismatch)
     ));
     f.attempt().await.unwrap_err();

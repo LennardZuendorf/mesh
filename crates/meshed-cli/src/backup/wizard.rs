@@ -7,6 +7,7 @@ use std::io::{self, BufRead, IsTerminal, Read, Write};
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 enum Method {
     App,
+    PrivateGh,
     Container,
     Ssh,
 }
@@ -14,6 +15,7 @@ enum Method {
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 enum ApiMethod {
     App,
+    PrivateGh,
     Container,
 }
 
@@ -61,7 +63,7 @@ pub(crate) struct GithubSetup {
     /// Full container ID returned by mesh-identity login
     #[arg(long)]
     session_id: Option<String>,
-    /// Numeric GitHub user ID of the dedicated session
+    /// Numeric GitHub user ID for private gh or a dedicated container session
     #[arg(long)]
     account_id: Option<u64>,
     /// Save verified grant references to a new private file at this absolute path
@@ -123,12 +125,13 @@ impl GithubSetup {
             self.owner = Some(ask("GitHub owner or organization?")?)
         }
         let choices = if self.host == "github.com" {
-            "Choose GitHub App, dedicated container login or dedicated SSH key [app/container/ssh]"
+            "Choose GitHub App, private GitHub CLI, dedicated SSH or an existing container route [app/private-gh/ssh/container]"
         } else {
-            "Choose GitHub App or dedicated SSH key with App API access [app/ssh]"
+            "Choose GitHub App, private GitHub CLI or dedicated SSH [app/private-gh/ssh]"
         };
         let method = match ask(choices)?.as_str() {
             "app" => Method::App,
+            "private-gh" => Method::PrivateGh,
             "container" if self.host == "github.com" => Method::Container,
             "ssh" => Method::Ssh,
             _ => return Err("Choose a listed GitHub method."),
@@ -136,11 +139,11 @@ impl GithubSetup {
         self.method = Some(method);
         let authority = match method {
             Method::App => ApiMethod::App,
+            Method::PrivateGh => ApiMethod::PrivateGh,
             Method::Container => ApiMethod::Container,
             Method::Ssh => {
                 eprintln!(
-                    "Use a dedicated key for Git. An account key inherits account access. Prefer a repository deploy key when permitted. Keep ssh.key and verified known_hosts under WRITER_STATE/identities/{}/{}/ with file mode 0600. A separate GitHub App verifies ownership and access through the API.",
-                    self.name, self.generation
+                    "Use mesh identity ssh prepare, public and verify to stage and check a dedicated key. Prefer a repository deploy key. An account key inherits the account's repository access. Use the reviewed GitHub App for API access."
                 );
                 self.key_id = Some(ask("SHA-256 digest of ssh.key?")?);
                 self.host_key = Some(ask("SHA-256 digest of known_hosts?")?);
@@ -161,6 +164,12 @@ impl GithubSetup {
                 self.app_id = Some(id(ask("App ID?")?)?);
                 self.installation_id = Some(id(ask("Installation ID?")?)?);
                 self.signer_id = Some(ask("SHA-256 reference of the signer file?")?);
+            }
+            ApiMethod::PrivateGh => {
+                eprintln!(
+                    "First use mesh identity gh login for this profile, host, owner and generation with a token issued for Mesh."
+                );
+                self.account_id = Some(id(ask("GitHub account ID?")?)?);
             }
             ApiMethod::Container => {
                 eprintln!(
@@ -287,6 +296,9 @@ impl GithubSetup {
             self.host_key.as_ref(),
         ) {
             (Some(Method::App), None, None, None) => (ApiMethod::App, GitIdentity::GithubHttps),
+            (Some(Method::PrivateGh), None, None, None) => {
+                (ApiMethod::PrivateGh, GitIdentity::GithubHttps)
+            }
             (Some(Method::Container), None, None, None) => {
                 if self.host != "github.com" {
                     return Err(Failure::input(
@@ -313,6 +325,11 @@ impl GithubSetup {
             }
         };
         let api = match (authority, app, container) {
+            (ApiMethod::PrivateGh, (None, None, None), (Some(account_id), None, None))
+                if account_id > 0 =>
+            {
+                GithubAuthority::PrivateGh { account_id }
+            }
             (
                 ApiMethod::App,
                 (Some(app_id), Some(installation_id), Some(signer_id)),
@@ -335,7 +352,7 @@ impl GithubSetup {
             }
             _ => {
                 return Err(Failure::input(
-                    "Supply one GitHub identity. Use App, installation and signer IDs, or a dedicated container image or account and session IDs.",
+                    "Supply App, installation and signer IDs, an account ID for private gh, or a dedicated container image or session reference.",
                 ));
             }
         };
@@ -343,7 +360,8 @@ impl GithubSetup {
             GithubAuthority::App {
                 installation_id, ..
             } => installation_id,
-            GithubAuthority::Container { account_id, .. } => account_id,
+            GithubAuthority::Container { account_id, .. }
+            | GithubAuthority::PrivateGh { account_id } => account_id,
         };
         let profile = Profile {
             profile_id: ProfileId(self.name.clone()),
@@ -425,6 +443,10 @@ impl GithubSetup {
                 "installation",format!("GitHub App {app_id}"),
                 "Read repository metadata and organization members where needed. Read and write contents in the selected repository.".to_string(),
             ),
+            Some(GithubAuthority::PrivateGh{..})=>(
+                "account","Private GitHub CLI".into(),
+                "Access follows the scope of the dedicated Mesh credential.".to_string(),
+            ),
             Some(GithubAuthority::Container{..})=>(
                 "account","Dedicated container gh".into(),
                 "Read owner and access metadata. Read and write repository contents. The CLI login may have wider account access.".to_string(),
@@ -452,7 +474,7 @@ impl GithubSetup {
             )
         };
         let recovery = format!(
-            "After the first verified sync, use mesh sync recovery export and store the record separately. To reconnect, run mesh destination setup {} --host {} --runtime DIR with a higher --generation and --save-grant FILE. Recovery extraction requires --grant-file and the protected signer directory via --identity-root for App or SSH keys.",
+            "After the first verified sync, use mesh sync recovery export and store the record separately. To reconnect, run mesh destination setup {} --host {} --runtime DIR with a higher --generation and --save-grant FILE. Recovery extraction requires --grant-file. Use --identity-root for the protected App or SSH key storage, or for the original writer state associated with a private gh Keychain entry.",
             self.name, profile.host
         );
         let mut lines=vec![
@@ -460,6 +482,7 @@ impl GithubSetup {
             format!("Git transport · {transport}"),
             format!("Destination · {destination} · owner ID {owner_id}"),
             format!("Requested permissions · {permissions}"),
+            "Backup commit author and committer · Mesh <mesh@localhost>".to_owned(),
             "Confirm each exact repository and its readers in mesh sync preview before enabling sync.".to_owned(),
             recovery.clone(),
         ];

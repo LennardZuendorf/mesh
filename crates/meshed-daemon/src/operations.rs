@@ -270,6 +270,22 @@ impl OperationStore {
             .map(|d| d.payload.as_str())
     }
 
+    pub(crate) fn reserve_identity(
+        &mut self,
+        client: &ClientId,
+        key: &IdempotencyKey,
+        payload: &str,
+    ) -> Result<(), ApiErrorV1> {
+        if payload.len() != 64 || !payload.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ApiErrorV1::InvalidRequest);
+        }
+        // Keep the durable decision format compatible with older daemons.
+        // Only the daemon adds the domain, before it stores any client digest.
+        let payload = crate::sync_cycle::digest(("identity-mutation-v1", payload))
+            .map_err(|_| ApiErrorV1::InvalidRequest)?;
+        self.reserve_decision(client, key, payload)
+    }
+
     /// Reserve before handing off to the source runner. Exact retries may
     /// resume an interrupted write or replay a completed source receipt.
     pub(crate) fn reserve_decision(

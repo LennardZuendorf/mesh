@@ -282,10 +282,19 @@ fn ownership_is_checked_after_the_previous_lock_is_released_and_on_recheck() {
     worker.recheck().unwrap();
     owner.publish(&runner, 2, vec![claim.clone()]).unwrap();
     assert!(worker.recheck().is_err());
+    // A fork can retain the same lock until exec. Never release a child's
+    // exclusion from the parent, even after dropping the original permit.
+    let inherited = worker.root.try_clone().unwrap();
     drop(worker);
     let competitor = identify("another-owner", &claim.root).unwrap();
-    assert!(owner.admit(&runner, &competitor).is_err());
-    let worker = owner.admit(&runner, &claim).unwrap();
+    assert!(
+        matches!(owner.admit(&runner, &competitor), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    drop(inherited);
+
+    let admit = |candidate: &Claim| common::admit_after_release(&owner, &runner, candidate);
+    assert!(matches!(admit(&competitor), Err(e) if e.kind() == std::io::ErrorKind::Other));
+    let worker = admit(&claim).unwrap();
     configure(dir.path(), &claim.root);
     assert!(worker.recheck().is_err());
 }

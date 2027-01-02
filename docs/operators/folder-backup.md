@@ -11,8 +11,13 @@ Profiles that use device logins need an isolated grant first. Existing Git
 repositories and folders with separate Git histories require a later handoff.
 
 Each folder is a separate source with its own history and destinations.
-One daemon can manage multiple non-overlapping folders. For a Git working
-tree that already syncs with `origin` and `mirror`, see [repository sync](operations.md).
+One daemon can manage multiple non-overlapping folders. Mesh keeps existing
+Git checkouts on their [current schedule](operations.md) until a reviewed
+handoff. The `meshed` command remains available for those jobs and scripts.
+
+## Guided setup in the candidate
+
+See [guided installation](install.md) for the temporary session, persistent folder permission and separate login approval. Keep the existing setup below for releases without the wizard. Never run both on one runtime.
 
 ## Start a local daemon
 

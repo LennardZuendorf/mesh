@@ -4,6 +4,7 @@ use std::{ffi::OsString, path::PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Entry {
     Legacy,
+    Identity(crate::identity::Identity),
     Tui(PathBuf),
     Help(String),
     Completion(Vec<u8>),
@@ -341,6 +342,13 @@ fn help_text(name: &str, text: String) -> String {
 
 // Keep local-only commands in public help and completion without exposing
 // them on the compatibility binary or sending them to daemon dispatch.
+#[derive(Parser)]
+#[command(name="mesh identity",bin_name="mesh identity",color=clap::ColorChoice::Never)]
+struct IdentityArgs {
+    #[command(subcommand)]
+    action: crate::identity::Identity,
+}
+
 fn public_commands() -> clap::Command {
     use clap::{Arg, ArgAction, Command};
     let flag = |name: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue);
@@ -366,6 +374,19 @@ fn public_commands() -> clap::Command {
         )
         .subcommand(service)
         .subcommand(
+            IdentityArgs::command()
+                .name("identity")
+                .bin_name("mesh identity")
+                .about("Manage dedicated credentials and check repository access"),
+        )
+        .subcommand(
+            Command::new("install")
+                .about("Guide local setup or install the Mesh agent skill")
+                .args(["json", "approve", "skills-only"].map(flag))
+                .arg(Arg::new("preview").long("preview").num_args(0..=1))
+                .args(["revision", "key"].map(|n| Arg::new(n).long(n))),
+        )
+        .subcommand(
             Command::new("run")
                 .about("Sync now, including commits and pushes")
                 .args(
@@ -382,6 +403,23 @@ pub fn parse_entry(args: &[OsString]) -> Result<Entry, UsageError> {
     let name = if binary == "mesh" { "mesh" } else { "meshed" };
     if name == "mesh" {
         let first = tail.first().and_then(|arg| arg.to_str());
+        if first == Some("identity")
+            || (first == Some("help") && tail.get(1).is_some_and(|s| s == "identity"))
+        {
+            let help = first == Some("help");
+            let mut input = vec![OsString::from("mesh identity")];
+            input.extend_from_slice(&tail[if help { 2 } else { 1 }..]);
+            if help {
+                input.push("--help".into());
+            }
+            return match IdentityArgs::try_parse_from(input) {
+                Ok(parsed) => Ok(Entry::Identity(parsed.action)),
+                Err(err) if err.kind() == ErrorKind::DisplayHelp => {
+                    Ok(Entry::Help(err.to_string()))
+                }
+                Err(err) => Err(usage_error(name, tail, err.kind())),
+            };
+        }
         if tail.is_empty() || tail.len() == 1 && matches!(first, Some("help" | "-h" | "--help")) {
             return Ok(Entry::Help(crate::brand::help(&public_commands())));
         }

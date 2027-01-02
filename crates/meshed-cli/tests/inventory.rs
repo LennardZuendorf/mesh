@@ -11,6 +11,7 @@ fn run(home: &Path, args: &[&str]) -> std::process::Output {
 #[test]
 fn inspection_never_starts_a_writer() {
     let d = tempfile::tempdir().unwrap();
+    let canonical = d.path().canonicalize().unwrap();
     for args in [
         vec!["doctor", "--json"],
         vec!["status", "--json"],
@@ -20,7 +21,9 @@ fn inspection_never_starts_a_writer() {
         assert!(o.status.success(), "{o:?}");
         let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
         assert_eq!(v["data"]["mode"], "unconfigured");
-        assert!(!String::from_utf8_lossy(&o.stdout).contains(d.path().to_str().unwrap()));
+        let output = String::from_utf8_lossy(&o.stdout);
+        assert!(!output.contains(d.path().to_str().unwrap()));
+        assert!(!output.contains(canonical.to_str().unwrap()));
     }
     assert_eq!(
         run(d.path(), &["status", "--require-healthy"])

@@ -62,6 +62,9 @@ pub fn api_error(error: ApiErrorV1) -> Failure {
 pub fn client_error(error: ClientError) -> Failure {
     match error {
         ClientError::Api(e) => api_error(e),
+        ClientError::UntrustedPeer if runtime::SESSION_PEER.try_with(|_| ()).is_ok() => {
+            owner_changed()
+        }
         ClientError::UntrustedPeer => unsafe_runtime(),
         ClientError::Connect(_)
         | ClientError::Timeout
@@ -97,8 +100,28 @@ fn runtime_error(e: RuntimeError) -> Failure {
         RuntimeError::Unavailable => Failure::unavailable(),
         RuntimeError::Unsafe => unsafe_runtime(),
         RuntimeError::Client(e) => client_error(e),
+        RuntimeError::OwnerChanged => owner_changed(),
     }
 }
+
+fn owner_changed() -> Failure {
+    Failure::new(
+        3,
+        "stale_preview",
+        "The reviewed daemon or its runtime changed.",
+        "Review a new installation preview before continuing.",
+    )
+}
+
+pub(crate) async fn session_peer(
+    path: &Path,
+    owner: runtime::SessionOwner,
+) -> Result<meshed_client::DaemonPeer, Failure> {
+    runtime::session_peer(path, owner)
+        .await
+        .map_err(runtime_error)
+}
+
 pub fn request(command: CommandV1, key: Option<&str>) -> RequestV1 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     RequestV1 {
@@ -344,6 +367,47 @@ pub async fn run(options: DaemonArgs) -> u8 {
             err.report(options.json)
         }
     }
+}
+
+/// Keep the reviewed IDs in memory while using the same validation, transport
+/// and credential-helper acknowledgement as the standalone commands.
+pub(crate) async fn wizard(runtime: &Path, args: &[&str]) -> Result<serde_json::Value, Failure> {
+    use crate::args::{Entry, parse_entry};
+    let mut argv: Vec<std::ffi::OsString> = vec!["mesh".into()];
+    argv.extend(args.iter().map(std::ffi::OsString::from));
+    argv.extend(["--runtime".into(), runtime.as_os_str().to_owned()]);
+    let Ok(Entry::Daemon(DaemonArgs {
+        action: Action::Backup(b),
+        ..
+    })) = parse_entry(&argv)
+    else {
+        return Err(Failure::input(
+            "Check the selected destination, folder and options.",
+        ));
+    };
+    // Check the pinned peer before invoking a credential helper or prompting.
+    connect(runtime).await?;
+    let mut helper = None;
+    let result = async {
+        let prepared = crate::backup::prepare_setup(&b, &mut helper).await?;
+        let record = crate::backup::run(runtime, &b, &mut None, prepared).await?;
+        let data = record.data.clone();
+        let code = write_record(&mut std::io::stdout().lock(), record, false)
+            .map_err(|_| Failure::unavailable())?;
+        if code != 0 {
+            return Err(Failure::unavailable());
+        }
+        Ok(data)
+    }
+    .await;
+    if let Some(mut child) = helper {
+        let status = if result.is_ok() { Ok(0) } else { Ok(1) };
+        if finish_login(&mut child, status, Duration::from_secs(100)).await? != 0 && result.is_ok()
+        {
+            return Err(Failure::unavailable());
+        }
+    }
+    result
 }
 
 async fn finish_login(

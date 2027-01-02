@@ -28,8 +28,18 @@ pub async fn fetch(
     binding: &Binding,
     storage: &Path,
     receipt: Option<(&str, &str)>,
+    source_revision: Option<u64>,
 ) -> Result<Opened> {
-    fetch_pinned(provider, profile, binding, storage, receipt, None).await
+    fetch_pinned(
+        provider,
+        profile,
+        binding,
+        storage,
+        receipt,
+        source_revision,
+        None,
+    )
+    .await
 }
 
 async fn fetch_pinned(
@@ -38,6 +48,7 @@ async fn fetch_pinned(
     binding: &Binding,
     storage: &Path,
     receipt: Option<(&str, &str)>,
+    source_revision: Option<u64>,
     expected: Option<(u64, u64)>,
 ) -> Result<Opened> {
     let verify_local = || -> Result<()> {
@@ -55,7 +66,7 @@ async fn fetch_pinned(
     {
         return Err(BackupError::Unverified);
     }
-    let target = transport_target(provider, profile, binding)?;
+    let target = transport_target(provider, profile, binding, source_revision)?;
     if target.identity != access.identity || expected.is_some() && access.identity != expected {
         return Err(BackupError::IdentityMismatch);
     }
@@ -155,6 +166,7 @@ async fn select_version(
             &record.binding,
             &e.owner.state,
             Some((&proof.commit, &proof.tree)),
+            Some(reg.revision),
             local,
         )
         .await?;

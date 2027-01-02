@@ -20,6 +20,212 @@ const PAYLOAD: &str = "backup-claims.json";
 const LIMIT: usize = 4 * 1024 * 1024;
 pub type OwnershipError = io::Error;
 
+pub const MANAGED_HANDOFF_SUPPORT: &str = "Managed handoff journal is enforced at startup.";
+pub const MANAGED_HANDOFF_JOURNAL: &str = "managed-handoff.json";
+
+/// Inspect the private handoff journal while holding the runtime exclusion.
+pub fn managed_handoff_pending(base: &Path) -> io::Result<bool> {
+    let path = base.join(MANAGED_HANDOFF_JOURNAL);
+    let file = match crate::config::open_regular(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let meta = file.metadata()?;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if meta.uid() != uid || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 {
+        return Err(invalid());
+    }
+    let bytes = read_bounded(file, 1024 * 1024)?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let pending = document.get("pending").ok_or_else(invalid)?;
+    let prior = document.get("prior").ok_or_else(invalid)?;
+    if !(prior.is_null() || prior.is_object()) || !(pending.is_null() || pending.is_object()) {
+        return Err(invalid());
+    }
+    Ok(!pending.is_null())
+}
+
+pub const MANAGED_START_SUPPORT: &str = "Immediate managed startup reservations are enforced.";
+pub const MANAGED_START_FILE: &str = "managed-start.json";
+
+/// An installer publishes this reservation while holding runtime, daemon
+/// and runner exclusion. Only the exact registered launchd process may
+/// claim the runtime and consume the reservation before accepting work.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedStart {
+    pub daemon: PathBuf,
+    pub job: PathBuf,
+    pub runtime_identity: [u64; 2],
+    pub daemon_identity: [u64; 2],
+    pub registry_sha256: String,
+}
+
+pub fn managed_start(base: &Path) -> io::Result<Option<ManagedStart>> {
+    let path = base.join(MANAGED_START_FILE);
+    let Some(bytes) = read_private(&path)? else {
+        return Ok(None);
+    };
+    if bytes.len() > 4096 || fs::symlink_metadata(path)?.mode() & 0o7777 != 0o600 {
+        return Err(invalid());
+    }
+    let reservation: ManagedStart = serde_json::from_slice(&bytes)?;
+    if !clean(&reservation.daemon)
+        || !clean(&reservation.job)
+        || reservation.registry_sha256.len() != 64
+        || !reservation
+            .registry_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(invalid());
+    }
+    Ok(Some(reservation))
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl ManagedStart {
+    fn matches(
+        &self,
+        runtime: &Path,
+        daemon: &Path,
+        registry: &Path,
+        pid: u32,
+        registered: impl FnOnce(&Self, u32) -> bool,
+    ) -> io::Result<bool> {
+        let runtime_metadata = runtime.symlink_metadata()?;
+        let binary = daemon.symlink_metadata()?;
+        Ok(self.daemon == daemon
+            && [runtime_metadata.dev(), runtime_metadata.ino()] == self.runtime_identity
+            && [binary.dev(), binary.ino()] == self.daemon_identity
+            && binary.is_file()
+            && sha256(&read_regular_bounded(registry, 16 * 1024 * 1024)?) == self.registry_sha256
+            && registered(self, pid))
+    }
+}
+
+pub fn managed_login_argv(base: &Path, daemon: &Path) -> Vec<PathBuf> {
+    vec![
+        daemon.into(),
+        "--runtime".into(),
+        base.join("runtime"),
+        "--registry".into(),
+        base.join("registry.json"),
+        "--writer-state".into(),
+        base.join("state"),
+        "--writer-logs".into(),
+        base.join("logs"),
+        "--interval-seconds".into(),
+        "300".into(),
+        "--no-v1".into(),
+    ]
+}
+
+/// Call after taking runtime exclusion and before starting any writer activity.
+pub fn claim_managed_start(
+    runtime: &Path,
+    registry: &Path,
+    managed_login_writer: bool,
+) -> io::Result<bool> {
+    let Some(base) = runtime.parent() else {
+        return Ok(true);
+    };
+    if runtime.file_name() != Some("runtime".as_ref()) {
+        return Ok(true);
+    }
+    let Some(reservation) = managed_start(base)? else {
+        return Ok(true);
+    };
+    if !managed_login_writer || registry != base.join("registry.json") {
+        return Ok(false);
+    }
+    let daemon = std::env::current_exe()?.canonicalize()?;
+    if !std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .eq(managed_login_argv(base, &daemon).into_iter().skip(1))
+    {
+        return Ok(false);
+    }
+    let matches = reservation.matches(
+        runtime,
+        &daemon,
+        registry,
+        std::process::id(),
+        managed_registration_matches,
+    )?;
+    consume_managed_start(base, &reservation, matches)
+}
+
+fn consume_managed_start(
+    base: &Path,
+    reservation: &ManagedStart,
+    matches: bool,
+) -> io::Result<bool> {
+    if !matches {
+        return Ok(false);
+    }
+    if managed_start(base)?.as_ref() != Some(reservation) {
+        return Err(invalid());
+    }
+    fs::remove_file(base.join(MANAGED_START_FILE))?;
+    File::open(base)?.sync_all()?;
+    Ok(true)
+}
+
+fn managed_registration_matches(reservation: &ManagedStart, pid: u32) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let expected_pid = pid.to_string();
+    let mut matched = false;
+    for domain in ["gui", "user"] {
+        let output = std::process::Command::new("/bin/launchctl")
+            .env_clear()
+            .args(["print", &format!("{domain}/{uid}/mesh.backup.local")])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let Ok(output) = output else { return false };
+        match output.status.code() {
+            Some(113) => {}
+            Some(0) if !matched => {
+                let Ok(text) = std::str::from_utf8(&output.stdout) else {
+                    return false;
+                };
+                matched = [
+                    ("path = ", reservation.job.to_str()),
+                    ("program = ", reservation.daemon.to_str()),
+                    ("pid = ", Some(expected_pid.as_str())),
+                ]
+                .into_iter()
+                .all(|(field, expected)| {
+                    let mut values = text
+                        .lines()
+                        .filter_map(|line| line.trim().strip_prefix(field));
+                    values.next().is_some_and(|value| Some(value) == expected)
+                        && values.next().is_none()
+                });
+                if !matched {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    matched
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Claims {
@@ -337,5 +543,63 @@ pub fn existing_owner(home: &Path) -> Option<ExistingOwner> {
         Some(ExistingOwner::LegacyJob)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod managed_start_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn startup_reservation_excludes_a_contender_and_is_consumed_before_registry_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let runtime = base.join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        let runtime_meta = runtime.symlink_metadata().unwrap();
+        let daemon = base.join("meshed-daemon");
+        fs::write(&daemon, b"fixture daemon").unwrap();
+        let daemon_meta = daemon.symlink_metadata().unwrap();
+        let registry = base.join("registry.json");
+        let bytes = b"fixture registry";
+        fs::write(&registry, bytes).unwrap();
+        let reservation = ManagedStart {
+            job: base.join("Library/LaunchAgents/mesh.backup.local.plist"),
+            daemon: daemon.clone(),
+            runtime_identity: [runtime_meta.dev(), runtime_meta.ino()],
+            daemon_identity: [daemon_meta.dev(), daemon_meta.ino()],
+            registry_sha256: sha256(bytes),
+        };
+        let exclusive = File::open(&runtime).unwrap();
+        exclusive.try_lock().unwrap();
+        let path = base.join(MANAGED_START_FILE);
+        fs::write(&path, serde_json::to_vec(&reservation).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        // A concurrently spawned child can briefly retain the open file
+        // description. Release our exclusion explicitly before the contender.
+        exclusive.unlock().unwrap();
+        drop(exclusive);
+        let foreground = File::open(&runtime).unwrap();
+        foreground.try_lock().unwrap();
+        assert!(!claim_managed_start(&runtime, &registry, false).unwrap());
+        assert_eq!(managed_start(&base).unwrap(), Some(reservation.clone()));
+        let registered_pid = 42;
+        let registered = |_: &ManagedStart, pid| pid == registered_pid;
+        assert!(
+            !reservation
+                .matches(&runtime, &daemon, &registry, 43, registered)
+                .unwrap()
+        );
+        let attempt = base.join("start-attempt.json");
+        fs::write(&attempt, b"installer recovery receipt").unwrap();
+        let matches = reservation
+            .matches(&runtime, &daemon, &registry, registered_pid, registered)
+            .unwrap();
+        assert!(consume_managed_start(&base, &reservation, matches).unwrap());
+        assert!(managed_start(&base).unwrap().is_none());
+        fs::write(&registry, b"updated after the first launch").unwrap();
+        assert!(claim_managed_start(&runtime, &registry, true).unwrap());
+        assert_eq!(fs::read(attempt).unwrap(), b"installer recovery receipt");
     }
 }

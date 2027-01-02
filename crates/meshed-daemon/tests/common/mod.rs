@@ -24,3 +24,23 @@ pub fn initialize(runtime: &std::path::Path, registry: &std::path::Path) {
 
 #[allow(dead_code)]
 pub mod fake_gh;
+
+// Parallel fixtures can fork while a permit is live. A duplicate descriptor
+// keeps its lock until exec. Retry only contention under the same runner.
+#[allow(dead_code)]
+pub fn admit_after_release(
+    owner: &meshed_daemon::ownership::Ownership,
+    runner: &meshed_core::LockGuard,
+    claim: &meshed_core::ownership::Claim,
+) -> std::io::Result<meshed_daemon::ownership::SourcePermit> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match owner.admit(runner, claim) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}

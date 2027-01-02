@@ -1,5 +1,7 @@
 //! folder-backup/3. The runner lease precedes every source permit. The held
 //! descriptors pin the things inspected, even if a path is replaced later.
+mod grant;
+
 use meshed_core::{
     LockGuard,
     config::read_regular_bounded,
@@ -7,6 +9,7 @@ use meshed_core::{
     validate_config,
 };
 use meshed_protocol::backup::BackupError;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -37,6 +40,7 @@ pub struct SourcePermit {
     epoch: Option<WorkerEpoch>,
     routes: Vec<(String, String)>,
     claim: Claim,
+    grant: Option<grant::GrantLease>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -126,6 +130,9 @@ impl SourcePermit {
         self._common.as_ref()
     }
     pub fn recheck(&self) -> io::Result<()> {
+        if let Some(grant) = &self.grant {
+            grant.recheck(&self.owner.state, &self.claim.root)?;
+        }
         self.owner.check_paths(
             &self.claim.root,
             self.claim.common_dir.as_deref(),
@@ -419,7 +426,6 @@ impl Ownership {
     }
 
     fn worker_epoch(&self, claim: &Claim) -> io::Result<WorkerEpoch> {
-        use sha2::{Digest, Sha256};
         if self.halted.load(Ordering::Acquire) {
             return Err(blocked());
         }
@@ -445,7 +451,18 @@ impl Ownership {
 
     pub(crate) fn inspect(&self, claim: &Claim) -> io::Result<SourcePermit> {
         self.check_legacy(claim)?;
-        let root = held_dir(&claim.root)?;
+        let grant = if self.v1.is_none() && claim.common_dir.is_none() {
+            grant::reopen(&self.state, &claim.root)?
+        } else {
+            None
+        };
+        let (root, grant) = match grant {
+            Some((root, lease)) => {
+                root.try_lock().map_err(io::Error::from)?;
+                (root, Some(lease))
+            }
+            None => (held_dir(&claim.root)?, None),
+        };
         let m = root.metadata()?;
         if (m.dev(), m.ino()) != (claim.dev, claim.ino) {
             return Err(blocked());
@@ -469,6 +486,7 @@ impl Ownership {
             epoch: None,
             routes: Vec::new(),
             claim: claim.clone(),
+            grant,
         };
         permit.recheck()?;
         Ok(permit)

@@ -7,6 +7,8 @@ read access to the repository can read the files and retained history.
 To try Mesh without a GitHub account, use the [local folder example](../README.md#data-mesh)
 or the [repository sync example](../README.md#repository-sync).
 
+The [development wizard](operators/install.md) supports App delivery over HTTPS and a separate App API grant with [dedicated SSH transport](operators/ssh-handover.md). Use a new generation when changing either identity. Never paste the App key into a wizard prompt or an agent conversation.
+
 ## Prepare Mesh
 
 [Install Mesh](../README.md#install) and keep the four binaries from the same
@@ -16,7 +18,7 @@ Follow [Start a local daemon](operators/folder-backup.md#start-a-local-daemon) i
 disposable account. Keep the writer running. In your client terminal set
 `RUNTIME` to the printed runtime path and `WRITER_STATE` to the exact
 directory passed to `--writer-state`. Keep both paths across restarts.
-The App flow uses `/usr/bin/git`, `/usr/bin/curl` and `/usr/bin/openssl`.
+On macOS, use the signed isolation package. The sandboxed transfer worker runs bundled Git and curl. If the worker is missing or fails verification, App access stops. Linux uses `/usr/bin/git` and `/usr/bin/curl`. Both platforms use `/usr/bin/openssl` for local App signing.
 
 ## Register and install the App
 

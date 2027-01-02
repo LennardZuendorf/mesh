@@ -50,7 +50,21 @@ async fn inspection_retries_a_transient_source_lock_under_the_runner() {
     let id = start(&f).await;
     let service = open(&f);
     let lock = std::fs::File::open(f.path("a/Notes")).unwrap();
-    lock.try_lock().unwrap();
+    // A concurrent Git child can briefly inherit the previous lease before
+    // exec. Acquire our own fixture lock before testing the reader's retry.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("fixture lock failed: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("prior source lease did not drain");
     let cmd = SyncCommand::Inspect {
         source_id: id,
         path: None,

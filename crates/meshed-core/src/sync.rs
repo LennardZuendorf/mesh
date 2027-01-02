@@ -53,6 +53,55 @@ pub enum Outcome {
     Review(Preview),
 }
 
+/// Check the entire ordered fetch batch before selecting any merge parents.
+/// An explicitly empty destination still needs a successful observation.
+pub fn admit_inputs<'a>(
+    expected: impl IntoIterator<Item = &'a str>,
+    observed: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    allow_empty_ref: bool,
+) -> Option<Vec<&'a str>> {
+    let mut expected = expected.into_iter();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut tips = Vec::new();
+    for (name, tip) in observed {
+        if expected.next() != Some(name) || !seen.insert(name) {
+            return None;
+        }
+        match tip {
+            Some(id)
+                if matches!(id.len(), 40 | 64)
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && id.bytes().any(|b| b != b'0') =>
+            {
+                tips.push(id)
+            }
+            None if allow_empty_ref => (),
+            _ => return None,
+        }
+    }
+    (expected.next().is_none() && !seen.is_empty()).then_some(tips)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Integration {
+    Incorporated,
+    FastForward,
+    Merge,
+}
+
+/// Both adapters establish a common ancestor before asking for a decision.
+/// Divergent history always needs a normal merge and unresolved conflicts
+/// block delivery. Storage controls how to keep both sides recoverable.
+pub fn integration(incoming_is_ancestor: bool, local_is_ancestor: bool) -> Integration {
+    if incoming_is_ancestor {
+        Integration::Incorporated
+    } else if local_is_ancestor {
+        Integration::FastForward
+    } else {
+        Integration::Merge
+    }
+}
+
 fn stale() -> io::Error {
     io::Error::other("sync inputs changed or require inspection")
 }
@@ -274,7 +323,8 @@ impl<'a> Cycle<'a> {
         let mut explicit_deletions = Vec::new();
         for incoming in tips {
             let base = h.merge_base(&current, incoming).await?;
-            if base == *incoming {
+            let decision = integration(base == *incoming, base == current);
+            if decision == Integration::Incorporated {
                 continue;
             }
             // A later destination can revert this change. Check each incoming
@@ -282,7 +332,7 @@ impl<'a> Cycle<'a> {
             if !self.local.held.is_empty() {
                 h.changed_paths(&base, incoming, &self.local.held).await?;
             }
-            if base == current {
+            if decision == Integration::FastForward {
                 current = incoming.clone();
                 continue;
             }

@@ -17,14 +17,39 @@ use std::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportError {
+    HistoryCapacity,
     Unavailable,
     Denied,
     Invalid,
     Changed,
 }
 
+/// The network adapter is given object bytes and a reviewed ref, never a
+/// path to the device store. A routed operation may not retry on the host.
+pub enum Exchange {
+    Read,
+    Fetch(String),
+    Publish {
+        old: Option<String>,
+        tip: String,
+        pack: Vec<u8>,
+    },
+}
+pub struct Received {
+    pub tip: Option<String>,
+    pub pack: Vec<u8>,
+}
+pub type ExchangeResult<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Received, TransportError>> + Send + 'a>,
+>;
+pub trait NetworkPort: Send + Sync {
+    fn exchange<'a>(&'a self, url: &'a str, reference: &'a str, op: Exchange)
+    -> ExchangeResult<'a>;
+}
+
 #[derive(Clone)]
 pub struct TransportTarget {
+    pub network: Option<std::sync::Arc<dyn NetworkPort>>,
     pub url: String,
     pub device_ref: String,
     pub args: Vec<OsString>,
@@ -217,6 +242,9 @@ impl Transport {
 
     async fn run(&self, t: &TransportTarget, tail: &[&str]) -> Result<Vec<u8>, TransportError> {
         t.check()?;
+        if t.network.is_some() {
+            return Err(TransportError::Denied);
+        }
         let mut args = t.args.clone();
         args.extend(tail.iter().map(OsString::from));
         let mut env = t.env.clone();
@@ -238,6 +266,14 @@ impl Transport {
     }
 
     pub async fn read_device(&self, t: &TransportTarget) -> Result<Option<String>, TransportError> {
+        if let Some(port) = &t.network {
+            t.check()?;
+            let reply = port.exchange(&t.url, &t.device_ref, Exchange::Read).await?;
+            if !reply.pack.is_empty() || reply.tip.as_deref().is_some_and(|s| !oid(s)) {
+                return Err(TransportError::Invalid);
+            }
+            return Ok(reply.tip);
+        }
         let out = self
             .run(
                 t,
@@ -280,22 +316,33 @@ impl Transport {
         if !oid(expected) || self.read_device(t).await?.as_deref() != Some(expected) {
             return Err(TransportError::Changed);
         }
-        self.run(
-            t,
-            &[
-                "-c",
-                "fetch.fsckObjects=true",
-                "fetch",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-recurse-submodules",
-                "--no-auto-maintenance",
-                "--",
-                &t.url,
-                expected,
-            ],
-        )
-        .await?;
+        if let Some(port) = &t.network {
+            let reply = port
+                .exchange(&t.url, &t.device_ref, Exchange::Fetch(expected.into()))
+                .await?;
+            if reply.tip.as_deref() != Some(expected) || reply.pack.is_empty() {
+                return Err(TransportError::Changed);
+            }
+            self.private_input(&["index-pack", "--strict", "--stdin"], Some(&reply.pack))
+                .await?;
+        } else {
+            self.run(
+                t,
+                &[
+                    "-c",
+                    "fetch.fsckObjects=true",
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--no-recurse-submodules",
+                    "--no-auto-maintenance",
+                    "--",
+                    &t.url,
+                    expected,
+                ],
+            )
+            .await?;
+        }
         if self.private_git(&["cat-file", "-t", expected]).await? != b"commit\n"
             || self.read_device(t).await?.as_deref() != Some(expected)
         {

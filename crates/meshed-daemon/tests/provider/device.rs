@@ -104,6 +104,7 @@ async fn disconnection_during_rev_parse_retries_only_the_original_storage() {
         .await
         .unwrap();
     let target = TransportTarget {
+        network: None,
         url: path.display().to_string(),
         identity: Some(identity),
         device_ref: DEVICE_REF.into(),

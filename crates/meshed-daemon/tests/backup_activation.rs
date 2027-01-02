@@ -124,6 +124,87 @@ async fn confirm_changed_scope() {
     assert!(f.service.registry().unwrap().sources.is_empty());
 }
 
+#[tokio::test]
+async fn identity_and_destination_mutations_share_retry_keys_across_restart() {
+    let f = Fixture::new();
+    let runtime = meshed_daemon::ipc::Runtime::create(&f.path("runtime")).unwrap();
+    let owner = runtime
+        .claim_writer(&f.path("registry.json"), &f.path("state"))
+        .unwrap();
+    let actor = start(&f).await.with_identity_owner(&owner);
+    let identity = |actor: &Actor, key: &str, payload: &str| {
+        actor.request(
+            f.ctx.clone(),
+            RequestV1 {
+                version: VERSION,
+                request_id: RequestId("identity-reservation".into()),
+                idempotency_key: Some(IdempotencyKey(key.into())),
+                command: CommandV1::ReserveIdentityOperation {
+                    state: owner.state_identity,
+                    revision: meshed_protocol::Revision(f.service.registry().unwrap().revision),
+                    payload: payload.into(),
+                },
+            },
+        )
+    };
+    let clean_payload = "a".repeat(64);
+    let changed_payload = "b".repeat(64);
+    let (_, destination) = prepare(&f, &actor, f.add("a")).await;
+    assert_eq!(
+        identity(&actor, "identity-first", &clean_payload)
+            .await
+            .result,
+        Ok(CommandResultV1::IdentityOperationReserved)
+    );
+    assert_eq!(
+        command(&f, &actor, destination.clone(), Some("identity-first")).await,
+        Err(ApiErrorV1::IdempotencyConflict)
+    );
+    assert!(f.service.registry().unwrap().sources.is_empty());
+    let published = command(&f, &actor, destination.clone(), Some("destination-first"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&published, CommandResultV1::Operation(op) if op.state == OperationState::Succeeded)
+    );
+    assert_eq!(
+        identity(&actor, "destination-first", &clean_payload)
+            .await
+            .result,
+        Err(ApiErrorV1::IdempotencyConflict)
+    );
+    drop(actor);
+
+    let restarted = restart(&f).with_identity_owner(&owner);
+    assert_eq!(
+        identity(&restarted, "identity-first", &clean_payload)
+            .await
+            .result,
+        Ok(CommandResultV1::IdentityOperationReserved)
+    );
+    assert_eq!(
+        identity(&restarted, "identity-first", &changed_payload)
+            .await
+            .result,
+        Err(ApiErrorV1::IdempotencyConflict)
+    );
+    assert_eq!(
+        identity(&restarted, "destination-first", &clean_payload)
+            .await
+            .result,
+        Err(ApiErrorV1::IdempotencyConflict)
+    );
+    assert_eq!(
+        command(&f, &restarted, destination.clone(), Some("identity-first")).await,
+        Err(ApiErrorV1::IdempotencyConflict)
+    );
+    assert_eq!(
+        command(&f, &restarted, destination, Some("destination-first")).await,
+        Ok(published)
+    );
+    assert_eq!(f.service.registry().unwrap().sources.len(), 1);
+}
+
 use meshed_core::{backup::history::History, ownership::load_claims};
 use meshed_daemon::watch::CaptureQueue;
 use std::fs;
@@ -929,7 +1010,9 @@ async fn explicit_rebind_of_uncertain_creation_checks_an_empty_repository_withou
     let permit = permits.try_acquire(&b.binding_id).unwrap().unwrap();
     respond(&ctx, "POST /user/repos", 0, json!({}));
     assert!(matches!(
-        provision.ensure(&profile, b, &permit).await,
+        provision
+            .ensure(&profile, b, &permit, f.service.registry().unwrap().revision)
+            .await,
         Err(BackupError::Unverified)
     ));
     drop(permit);
@@ -977,7 +1060,12 @@ async fn explicit_rebind_of_uncertain_creation_checks_an_empty_repository_withou
         .unwrap()
         .unwrap();
     provision
-        .ensure(&profile, replacement, &permit)
+        .ensure(
+            &profile,
+            replacement,
+            &permit,
+            f.service.registry().unwrap().revision,
+        )
         .await
         .unwrap();
     assert_eq!(fs::read(evidence).unwrap(), bytes);

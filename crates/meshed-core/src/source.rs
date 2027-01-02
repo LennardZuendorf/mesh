@@ -130,17 +130,31 @@ impl Source {
         {
             return Err("source requires review");
         }
+        self.reviewed_targets()
+    }
+
+    /// The common policy is usable by a disposable checkout adapter. The
+    /// production entry point still requires a private source above.
+    pub fn reviewed_targets(&self) -> Result<Vec<TargetId>, &'static str> {
+        if self.paused || !self.inbound_reviewed || self.revision == 0 || self.branch.is_empty() {
+            return Err("source requires review");
+        }
+        let mut names = std::collections::BTreeSet::new();
         let mut primary = None;
         let mut copies = vec![];
         for b in self.bindings.iter().filter(|b| b.enabled) {
-            if !matches!(
-                b.profile.as_ref(),
-                Some(ProfileRef {
-                    revision: 1..,
-                    generation: Some(1..),
-                    ..
-                })
-            ) || b.revision == 0
+            if !names.insert(&b.id.0)
+                // Local history may live on a device ref while remote copies use main.
+                || crate::targets::validate_target_fields(&b.id.0, &b.url, &b.target_ref).is_err()
+                || !matches!(
+                    b.profile.as_ref(),
+                    Some(ProfileRef {
+                        revision: 1..,
+                        generation: Some(1..),
+                        ..
+                    })
+                )
+                || b.revision == 0
                 || b.consent_digest.is_none()
             {
                 return Err("binding requires review");
@@ -154,5 +168,40 @@ impl Source {
         Ok(std::iter::once(primary.ok_or("select one primary")?)
             .chain(copies)
             .collect())
+    }
+
+    /// Applying a review is valid only for the same source, selected
+    /// generations, bindings and execution order that were inspected.
+    pub fn matches_review<'a>(
+        &self,
+        current: &Self,
+        order: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        self == current
+            && current
+                .reviewed_targets()
+                .is_ok_and(|targets| targets.iter().map(|id| id.0.as_str()).eq(order))
+    }
+}
+
+/// Read-back is evidence for just one exact binding. A failed guard is
+/// handled before this step and can never be repaired by a racing writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Readback {
+    Verified,
+    Unchanged,
+    Diverged,
+}
+pub fn readback(expected: &str, previous: Option<&str>, observed: Option<&str>) -> Readback {
+    if observed == Some(expected)
+        && matches!(expected.len(), 40 | 64)
+        && expected.bytes().all(|c| c.is_ascii_hexdigit())
+        && expected.bytes().any(|c| c != b'0')
+    {
+        Readback::Verified
+    } else if observed == previous {
+        Readback::Unchanged
+    } else {
+        Readback::Diverged
     }
 }

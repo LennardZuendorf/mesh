@@ -200,8 +200,9 @@ impl Provisioner {
         p: &Profile,
         b: &Binding,
         permit: &BindingPermit,
+        source_revision: u64,
     ) -> Result<ReadyTarget, BackupError> {
-        self.prepare(p, b, permit, None).await
+        self.prepare(p, b, permit, None, source_revision).await
     }
 
     /// The caller must pass the tip from the reviewed enrollment. Never
@@ -212,6 +213,7 @@ impl Provisioner {
         b: &Binding,
         permit: &BindingPermit,
         approved_tip: &str,
+        source_revision: u64,
     ) -> Result<ReadyTarget, BackupError> {
         if !matches!(approved_tip.len(), 40 | 64)
             || !approved_tip.bytes().all(|v| v.is_ascii_hexdigit())
@@ -222,7 +224,8 @@ impl Provisioner {
         if matches!(p.account, Account::Github { .. }) && b.remote_id.is_none() {
             return Err(BackupError::Unverified);
         }
-        self.prepare(p, b, permit, Some(approved_tip)).await
+        self.prepare(p, b, permit, Some(approved_tip), source_revision)
+            .await
     }
 
     async fn prepare(
@@ -231,6 +234,7 @@ impl Provisioner {
         b: &Binding,
         permit: &BindingPermit,
         approved: Option<&str>,
+        source_revision: u64,
     ) -> Result<ReadyTarget, BackupError> {
         let file = path(&self.state, b, permit)?;
         validate_location(p, &b.location)?;
@@ -319,7 +323,9 @@ impl Provisioner {
             identity: record.local,
             location: b.location.clone(),
             device_ref: b.device_ref.clone(),
-            policy: self.provider.bound_policy(p, b, record.remote_id)?,
+            policy: self
+                .provider
+                .bound_policy(p, b, record.remote_id, Some(source_revision))?,
         };
         if let Some(tip) = approved {
             let target = ready.clone().into_transport();
@@ -333,7 +339,9 @@ impl Provisioner {
                 return Err(BackupError::Stale);
             }
         } else if record.phase != Phase::Ready {
-            self.provider.check_empty(p, &b.location).await?;
+            self.provider
+                .check_empty(p, &b.location, &b.device_ref, source_revision)
+                .await?;
         }
         if record.phase != Phase::Ready {
             record.phase = Phase::Ready;
@@ -363,6 +371,7 @@ pub(crate) fn check_readers(
 impl ReadyTarget {
     pub fn into_transport(self) -> TransportTarget {
         TransportTarget {
+            network: self.policy.network,
             url: self.location.url,
             device_ref: self.device_ref,
             args: self.policy.args,
@@ -378,11 +387,12 @@ pub fn transport_target(
     provider: &Provider,
     p: &Profile,
     b: &Binding,
+    source_revision: Option<u64>,
 ) -> Result<TransportTarget, BackupError> {
     if p.profile_id != b.profile_id || p.revision != b.profile_revision || p.owner != b.owner {
         return Err(BackupError::IdentityMismatch);
     }
-    let policy = provider.bound_policy(p, b, b.remote_id)?;
+    let policy = provider.bound_policy(p, b, b.remote_id, source_revision)?;
     let identity = if p.transport == Transport::Local {
         Some(crate::provider::local_repository(Path::new(
             &b.location.url,

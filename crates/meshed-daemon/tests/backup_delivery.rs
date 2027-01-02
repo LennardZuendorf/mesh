@@ -415,7 +415,13 @@ async fn all_offline_then_restart() {
     fs::remove_file(f.path("copy.offline")).unwrap();
     let proof = f.worker().attempt(&id("copy"), &save).await.unwrap();
     let reg = RegistryStore::new(f.owner.registry.clone()).load().unwrap();
-    let target = transport_target(&f.provider(), &f.profile, &reg.bindings["copy"]).unwrap();
+    let target = transport_target(
+        &f.provider(),
+        &f.profile,
+        &reg.bindings["copy"],
+        Some(reg.revision),
+    )
+    .unwrap();
     let quarantine = fake_gh::bare(f.dir.path(), "recover.git");
     let transport = GitTransport::new(&quarantine);
     transport.fetch(&target, &proof.commit).await.unwrap();
@@ -644,12 +650,12 @@ if not (root/"revoked").exists():
     fs::remove_file(f.path("revoked")).unwrap();
     fs::write(f.path("probes"), "").unwrap();
     provider
-        .check_empty(&profile, &binding.location)
+        .check_empty(&profile, &binding.location, &binding.device_ref, 19)
         .await
         .unwrap();
     assert!(f.path("selected").is_file());
     assert_disposable_probes(&f.path("probes"));
-    let t = transport_target(&provider, &profile, &binding).unwrap();
+    let t = transport_target(&provider, &profile, &binding, Some(19)).unwrap();
     let source = GitTransport::new(&f.owner.state.join("history-notes"));
     source.push(&t, &save.commit).await.unwrap();
     assert_eq!(
@@ -657,7 +663,9 @@ if not (root/"revoked").exists():
         Some(save.commit.clone())
     );
     assert_eq!(
-        provider.check_empty(&profile, &binding.location).await,
+        provider
+            .check_empty(&profile, &binding.location, &binding.device_ref, 19)
+            .await,
         Err(BackupError::NotEmpty)
     );
     let recovery = fake_gh::bare(dir, "recovery.git");
@@ -696,6 +704,7 @@ exit 1
 "#,
     );
     let mut target = TransportTarget {
+        network: None,
         url: disk.display().to_string(),
         identity: Some((m.dev(), m.ino())),
         device_ref: DEVICE.into(),
@@ -783,10 +792,9 @@ impl Fixture {
                 .publish(&runner, next.revision, next.source_claims())
                 .unwrap();
         }
-        let source = self
-            .owner
-            .admit(&runner, &next.sources["notes"].claim())
-            .unwrap();
+        let source =
+            common::admit_after_release(&self.owner, &runner, &next.sources["notes"].claim())
+                .unwrap();
         (runner, source)
     }
 
@@ -850,7 +858,13 @@ async fn existing_tip_checks_use_disposable_storage() {
     fs::write(&probe, "").unwrap();
     let lease = f.permits.try_acquire(&primary).unwrap().unwrap();
     meshed_daemon::provision::Provisioner::new(&f.owner.state, f.provider())
-        .ensure_existing(&f.profile, &reg.bindings["primary"], &lease, &save.commit)
+        .ensure_existing(
+            &f.profile,
+            &reg.bindings["primary"],
+            &lease,
+            &save.commit,
+            reg.revision,
+        )
         .await
         .unwrap();
     assert_disposable_probes(&probe);
@@ -1698,3 +1712,6 @@ async fn missing_index_blocks_unchanged_retry_with_an_outstanding_copy() {
     assert!(git(&f.path("copy.git"), &["for-each-ref"]).is_empty());
     assert_eq!(f.pushes(), 1);
 }
+
+#[path = "common/layout_parity.rs"]
+mod layout_parity;

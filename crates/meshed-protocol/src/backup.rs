@@ -61,6 +61,9 @@ pub enum GithubAuthority {
         account_id: u64,
         session_id: String,
     },
+    PrivateGh {
+        account_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

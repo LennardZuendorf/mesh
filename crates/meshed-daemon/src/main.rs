@@ -91,11 +91,14 @@ async fn run() -> Result<(), String> {
   --writer-state DIR --writer-logs DIR --interval-seconds N
                               Start a writer (1 to 86400 seconds)
   --v1-config FILE | --no-v1  Enable folder sync with a writer and explicit ownership policy
+  --setup-session             No scheduler. Drain and exit on parent pipe closure
   --github-cli PATH           Trusted absolute gh executable for folder sync
   --version                   Print the daemon version and exit
 
 Without a mode the daemon observes existing state. Use mesh init for a fresh local trial.
-Run mesh service preview to review a foreground writer before starting sync."
+Run mesh service preview to review a foreground writer before starting sync.\n{}\n{}",
+            meshed_core::ownership::MANAGED_HANDOFF_SUPPORT,
+            meshed_core::ownership::MANAGED_START_SUPPORT
         );
         return Ok(());
     }
@@ -103,6 +106,8 @@ Run mesh service preview to review a foreground writer before starting sync."
         println!("meshed-daemon {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    meshed_daemon::isolation::configure_local_git()
+        .map_err(|_| "invalid bundled Git installation")?;
     if flag == Some("--recovery-record") {
         let result = meshed_daemon::recovery_export::standalone(args.skip(1))
             .await
@@ -117,6 +122,9 @@ Run mesh service preview to review a foreground writer before starting sync."
     let mut logs = None;
     let mut interval = None;
     let mut init = false;
+    let mut setup_session = false;
+    let mut foreground = None;
+    let mut selected = None;
     let mut v1_config = None;
     let mut no_v1 = false;
     let mut github_cli = None;
@@ -125,6 +133,9 @@ Run mesh service preview to review a foreground writer before starting sync."
             Some("--github-cli") if github_cli.is_none() => github_cli = Some(PathBuf::from(args.next().ok_or("missing gh path")?)),
             Some("--no-v1") if !no_v1 => no_v1 = true,
             Some("--v1-config") if v1_config.is_none() => v1_config = Some(PathBuf::from(args.next().ok_or("missing version 1 path")?)),
+            Some("--setup-session") if !setup_session && foreground.is_none() => setup_session = true,
+            Some("--foreground-source") if selected.is_none() => selected=Some(args.next().and_then(|v|v.into_string().ok()).ok_or("missing source")?),
+            Some("--foreground-revision") if foreground.is_none() && !setup_session => foreground = Some(args.next().and_then(|v| v.to_str()?.parse::<u64>().ok()).ok_or("missing foreground revision")?),
             Some("--init") if !init => init = true,
             Some("--runtime") if runtime.is_none() => runtime = Some(PathBuf::from(args.next().ok_or("missing runtime path")?)),
             Some("--registry") if registry.is_none() => registry = Some(PathBuf::from(args.next().ok_or("missing registry path")?)),
@@ -184,6 +195,9 @@ Run mesh service preview to review a foreground writer before starting sync."
             }
         }
     }
+    if (setup_session || foreground.is_some()) && (!no_v1 || writer_config.is_none()) {
+        return Err("setup session requires a managed folder runtime".into());
+    }
     let backup_owner = if no_v1 || v1_config.is_some() {
         let (state, logs, _) = writer_config
             .as_ref()
@@ -224,13 +238,40 @@ Run mesh service preview to review a foreground writer before starting sync."
         return Ok(());
     }
     let mut transport = Runtime::open(&runtime).map_err(|_| "runtime unavailable")?;
+    // Runtime::open holds the runtime and daemon exclusions used by handoff.
+    // Exit successfully while paused so the login job's KeepAlive policy does
+    // not repeatedly relaunch either approved bundle during recovery.
+    if let Some(base) = runtime.parent()
+        && runtime.file_name().is_some_and(|name| name == "runtime")
+        && !matches!(
+            meshed_core::ownership::managed_handoff_pending(base),
+            Ok(false)
+        )
+    {
+        eprintln!("meshed-daemon: startup deferred until managed handoff recovery is complete");
+        return Ok(());
+    }
+    if !matches!(
+        meshed_core::ownership::claim_managed_start(
+            &runtime,
+            &registry_path,
+            no_v1 && !setup_session && foreground.is_none(),
+        ),
+        Ok(true)
+    ) {
+        eprintln!("meshed-daemon: startup reserved for the approved managed login job");
+        return Ok(());
+    }
     // Hold through shutdown and detached worker drain, including startup recovery.
-    let _ownership = observation_state
+    let ownership = observation_state
         .as_deref()
         .map(|dir| transport.claim_writer(&registry_path, dir))
         .transpose()
         .map_err(|_| "registry or writer state unavailable")?;
     let mut registry = store.load().map_err(|_| "registry unavailable")?;
+    if foreground.is_some_and(|rev| rev != registry.revision || !registry.repositories.is_empty()) {
+        return Err("foreground writer review has changed".into());
+    }
     let journal = StatusJournal::open(&runtime.join("status.json"), 128, 16)
         .map_err(|_| "status journal unavailable")?;
     let operations = OperationStore::open(&runtime.join("operations.json"))
@@ -248,7 +289,10 @@ Run mesh service preview to review a foreground writer before starting sync."
         Arc::new(meshed_daemon::activation::Activation::new(owner, provider))
     });
     if let Some(service) = &backup {
-        actor = actor.with_backup(service.clone());
+        let claim = ownership.as_ref().ok_or("writer state was not claimed")?;
+        actor = actor
+            .with_backup(service.clone())
+            .with_identity_owner(claim);
         actor
             .recover_backups()
             .await
@@ -361,10 +405,45 @@ Run mesh service preview to review a foreground writer before starting sync."
                 .map_err(|_| "startup observation publication failed")?;
         }
     }
+    // Recovery may have completed an interrupted enrollment. Never inherit
+    // newly active folders from a different revision in a first-copy trial.
+    let scope = match (foreground, selected) {
+        (None, None) => None,
+        (Some(rev), selected)
+            if !recovery_required
+                && registry.revision == rev
+                && registry.repositories.is_empty() =>
+        {
+            let id = selected.unwrap_or_default();
+            if !registry.sources.is_empty()
+                && !registry.sources.get(&id).is_some_and(|s| {
+                    !s.paused && s.mode == meshed_protocol::backup::SourceMode::Sync
+                })
+            {
+                return Err("select one active source for foreground delivery".into());
+            }
+            Some((meshed_protocol::RootId(id), rev))
+        }
+        _ => return Err("foreground review changed during startup".into()),
+    };
     let actor = Arc::new(actor);
     let (sender, receiver) = tokio::sync::watch::channel(false);
     let (ready_sender, ready_receiver) = tokio::sync::oneshot::channel();
-    let timer = if let Some(seconds) = seconds.filter(|_| !recovery_required) {
+    let timer = if let Some(scope) = scope {
+        transport.restrict_to_foreground(scope.0.clone());
+        let worker = actor.clone();
+        let stop = receiver.clone();
+        let done = sender.clone();
+        Some(tokio::spawn(async move {
+            if ready_receiver.await.is_ok()
+                && worker.run_backups_for(stop, Some(scope)).await.is_err()
+            {
+                let _ = done.send(true);
+                return Err("foreground worker stopped".to_owned());
+            }
+            Ok(())
+        }))
+    } else if let Some(seconds) = seconds.filter(|_| !recovery_required && !setup_session) {
         let target = Arc::new(TimerTarget {
             actor: actor.clone(),
             shutdown: receiver.clone(),
@@ -391,6 +470,19 @@ Run mesh service preview to review a foreground writer before starting sync."
     } else {
         None
     };
+    // A dedicated pipe ties the temporary session to the wizard. EOF also
+    // covers a killed parent. A detached thread cannot hold Tokio shutdown.
+    if setup_session {
+        transport.restrict_to_setup();
+    }
+    if setup_session || foreground.is_some() {
+        let stop = sender.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
+            let _ = stop.send(true);
+        });
+    }
     let signal_sender = sender.clone();
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

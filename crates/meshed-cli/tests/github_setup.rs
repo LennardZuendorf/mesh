@@ -114,6 +114,50 @@ async fn app_setup_verifies_installation_then_exports_an_importable_grant() {
 }
 
 #[tokio::test]
+async fn private_gh_setup_previews_the_same_account_in_the_selected_cloud_tenant() {
+    let peer = Peer::new();
+    let account = 9_007_199_254_740_993_u64;
+    let input_id = account.to_string();
+    let child = peer.run(&[
+        "destination",
+        "setup",
+        "archive",
+        "--owner",
+        "example",
+        "--host",
+        "tenant.ghe.com",
+        "--method",
+        "private-gh",
+        "--generation",
+        "5",
+        "--account-id",
+        &input_id,
+    ]);
+    let mut request = peer.request().await;
+    assert!(request.frame.idempotency_key.is_none());
+    let profile = request.command()["backup"]["preview"]["profile"].clone();
+    assert_eq!(profile["host"], "tenant.ghe.com");
+    assert_eq!(profile["owner"], "example");
+    assert_eq!(
+        profile["transport"]["isolated"]["grant"],
+        json!({
+            "generation": 5,
+            "git": "github_https",
+            "api": {"private_gh": {"account_id": account}},
+            "create": false
+        })
+    );
+    request.ok(reply(profile, account)).await;
+    let result = Peer::finish(child, 0).await;
+    assert_eq!(result["kind"], "preview");
+    assert_eq!(result["data"]["setup"]["principal_id"], input_id);
+    assert_eq!(
+        result["data"]["setup"]["grant"]["api"]["private_gh"]["account_id"],
+        input_id
+    );
+}
+
+#[tokio::test]
 async fn container_setup_reviews_existing_private_storage_and_recovery() {
     let p = Peer::new();
     let child = p.run_human(&[

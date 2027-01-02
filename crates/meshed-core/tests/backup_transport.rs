@@ -73,6 +73,7 @@ async fn push_requires_the_advertised_predecessor_and_explicit_initial_creation(
     }
     let meta = fs::metadata(&to).unwrap();
     let target = TransportTarget {
+        network: None,
         url: to.to_str().unwrap().into(),
         device_ref: "refs/heads/planned".into(),
         args: vec![],
@@ -127,4 +128,131 @@ async fn push_requires_the_advertised_predecessor_and_explicit_initial_creation(
             .is_err()
     );
     assert_eq!(transport.read_device(&target).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn isolated_port_roundtrips_an_exact_pack_without_host_network_or_private_paths() {
+    use meshed_core::backup::transport::*;
+    use std::sync::{Arc, Mutex};
+    #[derive(Default)]
+    struct Worker(Mutex<Option<(String, Vec<u8>)>>);
+    impl NetworkPort for Worker {
+        fn exchange<'a>(
+            &'a self,
+            url: &'a str,
+            reference: &'a str,
+            op: Exchange,
+        ) -> ExchangeResult<'a> {
+            Box::pin(async move {
+                assert_eq!(url, "https://example.test/owner/project.git");
+                assert_eq!(reference, "refs/heads/main");
+                let mut current = self.0.lock().unwrap();
+                let mut pack = vec![];
+                match op {
+                    Exchange::Read => (),
+                    Exchange::Publish { old, tip, pack } => {
+                        if old.as_ref() != current.as_ref().map(|(id, _)| id) {
+                            return Err(TransportError::Changed);
+                        }
+                        assert!(pack.starts_with(b"PACK"));
+                        *current = Some((tip, pack));
+                    }
+                    Exchange::Fetch(expected) => {
+                        let (tip, bytes) = current.as_ref().ok_or(TransportError::Changed)?;
+                        assert_eq!(&expected, tip);
+                        pack.clone_from(bytes);
+                    }
+                }
+                Ok(Received {
+                    tip: current.as_ref().map(|(id, _)| id.clone()),
+                    pack,
+                })
+            })
+        }
+    }
+    let worker = Arc::new(Worker::default());
+    let target = TransportTarget {
+        network: Some(worker.clone()),
+        url: "https://example.test/owner/project.git".into(),
+        device_ref: "refs/heads/main".into(),
+        identity: None,
+        args: vec![],
+        env: vec![],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let src = root.join("src.git");
+    let dst = root.join("dst.git");
+    let git = |repo: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("/usr/bin/git")
+            .current_dir(repo)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    for p in [&src, &dst] {
+        std::fs::create_dir(p).unwrap();
+        git(p, &["init", "--bare", "--template="]);
+    }
+    // Exercise incompressible data above both the old worker and Git text caps.
+    let mut random = std::fs::File::open("/dev/urandom").unwrap();
+    let mut file = std::fs::File::create(src.join("payload")).unwrap();
+    std::io::copy(
+        &mut std::io::Read::take(&mut random, 17 * 1024 * 1024),
+        &mut file,
+    )
+    .unwrap();
+    drop(file);
+    let blob = git(&src, &["hash-object", "-w", "payload"]);
+    git(
+        &src,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            &blob,
+            "payload",
+        ],
+    );
+    let tree = git(&src, &["write-tree"]);
+
+    let commit = git(&src, &["commit-tree", &tree, "-m", "port"]);
+    let outgoing = Transport::new(&src);
+    assert_eq!(
+        outgoing.push(&target, &commit).await,
+        Err(TransportError::Denied)
+    );
+    outgoing
+        .push_exact(&target, &commit, ExpectedRef::Create)
+        .await
+        .unwrap();
+    let incoming = Transport::new(&dst);
+    incoming.fetch(&target, &commit).await.unwrap();
+    assert_eq!(git(&dst, &["cat-file", "-t", &commit]), "commit");
+    assert_eq!(git(&dst, &["for-each-ref"]), "");
+    assert_eq!(
+        outgoing
+            .push_exact(&target, &commit, ExpectedRef::Create)
+            .await,
+        Err(TransportError::Changed)
+    );
+    assert!(worker.0.lock().unwrap().as_ref().unwrap().1.len() > 16 * 1024 * 1024);
+    let update = git(&src, &["commit-tree", &tree, "-p", &commit, "-m", "next"]);
+    outgoing
+        .push_exact(&target, &update, ExpectedRef::At(&commit))
+        .await
+        .unwrap();
+    assert!(worker.0.lock().unwrap().as_ref().unwrap().1.len() < 1024);
+    incoming.fetch(&target, &update).await.unwrap();
+    assert_eq!(git(&dst, &["cat-file", "-t", &update]), "commit");
+    worker.0.lock().unwrap().as_mut().unwrap().1 = vec![42; 96];
+    assert!(incoming.fetch(&target, &update).await.is_err());
 }

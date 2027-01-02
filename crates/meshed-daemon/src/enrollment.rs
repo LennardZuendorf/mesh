@@ -38,6 +38,7 @@ pub(crate) struct Review {
     details: PreviewDetails,
     pub scopes: BTreeMap<String, Scope>,
     access: Vec<(TargetId, Access)>,
+    rotated_tips: BTreeMap<String, String>,
 }
 
 /// Anonymous files belong to one review, including its client, revision and
@@ -451,6 +452,27 @@ impl Enrollment {
         }
         review.details.page(review.preview.revision, cursor)
     }
+    // A provider API response cannot establish access over the selected Git
+    // transport. Exercise each exact ref in fresh disposable object storage.
+    async fn rotation_tip(
+        &self,
+        profile: &Profile,
+        binding: &Binding,
+        revision: u64,
+    ) -> Result<String> {
+        let target =
+            crate::provision::transport_target(&self.provider, profile, binding, Some(revision))?;
+        let scratch = crate::provider::Transfer::new(&self.owner.state).await?;
+        let wire = &scratch.transport;
+        let tip = wire
+            .read_device(&target)
+            .await
+            .map_err(incoming::error)?
+            .ok_or(BackupError::Unverified)?;
+        wire.fetch(&target, &tip).await.map_err(incoming::error)?;
+        Ok(tip)
+    }
+
     pub(crate) async fn confirm(
         &self,
         ctx: &ActorContext,
@@ -483,11 +505,18 @@ impl Enrollment {
             if &access != expected {
                 return Err(BackupError::Stale);
             }
+            if let Some(tip) = review.rotated_tips.get(&id.0)
+                && self.rotation_tip(profile, b, review.after.revision).await? != *tip
+            {
+                return Err(BackupError::Stale);
+            }
             if !access.missing
                 && !review.before.bindings.contains_key(&id.0)
                 && review.after.sources[&b.source_id.0].mode != SourceMode::Sync
             {
-                self.provider.check_empty(profile, &b.location).await?;
+                self.provider
+                    .check_empty(profile, &b.location, &b.device_ref, review.after.revision)
+                    .await?;
             }
         }
         self.lookup(ctx, &c.preview_id)?;
@@ -747,6 +776,13 @@ impl Enrollment {
                     },
                     _ => return Err(BackupError::Invalid),
                 };
+                let device_ref = if reg.sources[&key].mode == SourceMode::Sync {
+                    self.provider
+                        .verified_ssh_ref(p, &location, None)?
+                        .unwrap_or_else(|| "refs/heads/main".into())
+                } else {
+                    crate::backup::REMOTE_DEVICE_REF.into()
+                };
                 reg.bindings.insert(
                     name.clone(),
                     Binding {
@@ -765,12 +801,7 @@ impl Enrollment {
                             incomplete: true,
                         },
                         remote_id: None,
-                        device_ref: if reg.sources[&key].mode == SourceMode::Sync {
-                            "refs/heads/main"
-                        } else {
-                            crate::backup::REMOTE_DEVICE_REF
-                        }
-                        .into(),
+                        device_ref,
                     },
                 );
             }
@@ -797,6 +828,7 @@ impl Enrollment {
         let mut details = PreviewDetails::new(&self.owner.state).map_err(|_| BackupError::Io)?;
         let mut local = vec![];
         let mut accesses = vec![];
+        let mut rotated_tips = BTreeMap::new();
         let mut scopes = BTreeMap::new();
         for key in sources {
             let s = reg
@@ -903,7 +935,9 @@ impl Enrollment {
                             return Err(BackupError::Collision);
                         }
                         if !proposed && s.mode != SourceMode::Sync {
-                            self.provider.check_empty(p, &b.location).await?;
+                            self.provider
+                                .check_empty(p, &b.location, &b.device_ref, reg.revision)
+                                .await?;
                         }
                         preview.effects.push(format!(
                             "{} {}",
@@ -927,6 +961,14 @@ impl Enrollment {
                     b.access.readers = a.readers.clone();
                     b.access.incomplete = a.incomplete;
                     preview.access = true;
+                    if reauthorize && changed {
+                        let tip = self.rotation_tip(p, b, reg.revision).await?;
+                        preview.effects.push(format!(
+                            "Verified {} {} at {tip}",
+                            b.binding_id.0, b.device_ref
+                        ));
+                        rotated_tips.insert(k.clone(), tip);
+                    }
                     accesses.push((b.binding_id.clone(), a));
                 }
                 preview.bindings.push(b.clone());
@@ -1023,6 +1065,7 @@ impl Enrollment {
             details: details.finish().map_err(|_| BackupError::Io)?,
             scopes,
             access: accesses,
+            rotated_tips,
         })
     }
 }

@@ -1,6 +1,7 @@
 """Exercise package metadata, icons and casks without launching or installing software."""
 
 import hashlib
+import json
 import plistlib
 from pathlib import Path
 import shutil
@@ -91,6 +92,62 @@ class PackageTests(unittest.TestCase):
                 # The BMP header records the start of the BGR pixel bytes.
                 pixel_offset = int.from_bytes(data[10:14], "little")
                 self.assertEqual(data[pixel_offset:pixel_offset + 3], expected)
+
+    def test_isolation_lock_rejects_replaced_native_tool(self):
+        path = self.work / "native"
+        path.write_bytes(b"approved native binary")
+        license_path = self.work / "license"
+        license_path.write_text("fixture copyright")
+        def pin(file):
+            return {"path": file.name, "sha256": build.isolation.digest(file)}
+        lock = self.work / "tools.json"
+        files = {name: {
+            "binary": pin(path),
+            "license": pin(license_path),
+            "origin": "https://example.invalid/tools",
+            "version": "1.2.3",
+            "updateOwner": "fixture",
+        } for name in build.isolation.TOOLS}
+        lock.write_text(json.dumps({"version": 1, "files": files}))
+        self.assertEqual(set(build.isolation.load_lock(lock)), build.isolation.TOOLS)
+        without_api_tool = {name: entry for name, entry in files.items() if name != "curl"}
+        lock.write_text(json.dumps({"version": 1, "files": without_api_tool}))
+        with self.assertRaisesRegex(SystemExit, "missing a required tool"):
+            build.isolation.load_lock(lock)
+        lock.write_text(json.dumps({"version": 1, "files": files}))
+        path.write_bytes(b"replacement binary")
+        with self.assertRaisesRegex(SystemExit, "checksum mismatch"):
+            build.isolation.load_lock(lock)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires codesign")
+    def test_isolation_package_rejects_signed_nonexecutable_push_guard(self):
+        guard = self.work / "pre-push"
+        shutil.copy("/usr/bin/true", guard)
+        build.isolation.sign(guard, "-", build.run)
+        sha = build.isolation.digest(guard)
+        build.isolation.check_signed_executable(guard, sha, build.run)
+        guard.chmod(0o644)
+        build.run("/usr/bin/codesign", "--verify", "--strict", guard, check=True)
+        with self.assertRaisesRegex(SystemExit, "Invalid signed package executable"):
+            build.isolation.check_signed_executable(guard, sha, build.run)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires native AppKit tools")
+    def test_grant_helper_refuses_headless_pick_and_forged_grants(self):
+        binary = build.isolation.assemble_grant(
+            self.work / "MeshGrant.app", "1.2.3", "-", build.run,
+            bundle_id="com.meshed.grant.fixture",
+        )
+        for arguments, receipt, error in (
+            (["pick"], b"", "human_action"),
+            (["resolve"], b"{}", "invalid_grant"),
+            (["resolve"], b'{"version":1,"path":"/","inode":0,"device":0,"bookmark":"AA=="}', "grant_changed"),
+            (["handoff"], b"\x00\xff\xff\xff", "invalid_grant"),
+        ):
+            with self.subTest(arguments=arguments, error=error):
+                response = subprocess.run([binary, *arguments], input=receipt,
+                                          cwd=self.work, env={}, capture_output=True, timeout=15)
+                self.assertEqual(response.returncode, 1)
+                self.assertEqual(json.loads(response.stdout), {"error": error})
 
     def test_local_cask_pins_single_dmg_and_escapes_paths(self):
         image, line = self.image("0.2.2-beta.5", "aarch64-apple-darwin")

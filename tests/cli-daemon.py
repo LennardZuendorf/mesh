@@ -17,6 +17,12 @@ import tempfile
 import termios
 import time
 import uuid
+from types import SimpleNamespace
+
+
+# One install approval can fingerprint both debug binaries several times
+# before printing the next prompt. Bound each step, including JSON previews.
+INSTALL_STEP_SECONDS = 90
 
 
 def until(predicate, seconds=10):
@@ -62,8 +68,9 @@ class Fixture:
         self.run(*self.daemon, "--init")
 
     def run(self, *args, exit_code=0):
+        installer = args[:2] in ((self.cli, "install"), (self.cli, "service"))
         result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=45, **self.options)
+                                timeout=INSTALL_STEP_SECONDS if installer else 45, **self.options)
         assert result.returncode == exit_code, (args, result.returncode,
                                                  result.stdout, result.stderr)
         return result.stdout
@@ -185,20 +192,328 @@ def mutate(f, action, key, *, state="succeeded", **fields):
     return op
 
 
+def guided_installation(f):
+    home = f.root / "home"
+    folder = f.root / "trial"
+    folder.mkdir()
+    (folder / "test.txt").write_bytes(b"first copy\n")
+    # Force retained history to span multiple 100-entry detail pages.
+    for index in range(101):
+        (folder / f"retained-{index:03d}").write_bytes(b"history")
+    for remote in ["primary.git", "copy.git"]:
+        f.git(f.root, "init", "--bare", "-b", "main", remote)
+        (f.root / remote).chmod(0o700)
+    master, slave = pty.openpty()
+    transcript = bytearray()
+
+    def finish(process, start):
+        # The wizard can spend ten seconds draining its daemon before it
+        # fingerprints both binaries again. Keep reading the PTY throughout.
+        deadline = time.monotonic() + INSTALL_STEP_SECONDS
+        while process.poll() is None:
+            if time.monotonic() >= deadline:
+                raise AssertionError(("installer did not exit", transcript[start:][-2048:]))
+            if select.select([master], [], [], 0.1)[0]:
+                transcript.extend(os.read(master, 8192))
+        while select.select([master], [], [], 0)[0]:
+            transcript.extend(os.read(master, 8192))
+        return process.returncode
+
+    try:
+        with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
+                              stderr=slave, start_new_session=True, **f.options) as child:
+            def reply(prompt, answer, before_answer=None):
+                start = len(transcript)
+                deadline = time.monotonic() + INSTALL_STEP_SECONDS
+                while prompt not in transcript[start:]:
+                    if time.monotonic() >= deadline or child.poll() is not None:
+                        raise AssertionError(("waiting for installer prompt", prompt,
+                                              child.returncode, transcript[-2048:]))
+                    if select.select([master], [], [], 0.1)[0]:
+                        transcript.extend(os.read(master, 8192))
+                if before_answer is not None:
+                    before_answer()
+                os.write(master, answer + b"\n")
+            try:
+                reply(b"Initialize private storage?", b"y")
+                reply(b"Start this local session", b"y")
+                reply(b"Choose [", b"local")
+                reply(b"Local profile name?", b"disk")
+                reply(b"Apply this exact preview", b"y")
+                reply(b"Choose [", b"folder")
+                reply(b"Absolute folder path?", bytes(folder))
+                reply(b"Primary (", b"disk=" + bytes(f.root / "primary.git"))
+                reply(b"Additional copy", b"disk=" + bytes(f.root / "copy.git"))
+                reply(b"Additional copy", b"")
+                reply(b"Exclude relative", b"")
+                # This first enrollment can also have paginated incoming details.
+                reply(b"Reviewed repository readers", b"y")
+                reply(b"Apply this exact preview", b"y")
+                reply(b"Choose [", b"status")
+                reply(b"Choose [", b"done")
+                reply(b"Approve this foreground writer", b"y")
+                until(lambda: all((f.root / repo / "refs/heads/main").exists()
+                                  for repo in ["primary.git", "copy.git"]), seconds=40)
+                for repo in ["primary.git", "copy.git"]:
+                    assert f.git(f.root / repo, "show", "main:test.txt") == b"first copy"
+                tip = f.git(f.root / "primary.git", "rev-parse", "main")
+                assert f.git(f.root / "copy.git", "rev-parse", "main") == tip
+                registry = json.loads((home / ".local/share/mesh/registry.json").read_bytes())
+                source, = registry["sources"]
+                output = f.root / "trial-restore"
+                reply(b"Check each copy", b"restore")
+                for attempt in range(2):
+                    reply(b"Source ID for the restore trial?", source.encode())
+                    reply(b"Full version to restore?", tip)
+                    reply(b"New output directory", bytes(output))
+                    reply(b"Restore this version", b"y")
+                    if attempt == 0:
+                        until(lambda: (output / "test.txt").is_file())
+                        # Wait for the next prompt before moving the successful extraction.
+                        reply(b"Check each copy", b"restore")
+                        output.rename(f.root / "first-restored")
+                    else:
+                        reply(b"Check each copy", b"stop")
+                for restored in [output, f.root / "first-restored"]:
+                    assert (restored / "test.txt").read_bytes() == (folder / "test.txt").read_bytes()
+                if os.uname().sysname == "Darwin":
+                    reply(b"optional mesh launcher", b"n")
+                reply(b"agent skill installation", b"n")
+                if os.uname().sysname == "Darwin":
+                    reply(b"optional login startup", b"n")
+                assert finish(child, 0) == 0, transcript
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+        registry_path = home / ".local/share/mesh/registry.json"
+        saved = registry_path.read_bytes()
+        installed = record(f.run(f.cli, "install", "--preview", "--json"))["data"]
+        assert installed["inventory"]["configured"]["active"]
+
+        def check_finished(process, start, *, exit_code=0, forbidden=()):
+            exit_status = finish(process, start)
+            output = transcript[start:]
+            assert exit_status == exit_code, output
+            for prompt in (*forbidden, b"optional mesh launcher", b"agent skill installation",
+                           b"optional login startup"):
+                assert prompt not in output, output
+            assert registry_path.read_bytes() == saved
+            assert not (home / ".local/share/mesh/runtime/daemon.sock").exists()
+            return output
+
+        def check_paused(process, start, forbidden=()):
+            refused = check_finished(process, start, forbidden=forbidden)
+            assert b"Installation paused" in refused and b"again to resume" in refused
+
+        start = len(transcript)
+        with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
+                              stderr=slave, start_new_session=True, **f.options) as child:
+            try:
+                reply(b"Start this local session", b"n")
+                check_paused(child, start, (b"Approve this foreground writer",))
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+        with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
+                              stderr=slave, start_new_session=True, **f.options) as child:
+            try:
+                reply(b"Start this local session", b"y")
+                for more in [b"n", b"y"]:
+                    reply(b"Choose [", b"local")
+                    reply(b"Local profile name?", b"disk")
+                    start = len(transcript)
+                    reply(b"Read the next page?", more)
+                    assert b"retained-000" in transcript[start:]
+                    if more == b"y":
+                        reply(b"Allow the new destination", b"n")
+                        assert b"retained-100" in transcript[start:]
+                reply(b"Choose [", b"done")
+                start = len(transcript)
+                reply(b"Approve this foreground writer", b"n")
+                check_paused(child, start)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+        journal = registry_path.with_name("managed-handoff.json")
+        invalid_journal = b'{"pending":null,"prior":'
+
+        def invalidate_journal():
+            journal.write_bytes(invalid_journal)
+            journal.chmod(0o600)
+
+        def invalidate_after_rescan():
+            # The first prompt can precede the startup scan. Wait for the
+            # fresh edit on both copies before testing journal reinspection.
+            def delivered():
+                refs = [(f.root / repo / "refs/heads/main").read_bytes().strip()
+                        for repo in ("primary.git", "copy.git")]
+                return refs[0] == refs[1] and refs[0] != tip
+
+            until(delivered, seconds=60)
+            invalidate_journal()
+
+        for foreground in (False, True):
+            start = len(transcript)
+            with subprocess.Popen([f.cli, "install"], stdin=slave, stdout=slave,
+                                  stderr=slave, start_new_session=True, **f.options) as child:
+                try:
+                    reply(b"Start this local session", b"y")
+                    if foreground:
+                        (folder / "test.txt").write_bytes(b"second copy\n")
+                        reply(b"Choose [", b"done")
+                        reply(b"Approve this foreground writer", b"y")
+                        reply(b"Check each copy", b"stop", invalidate_after_rescan)
+                    else:
+                        reply(b"Choose [", b"done", invalidate_journal)
+                    forbidden = () if foreground else (b"Approve this foreground writer",)
+                    output = check_finished(child, start, exit_code=6, forbidden=forbidden)
+                    assert b"cannot verify the managed handoff journal" in output, output
+                    assert journal.read_bytes() == invalid_journal
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+            journal.unlink()
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert not (home / ".local/share/mesh/runtime/daemon.sock").exists()
+    assert not (home / "Library/LaunchAgents").exists()
+    assert record(f.run(f.cli, "install", "--json"))["data"]["stage"] == "setup"
+
+
 def installation(f):
     def run(*args):
         return record(f.run(f.cli, *args, "--json"))["data"]
 
     home = f.root / "home"
     runtime = home / ".local/share/mesh/runtime"
-    assert run("init")["runtime"] == str(runtime)
+    review = run("install", "--preview")
+    assert review["stage"] == "initialize" and not runtime.exists()
+    assert review["revision"] == review["resume"]["revision"] == "0"
+    init = ("install", "--approve", "--preview", review["preview_id"],
+            "--revision", str(review["revision"]), "--key", "first-run")
+    assert run(*init)["runtime"] == str(runtime)
+    assert run(*init)["replayed"]
+    assert run("install", "--preview")["stage"] == "setup"
     for name in ("admin.credential", "observer.credential"):
         assert (runtime / name).stat().st_mode & 0o777 == 0o600
     plan = run("service", "preview")
     assert plan["action"] == "install" and plan["argv"][0] == str(f.daemon[0])
+    def pending_inspection(pid, reason=None):
+        # The old process can still own the socket after the installer has
+        # journaled the reviewed stop and before launchd drains the writer.
+        journal = runtime.parent / "managed-handoff.json"
+        package = dict(daemon=plan["argv"][0], version="0.3.2", team="A1B2C3D4E5",
+                       code_hash="a" * 40, daemon_sha256="b" * 64)
+        candidate = dict(package, version="0.3.3", daemon=str(f.root / "candidate"))
+        change = dict(old=package, new=candidate, rollback=False, base=[], runtime=[],
+                      state=[], agents=[], registry="c" * 64)
+        contents = json.dumps(dict(pending=change, prior=None)).encode()
+        with journal.open("xb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(contents)
+        try:
+            view = run("install", "--preview")
+            assert view["blocking_code"] == "handoff_pending", view
+            assert view["inventory"]["handoff_pending"]
+            assert not any(view["capabilities"][key] for key in
+                           ("attach", "temporary_session", "login_startup", "local_trial", "replace_writer"))
+            inventory = view["inventory"]
+            assert inventory.get("owner_pid") == pid
+            assert inventory.get("owner_blocking_code") == reason
+            if reason is None:
+                assert inventory["delivery"]["connected"] and not inventory["delivery"]["stale"]
+            else:
+                assert inventory["delivery"]["unavailable"]
+            assert journal.read_bytes() == contents
+        finally:
+            journal.unlink()
+
+    with socket.socket(socket.AF_UNIX) as unavailable:
+        unavailable.bind(str(runtime / "daemon.sock"))
+        try:
+            unverified = run("install", "--preview")
+            assert unverified["blocking_code"] == "owner_unverified"
+            assert unverified["inventory"]["owner_blocking_code"] == "owner_unverified"
+            assert not unverified["capabilities"]["attach"]
+            pending_inspection(None, "owner_unverified")
+        finally:
+            (runtime / "daemon.sock").unlink()
+
+    # Closing the parent's private pipe must drain and release ownership,
+    # including when the wizard disappears before the user finishes setup.
+    for _ in range(2):
+        child = subprocess.Popen([*plan["argv"], "--setup-session"],
+                                 stdin=subprocess.PIPE, stderr=subprocess.PIPE, **f.options)
+        try:
+            until(lambda: child.poll() is not None or (runtime / "daemon.sock").exists())
+            assert child.poll() is None, child.stderr.read()
+            attached = run("install", "--preview")
+            assert attached["stage"] == "attach" and attached["capabilities"]["attach"]
+            assert attached["inventory"]["owner_pid"] == child.pid
+            pending_inspection(child.pid)
+            assert run("doctor")["mode"] == "daemon"
+            # Even an authenticated admin (here the parent of the daemon)
+            # may not submit normal writer mutations to the setup transport.
+            native(SimpleNamespace(runtime=runtime), {"sync_now": {"repo_id": "unrelated"}},
+                   "blocked-test", error="unauthorized")
+            other = subprocess.run([*plan["argv"], "--setup-session"], input=b"",
+                                   capture_output=True, timeout=5, **f.options)
+            assert other.returncode != 0 and child.poll() is None
+        finally:
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0, child.stderr.read()
+        assert not (runtime / "daemon.sock").exists()
+        assert run("service", "preview")["action"] == "install"
+    # A daemon at another path can authenticate using the same runtime but
+    # cannot authorize setup with this installation's helpers or grants.
+    foreign_daemon = f.root / "foreign-daemon"
+    shutil.copy2(plan["argv"][0], foreign_daemon)
+    child = subprocess.Popen([foreign_daemon, *plan["argv"][1:], "--setup-session"],
+                             stdin=subprocess.PIPE, stderr=subprocess.PIPE, **f.options)
+    try:
+        until(lambda: child.poll() is not None or (runtime / "daemon.sock").is_socket())
+        assert child.poll() is None, "foreign daemon exited during startup"
+        review = run("install", "--preview")
+        assert review["stage"] == "attach" and not review["capabilities"]["attach"]
+        assert review["inventory"]["owner_pid"] == child.pid
+        assert review["blocking_code"] == "owner_incompatible"
+        assert review["inventory"]["owner_blocking_code"] == "owner_incompatible"
+        pending_inspection(child.pid, "owner_incompatible")
+        assert child.poll() is None
+    finally:
+        child.stdin.close()
+        assert child.wait(timeout=10) == 0, child.stderr.read()
+    assert not (runtime / "daemon.sock").exists()
+    # Old foreground approvals cannot start a writer against a new registry.
+    denied = subprocess.run([*plan["argv"], "--foreground-revision", "0"],
+                            input=b"", capture_output=True, timeout=10, **f.options)
+    assert denied.returncode != 0 and not (runtime / "daemon.sock").exists()
+    revision = run("install", "--preview")["revision"]
+    session = subprocess.Popen([*plan["argv"], "--foreground-revision", str(revision)],
+                               stdin=subprocess.PIPE, stderr=subprocess.PIPE, **f.options)
+    try:
+        until(lambda: session.poll() is not None or (runtime / "daemon.sock").is_socket())
+        assert session.poll() is None, session.stderr.read()
+        native(SimpleNamespace(runtime=runtime), {"sync_now": {"repo_id": "unrelated"}},
+               "blocked-foreground", error="unauthorized")
+        assert run("doctor")["mode"] == "daemon"
+    finally:
+        session.stdin.close()
+        assert session.wait(timeout=15) == 0, session.stderr.read()
+    assert not (runtime / "daemon.sock").exists()
     if os.uname().sysname == "Darwin":
         job = home / "Library/LaunchAgents/mesh.backup.local.plist"
         assert not job.exists()
+        runner = runtime.parent / "state/runner.lock"
+        with runner.open("xb") as lock:
+            lock.write(b"retained")
+        try:
+            f.run(f.cli, "service", "install", "--preview", run("service", "preview")["preview_id"],
+                  "--approve", "--json", exit_code=3)
+            assert not job.exists() and runner.read_bytes() == b"retained"
+        finally:
+            runner.unlink()
         for action in ("install", "uninstall", "rollback"):
             current = run("service", "preview")
             assert current["action"] == action
@@ -795,7 +1110,7 @@ def main():
     if binaries[0] == binaries[1] or not all(p.is_file() and os.access(p, os.X_OK)
                                            for p in binaries):
         parser.error("two different executable files required")
-    for case in [installation, legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
+    for case in [guided_installation, installation, legacy, observer, container_login, admin, tui, tui_terminal_edges, tui_replay, writer, recovery_blocked, watch_recovery]:
         with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as temp:
             case(Fixture(Path(temp), *binaries))
             print(f"ok {case.__name__}", flush=True)

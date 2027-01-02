@@ -75,6 +75,7 @@ struct Slot {
 }
 
 pub struct CaptureQueue {
+    pub(crate) scope: Option<(RootId, u64)>,
     owner: Ownership,
     slots: Mutex<HashMap<RootId, Slot>>,
     delivery: Option<Arc<crate::delivery::Delivery>>,
@@ -86,6 +87,7 @@ impl CaptureQueue {
         Self {
             owner,
             slots: Mutex::default(),
+            scope: None,
             delivery: None,
             wake: Notify::new(),
         }
@@ -208,6 +210,13 @@ impl CaptureQueue {
         self.owner
             .verify(&runner, registry.source_claims())
             .map_err(|_| BackupError::Unavailable)?;
+        if self
+            .scope
+            .as_ref()
+            .is_some_and(|(selected, rev)| selected != id || *rev != registry.revision)
+        {
+            return Err(BackupError::Stale);
+        }
         let source = registry
             .sources
             .get(&id.0)
@@ -360,6 +369,10 @@ impl CaptureQueue {
                     };
                     let enabled = |s: &SourceRecord| {
                         !s.paused
+                            && self
+                                .scope
+                                .as_ref()
+                                .is_none_or(|(id, rev)| *id == s.source_id && *rev == reg.revision)
                             && (self.delivery.is_none()
                                 || s.mode == meshed_protocol::backup::SourceMode::Sync)
                     };

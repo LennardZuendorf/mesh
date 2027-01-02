@@ -12,6 +12,71 @@ async fn absent_socket_returns_error() {
 }
 
 #[tokio::test]
+async fn pinned_client_rejects_a_competing_process_and_endpoint_replacement_before_send() {
+    use meshed_client::{ClientError, RequestError};
+    use meshed_protocol::*;
+    use std::os::unix::fs::MetadataExt;
+    use tokio::{io::AsyncReadExt, net::UnixListener};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("socket");
+    let listener = UnixListener::bind(&path).unwrap();
+    let meta = dir.path().metadata().unwrap();
+    let socket = path.symlink_metadata().unwrap();
+    let endpoint = [meta.dev(), meta.ino(), socket.dev(), socket.ino()];
+    let pid = std::process::id();
+
+    let server = async {
+        let (mut foreign, _) = listener.accept().await.unwrap();
+        assert_eq!(foreign.read(&mut [0]).await.unwrap(), 0);
+        let (mut reviewed, _) = listener.accept().await.unwrap();
+        assert!(matches!(
+            read_frame::<_, ClientFrameV1>(&mut reviewed).await.unwrap(),
+            ClientFrameV1::Authenticate { .. }
+        ));
+        write_frame(
+            &mut reviewed,
+            &ServerFrameV1::Authenticated {
+                client_id: ClientId("reviewed".into()),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    let client = async {
+        assert!(matches!(
+            DaemonClient::connect_pinned(&path, vec![1].into(), endpoint, Some(pid + 1)).await,
+            Err(ClientError::UntrustedPeer)
+        ));
+        let (client, peer) =
+            DaemonClient::connect_pinned(&path, vec![1].into(), endpoint, Some(pid))
+                .await
+                .unwrap();
+        assert_eq!(peer.pid, pid);
+        client
+    };
+    let ((), client) = tokio::join!(server, client);
+    // Keep the old socket inode allocated so this replacement cannot reuse it.
+    std::fs::rename(&path, dir.path().join("reviewed")).unwrap();
+    let _replacement = UnixListener::bind(&path).unwrap();
+    let request = RequestV1 {
+        version: VERSION,
+        request_id: RequestId("requested-after-approval".into()),
+        idempotency_key: None,
+        command: CommandV1::Status,
+    };
+    assert!(matches!(
+        client
+            .request_until(
+                request,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+            )
+            .await,
+        Err(RequestError::BeforeSend(ClientError::UntrustedPeer))
+    ));
+}
+
+#[tokio::test]
 async fn request_rejects_mismatched_correlation_and_connection_eof() {
     use meshed_protocol::*;
     use tokio::net::UnixListener;
