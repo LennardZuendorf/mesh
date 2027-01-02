@@ -4,7 +4,9 @@
 //
 //   changes.mjs          print the plan; in Actions also write it to $GITHUB_OUTPUT
 //   changes.mjs gate     the `ci` job: fail unless every job in $NEEDS did what the plan asked
-import {execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+import {execFileSync, spawn} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -85,6 +87,34 @@ export function gate(needs) {
 
 const git = (root, ...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
 
+export function validSubject(subject) {
+  return /^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-zA-Z0-9._/-]+\))?!?: \S/.test(subject);
+}
+
+export function checkTitle(current, head, base) {
+  if (!head || !base || current.head !== head || current.base !== base) throw new Error('PR head or base changed');
+  if (!validSubject(current.title)) throw new Error('PR title must start with a type and summary, e.g. fix(cli): handle spaces');
+}
+
+// Use the PR head to exclude the synthetic merge commit created by Actions.
+export async function checkSubjects(root, base, head) {
+  if (!base || !head) throw new Error('Missing PR base or head');
+  // Mark the first line with NUL. Stream bodies so long histories cannot overflow execFileSync.
+  const log = spawn('git', ['log', '--format=%x00%H %B', '--end-of-options', base + '..' + head, '--'],
+    {cwd: root, stdio: ['ignore', 'pipe', 'inherit']});
+  const invalid = [];
+  const lines = createInterface({input: log.stdout});
+  const [[code]] = await Promise.all([once(log, 'close'), (async () => {
+    for await (const line of lines) {
+      if (!line.startsWith('\0')) continue;
+      const space = line.indexOf(' ');
+      if (!validSubject(line.slice(space + 1))) invalid.push(line.slice(1, space));
+    }
+  })()]);
+  if (code !== 0) throw new Error('Could not read PR commits');
+  if (invalid.length) throw new Error('Expected type: summary in commits ' + invalid.join(', '));
+}
+
 // Changed paths since the merge base, both sides of a rename included. Locally the working
 // tree counts too. Null when the comparison cannot be made.
 export function changedFiles(root, base, {worktree = false} = {}) {
@@ -102,7 +132,9 @@ export function changedFiles(root, base, {worktree = false} = {}) {
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  if (process.argv[2] === 'gate') {
+  if (process.argv[2] === 'title') {
+    checkTitle(JSON.parse(process.env.PR_CURRENT), process.env.PR_HEAD, process.env.PR_BASE_REF);
+  } else if (process.argv[2] === 'gate') {
     const needs = JSON.parse(process.env.NEEDS);
     for (const [job, {result}] of Object.entries(needs)) console.log(`${job}: ${result}`);
     const problems = gate(needs);
@@ -111,6 +143,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   } else {
     const event = process.env.GITHUB_EVENT_NAME;
     const base = process.env.BASE || (event ? '' : 'origin/main');
+    if (event === 'pull_request') await checkSubjects(ROOT, base, process.env.PR_HEAD);
     const plan = detect({event, files: changedFiles(ROOT, base, {worktree: !event})});
     const lines = Object.entries(outputs(plan)).map(([key, value]) => `${key}=${value}`).join('\n');
     console.log(lines);
