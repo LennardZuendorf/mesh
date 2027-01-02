@@ -231,10 +231,10 @@
 **Date:** 2026-11-21
 
 ### Verify live Git access before a scheduler swap
-**Pattern:** The approved Rust candidate and all local pins matched. Both `origin` heads matched their local branches, while both configured GitHub mirror probes returned `Repository not found`. The GitHub connector could see both repositories. An SSH identity probe stopped at its scheme assertion because the mirror URLs use HTTPS with the macOS Keychain helper.
-**Rule:** Check the actual URL scheme before probing credentials. Verify every required branch through the installed Git transport before replacing the scheduler. Treat connector visibility as separate evidence. Preserve the running job and pending work when live transport cannot satisfy the approved cutover.
-**Tags:** repo-sync, operations, release, credentials, git
-**Date:** 2026-11-21
+**Pattern:** The approved Rust candidate and all local pins matched. Both `origin` heads matched their local branches, while both configured GitHub mirror probes returned `Repository not found`. The GitHub connector could see both repositories. An SSH identity probe stopped at its scheme assertion because the mirror URLs use HTTPS with the macOS Keychain helper. In the macOS isolation trial, App Sandbox refused both the developer tool launcher and external Homebrew Git. Signed bundled Git completed the same local transfers.
+**Rule:** Check the actual URL scheme before probing credentials. Verify every required branch through the installed Git transport before replacing the scheduler. Treat connector visibility as separate evidence. Preserve the running job and pending work when live transport cannot satisfy the approved cutover. Exercise the exact bundled Git and its children inside the packaged sandbox. Verify unrelated file denial separately from byte and branch parity.
+**Tags:** repo-sync, operations, release, credentials, git, sandbox
+**Date:** 2027-01-01
 
 ### Check launchd admission separately from job execution
 **Pattern:** The isolated scheduler rehearsal's first sandboxed bootstrap returned `Bootstrap failed: 5: Input/output error`. Plist lint and absence of the temporary job confirmed no successful activation; a narrow unsandboxed retry then completed the disposable cycle/failure/rollback checks.

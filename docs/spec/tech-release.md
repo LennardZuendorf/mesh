@@ -3,7 +3,7 @@ type: tech-topic
 parent: tech.md
 scope: release
 covers: source verification, binary distribution, installation, scheduler handoff, live Git access, rollback
-updated: 2026-12-30
+updated: 2027-01-01
 ---
 
 # Mesh — Release and cutover
@@ -23,6 +23,20 @@ Rehearse scheduler changes with a disposable job. Record the candidate artifact 
 A `vX.Y.Z` tag equal to the Cargo workspace version publishes the native `meshed` CLI as a GitHub release: `mesh-<version>-<triple>.tar.gz` for Apple silicon macOS and static musl Linux on `aarch64` and `x86_64`, plus `SHA256SUMS` (`.github/workflows/release.yml`). A tag with a prerelease suffix publishes a prerelease. Published assets are immutable; a broken release gets a new patch version. Stable releases notify the shared Homebrew tap through its `notify.yml`; the tap renders `packaging/homebrew/render` at the tag into `Formula/mesh.rb` (`brew install LennardZuendorf/tap/mesh`). The formula's test runs only `--version` and `--check` against a throwaway configuration.
 
 Distribution is not installation. Publishing or `brew install` changes no configured repository, installed service or scheduler; Live admission below still governs any installed writer.
+
+### macOS isolated sync package
+
+Ship the [sandboxed worker](tech.md#macos-isolation-boundary), Git, required Git helpers, libraries and private GitHub CLI as one versioned installation. Record origins, licenses, checksums and update ownership. Sign nested code, verify entitlements and notarization, and test the distributed artifact under Gatekeeper. Report the package, daemon and helper versions independently. Refuse missing, mismatched or untrusted helpers.
+
+Use the same candidate for clean installation and upgrade. Start on a clean Mac without developer tools, Docker, personal logins or an SSH agent.
+
+1. Initialize privately, inspect without starting sync, preview the exact login job and approve it separately. Recheck writer ownership at startup. Verify restart, reboot, upgrade, rollback and removal without loss of history or pending work.
+2. Grant one test folder. Prove the worker and its children cannot read an unrelated file or the checkout directly. Withdraw access, move the source and expire its grant in separate trials. Require explicit recovery without broadening access.
+3. Exercise all three [identity methods](tech-cloud.md#isolated-github-identity) on both host types, including mixed destinations. Verify network access, principal attribution, protected storage, rotation, revocation, exact branch results and restore. Change personal Git, CLI and agent settings and repeat.
+4. Test restart during delivery and preserve each successful copy. Compare CLI and menu evidence for a failed fetch, lock skip, rejected push, stale report and readback mismatch. Measure startup, sustained idle energy, memory and full sync latency under a representative workload.
+5. Before existing repository enrollment, prove linked worktree access, staged groups, ignored files, required local hooks and signed commits under the approved grants. A blocked signer or hook must stop publication. Rehearse [single-owner handoff](#repository-handoff) in disposable checkouts.
+
+On a separate upgrade fixture with an existing container login, rehearse successful replacement, cancellation, failure and rollback. Preserve the original routing until the approved switch. Verify that loss of the old runtime pauses the profile and never authorizes an alternative.
 
 ### Live admission
 
