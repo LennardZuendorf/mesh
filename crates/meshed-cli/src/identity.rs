@@ -1,8 +1,10 @@
+use crate::runtime::{RuntimeError, SESSION_PEER, credential, matches_daemon, session_error};
 use crate::{
     backup::{restore_numeric_ids, revisions},
     output::{Failure, Record, write_record},
 };
 use clap::{Args, Subcommand};
+use meshed_client::{DaemonClient, DaemonPeer};
 use meshed_core::{OperationContext, OperationId, config::read_bounded, git::run_bounded};
 use meshed_protocol::{StrictValue, backup::BackupError};
 use serde::Deserialize;
@@ -10,8 +12,8 @@ use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{IsTerminal, stdout},
-    os::unix::fs::MetadataExt,
-    path::PathBuf,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::process::Command;
@@ -34,9 +36,8 @@ pub(crate) enum Gh {
     Login {
         #[command(flatten)]
         input: Input,
-        /// Apply the reviewed login preview
-        #[arg(long, requires = "import_fd")]
-        confirm: Option<String>,
+        #[command(flatten)]
+        mutation: Mutation,
         /// Open descriptor for the protected token file selected by the user
         #[arg(long, requires = "confirm")]
         import_fd: Option<i32>,
@@ -49,17 +50,21 @@ pub(crate) enum Ssh {
     Prepare {
         #[command(flatten)]
         input: Input,
-        /// Apply the reviewed preparation preview
-        #[arg(long)]
-        confirm: Option<String>,
+        #[command(flatten)]
+        mutation: Mutation,
         /// Read the selected private key from an open descriptor in a human terminal
         #[arg(long, requires = "confirm")]
         import_fd: Option<i32>,
     },
     /// Show the pending identity's public key and fingerprint
     Public(Input),
-    /// Verify the pending identity's access to the exact branch
-    Verify(Input),
+    /// Preview or verify the pending identity's access to the exact branch
+    Verify {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        mutation: Mutation,
+    },
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -67,12 +72,30 @@ pub(crate) struct Input {
     /// Canonical path to the configured private Mesh writer state directory
     #[arg(long)]
     state: PathBuf,
+    /// Canonical path to the compatible runtime (defaults to runtime beside --state)
+    #[arg(long)]
+    runtime: Option<PathBuf>,
     /// JSON setup scope with public identity and destination fields
     #[arg(long)]
     file: PathBuf,
     /// Write one JSON response
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Mutation {
+    /// Apply the exact reviewed preview
+    #[arg(long, requires_all = ["key", "revision"])]
+    confirm: Option<String>,
+    /// Use the same key and inputs when retrying the approved action
+    #[arg(long, requires = "confirm")]
+    key: Option<String>,
+    /// Registry revision shown in the identity preview
+    #[arg(long, requires = "confirm")]
+    revision: Option<u64>,
+    #[arg(skip)]
+    setup: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +107,22 @@ enum Reply {
 }
 
 fn blocked(action: &str, error: BackupError) -> Failure {
+    if error == BackupError::Unauthorized {
+        return Failure::new(
+            6,
+            "owner_required",
+            "Identity setup needs the authenticated owner of this writer state.",
+            "Use the compatible daemon with --runtime or review a temporary session in mesh install.",
+        );
+    }
+    if error == BackupError::Conflict {
+        return Failure::new(
+            6,
+            "conflict",
+            "The retry key or identity generation already belongs to different inputs.",
+            "Reuse the original inputs to retry or review a new operation and key.",
+        );
+    }
     if action == GH_LOGIN {
         let (code, message, next) = match error {
             BackupError::Stale => (
@@ -91,7 +130,7 @@ fn blocked(action: &str, error: BackupError) -> Failure {
                 "The private gh sign-in preview expired or changed.",
                 "Run mesh identity gh login to review a fresh preview.",
             ),
-            BackupError::AccessDenied | BackupError::Unauthorized => (
+            BackupError::AccessDenied => (
                 "access_denied",
                 "The selected GitHub host denied the private gh request.",
                 "Review the dedicated credential's access to the intended GitHub account and owner.",
@@ -121,11 +160,6 @@ fn blocked(action: &str, error: BackupError) -> Failure {
                 "Private gh sign-in requires the signed macOS Mesh package.",
                 "Use the bundled Mesh command and its bundled GitHub CLI.",
             ),
-            BackupError::Conflict => (
-                "conflict",
-                "A different private gh credential already exists for this generation.",
-                "Review private gh sign-in with a higher generation.",
-            ),
             _ => (
                 "unverified",
                 "Mesh could not verify private gh sign-in.",
@@ -138,7 +172,7 @@ fn blocked(action: &str, error: BackupError) -> Failure {
     let (code, message, next) = match error {
         BackupError::Stale => (
             "preview_stale",
-            "The SSH preparation preview expired or changed.",
+            "The SSH identity preview expired or changed.",
             "Review a fresh identity preview.",
         ),
         BackupError::Unsupported => (
@@ -186,25 +220,25 @@ fn blocked(action: &str, error: BackupError) -> Failure {
 }
 
 pub(crate) fn run(command: Identity) -> u8 {
-    let (action, input, confirm, import_fd) = match command {
+    let (action, input, mutation, import_fd) = match command {
         Identity::Ssh(Ssh::Prepare {
             input,
-            confirm,
+            mutation,
             import_fd,
-        }) => ("ssh-prepare", input, confirm, import_fd),
-        Identity::Ssh(Ssh::Public(input)) => ("ssh-public", input, None, None),
-        Identity::Ssh(Ssh::Verify(input)) => ("ssh-verify", input, None, None),
+        }) => ("ssh-prepare", input, mutation, import_fd),
+        Identity::Ssh(Ssh::Public(input)) => ("ssh-public", input, Mutation::default(), None),
+        Identity::Ssh(Ssh::Verify { input, mutation }) => ("ssh-verify", input, mutation, None),
         Identity::Gh(Gh::Login {
             input,
-            confirm,
+            mutation,
             import_fd,
-        }) => (GH_LOGIN, input, confirm, import_fd),
+        }) => (GH_LOGIN, input, mutation, import_fd),
     };
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| blocked(action, BackupError::Unavailable))
-        .and_then(|runtime| runtime.block_on(request(action, &input, confirm, import_fd)));
+        .and_then(|runtime| runtime.block_on(request(action, &input, mutation, import_fd)));
     match result {
         Ok(mut data) => {
             let human = human(&data);
@@ -230,13 +264,21 @@ pub(crate) fn run(command: Identity) -> u8 {
 }
 
 fn human(data: &Value) -> String {
+    let revision = data["revision"].as_u64().unwrap_or_default();
     if let Some(login) = data["login"].as_str() {
         let host = data["host"].as_str().unwrap_or_default();
         let owner = data["owner"].as_str().unwrap_or_default();
         return match data["preview"].as_str() {
-            Some(preview) => format!(
-                "Review private gh sign-in as {login} at {host} for {owner}\nIssue a dedicated token for Mesh with the intended repository scope. To save it, repeat with --confirm {preview} and --import-fd for the selected protected file."
-            ),
+            Some(preview) => {
+                let profile = &data["setup"];
+                let account = &profile["account"]["github"];
+                let grant = &profile["transport"]["isolated"]["grant"];
+                let profile_id = profile["profile_id"].as_str().unwrap_or_default();
+                format!(
+                    "Review private gh sign-in as {login} at {host} for {owner}\nProfile {profile_id} · GitHub account ID {} · owner ID {}\nCredential generation {} · repository creation {}\nIssue a dedicated token for Mesh with the intended repository scope. To save it, repeat with --confirm {preview}, --revision {revision}, --key and --import-fd for the selected protected file.",
+                    account["user_id"], account["owner_id"], grant["generation"], grant["create"],
+                )
+            }
             None => format!("Saved private gh credential for {login} at {host} for {owner}"),
         };
     }
@@ -252,8 +294,33 @@ fn human(data: &Value) -> String {
         let fingerprint = data["setup"]["host_fingerprint"]
             .as_str()
             .unwrap_or_default();
+        let setup = &data["setup"];
+        let profile = &setup["profile"];
+        let grant = &profile["transport"]["isolated"]["grant"];
+        let app = &grant["api"]["app"];
+        let account = &profile["account"]["github"];
+        let scope = format!(
+            "Repository ID {} · owner {} (ID {})\nGitHub account {} (ID {}) · generation {}\nGitHub App {} · installation {} · repository creation {}\nSSH scope {}",
+            setup["repository_id"],
+            profile["owner"],
+            account["owner_id"],
+            account["login"],
+            account["user_id"],
+            grant["generation"],
+            app["app_id"],
+            app["installation_id"],
+            grant["create"],
+            setup["scope"]
+        );
+        if data["stage"] == "verify_preview" {
+            let key = data["identity"]["fingerprint"].as_str().unwrap_or_default();
+            return format!(
+                "Verify SSH read access to {url} at {branch}\nHost {host} ({fingerprint})\n{scope}\nKey {key}\nRun the verification preview with --json and save its data.setup as ssh-verify.json. Use --file ssh-verify.json with --confirm and --revision from that same JSON response and a new --key. This review has preview {preview} and revision {revision}."
+            );
+        }
+        let (action, _) = ssh_preparation(setup);
         return format!(
-            "Stage a dedicated SSH key for {url} at {branch}\nHost {host} ({fingerprint})\n{registration}\nTo prepare, repeat with --confirm {preview}"
+            "{action}\nStage a dedicated SSH key for {url} at {branch}\nHost {host} ({fingerprint})\n{scope}\n{registration}\nRepeat with --confirm {preview}, --revision {revision} and --key to prepare."
         );
     }
     let identity = &data["identity"];
@@ -274,6 +341,37 @@ fn human(data: &Value) -> String {
     )
 }
 
+fn protected_file(action: &str, path: &str) -> Result<File, Failure> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = PathBuf::from(path);
+    let invalid = || blocked(action, BackupError::UnsafePath);
+    if !path.is_absolute() || path.canonicalize().ok().as_ref() != Some(&path) {
+        return Err(invalid());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|_| invalid())?;
+    let info = file.metadata().map_err(|_| invalid())?;
+    if !info.is_file() || info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o077 != 0 {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+fn ssh_preparation(setup: &Value) -> (String, bool) {
+    match setup["import_fingerprint"].as_str() {
+        Some(pin) => (
+            format!(
+                "Import the dedicated SSH key with fingerprint {pin}? The original copy will remain usable."
+            ),
+            true,
+        ),
+        None => ("Generate this dedicated key?".into(), false),
+    }
+}
+
 /// Keep the same public setup scope for preparation and verification. The
 /// operator registers only the displayed public key with the selected host.
 pub(crate) async fn guided_ssh(
@@ -283,27 +381,47 @@ pub(crate) async fn guided_ssh(
 ) -> Result<Option<Value>, Failure> {
     let input = Input {
         state,
+        runtime: None,
         file,
         json: false,
     };
     let identity = if resume {
-        request("ssh-public", &input, None, None).await?
+        request("ssh-public", &input, Mutation::default(), None).await?
     } else {
-        let preview = request("ssh-prepare", &input, None, None).await?;
+        let preview = request("ssh-prepare", &input, Mutation::default(), None).await?;
         eprintln!("{}", human(&preview));
-        if !crate::setup::confirm("Generate this dedicated key?")? {
+        let (question, import) = ssh_preparation(&preview["setup"]);
+        if !crate::setup::confirm(&question)? {
             return Ok(None);
         }
-        let id = preview["preview"].as_str().ok_or_else(Failure::protocol)?;
-        request("ssh-prepare", &input, Some(id.into()), None).await?
+        let selected = if import {
+            Some(protected_file(
+                "ssh-prepare",
+                &crate::setup::ask("Absolute path to the dedicated private key file?")?,
+            )?)
+        } else {
+            None
+        };
+        request(
+            "ssh-prepare",
+            &input,
+            guided_approval(&preview)?,
+            selected.as_ref().map(AsRawFd::as_raw_fd),
+        )
+        .await?
     };
     eprintln!("{}", human(&identity));
+    let preview = request("ssh-verify", &input, Mutation::default(), None).await?;
+    if preview["identity"] != identity["identity"] {
+        return Err(blocked("ssh-verify", BackupError::Stale));
+    }
+    eprintln!("{}", human(&preview));
     if !crate::setup::confirm(
         "Registered the displayed public key and ready to verify this exact branch?",
     )? {
         return Ok(None);
     }
-    let verified = request("ssh-verify", &input, None, None).await?;
+    let verified = request("ssh-verify", &input, guided_approval(&preview)?, None).await?;
     if verified["identity"] != identity["identity"] || verified["tip"].as_str().is_none() {
         return Err(blocked("ssh-verify", BackupError::Stale));
     }
@@ -311,12 +429,66 @@ pub(crate) async fn guided_ssh(
     Ok(Some(verified["identity"]["setup"]["profile"].clone()))
 }
 
+pub(crate) async fn guided_gh(state: PathBuf, file: PathBuf) -> Result<Option<Value>, Failure> {
+    let input = Input {
+        state,
+        runtime: None,
+        file,
+        json: false,
+    };
+    let preview = request(GH_LOGIN, &input, Mutation::default(), None).await?;
+    eprintln!("{}", human(&preview));
+    if !crate::setup::confirm("Verify and save a dedicated credential for this identity?")? {
+        return Ok(None);
+    }
+    let file = protected_file(
+        GH_LOGIN,
+        &crate::setup::ask("Absolute path to the protected token file?")?,
+    )?;
+    let result = request(
+        GH_LOGIN,
+        &input,
+        guided_approval(&preview)?,
+        Some(file.as_raw_fd()),
+    )
+    .await?;
+    let profile = result.get("profile").ok_or_else(Failure::protocol)?;
+    if profile != &preview["setup"] {
+        return Err(blocked(GH_LOGIN, BackupError::Stale));
+    }
+    eprintln!("{}", human(&result));
+    Ok(Some(profile.clone()))
+}
+
+fn guided_approval(preview: &Value) -> Result<Mutation, Failure> {
+    let id = preview["preview"].as_str().ok_or_else(Failure::protocol)?;
+    let setup = preview
+        .get("setup")
+        .cloned()
+        .ok_or_else(Failure::protocol)?;
+    Ok(Mutation {
+        confirm: Some(id.into()),
+        key: Some(format!("guided-identity-{id}")),
+        revision: Some(preview["revision"].as_u64().ok_or_else(Failure::protocol)?),
+        setup: Some(setup),
+    })
+}
+
 async fn request(
     action: &str,
     input: &Input,
-    approval: Option<String>,
+    mutation: Mutation,
     import_fd: Option<i32>,
 ) -> Result<Value, Failure> {
+    let Mutation {
+        confirm,
+        key,
+        revision,
+        setup,
+    } = mutation;
+    if action == GH_LOGIN && confirm.is_some() != import_fd.is_some() {
+        return Err(blocked(action, BackupError::Invalid));
+    }
     if import_fd.is_some() && (input.json || !std::io::stderr().is_terminal()) {
         let mut failure = Failure::new(
             6,
@@ -324,26 +496,29 @@ async fn request(
             "A protected credential import requires a human terminal.",
             "Reopen the original preview from a terminal with the selected file descriptor.",
         );
-        failure.key = approval;
+        failure.key = key;
         return Err(failure);
     }
     use std::os::unix::fs::OpenOptionsExt;
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(&input.file)
-        .map_err(|_| blocked(action, BackupError::Invalid))?;
-    if !file.metadata().is_ok_and(|info| info.is_file()) {
-        return Err(blocked(action, BackupError::Invalid));
-    }
-    let data = read_bounded(file, 64 * 1024).map_err(|_| blocked(action, BackupError::Invalid))?;
-    let mut setup: StrictValue =
-        serde_json::from_slice(&data).map_err(|_| blocked(action, BackupError::Invalid))?;
-    restore_numeric_ids(&mut setup.0);
-    let bytes = serde_json::to_vec(
-        &json!({"setup": setup.0, "approval": approval, "import_fd": import_fd}),
-    )
-    .map_err(|_| blocked(action, BackupError::Invalid))?;
+    let mut setup = match setup {
+        Some(reviewed) => reviewed,
+        None => {
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .open(&input.file)
+                .map_err(|_| blocked(action, BackupError::Invalid))?;
+            if !file.metadata().is_ok_and(|info| info.is_file()) {
+                return Err(blocked(action, BackupError::Invalid));
+            }
+            let data =
+                read_bounded(file, 64 * 1024).map_err(|_| blocked(action, BackupError::Invalid))?;
+            let setup: StrictValue =
+                serde_json::from_slice(&data).map_err(|_| blocked(action, BackupError::Invalid))?;
+            setup.0
+        }
+    };
+    restore_numeric_ids(&mut setup);
     let helper = std::env::current_exe()
         .map_err(|_| blocked(action, BackupError::Unavailable))?
         .with_file_name("mesh-identity");
@@ -362,6 +537,43 @@ async fn request(
         .current_dir("/")
         .arg(action)
         .arg(&input.state);
+    if import_fd.is_some_and(|fd| fd < 3 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0) {
+        return Err(blocked(action, BackupError::UnsafePath));
+    }
+    let mut session = Value::Null;
+    let socket = if action == "ssh-public" {
+        None
+    } else {
+        let runtime = match &input.runtime {
+            Some(path) => path.clone(),
+            None => input
+                .state
+                .parent()
+                .ok_or_else(|| blocked(action, BackupError::UnsafePath))?
+                .join("runtime"),
+        };
+        let (socket, peer) = identity_session(&runtime)
+            .await
+            .map_err(|_| blocked(action, BackupError::Unauthorized))?;
+        let fd = socket.as_raw_fd();
+        session = json!({"fd": fd, "runtime": runtime, "endpoint": peer.endpoint});
+        Some(socket)
+    };
+    let owner_fd = socket.as_ref().map(AsRawFd::as_raw_fd);
+    // Only this child inherits the authenticated connection and selected input.
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in [owner_fd, import_fd].into_iter().flatten() {
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let bytes = serde_json::to_vec(
+        &json!({"setup": setup, "approval": confirm, "key": key, "revision": revision, "import_fd": import_fd, "session": session}),
+    ).map_err(|_| blocked(action, BackupError::Invalid))?;
     let output = run_bounded(
         cmd,
         Duration::from_secs(300),
@@ -382,4 +594,130 @@ async fn request(
         Reply::Ok(data) => Ok(data),
         Reply::Error(error) => Err(blocked(action, error)),
     }
+}
+
+async fn identity_session(
+    path: &Path,
+) -> Result<(tokio::net::UnixStream, DaemonPeer), RuntimeError> {
+    let (secret, endpoint) = credential(path, c"admin.credential")?;
+    let socket = path.join("daemon.sock");
+    let pin = SESSION_PEER.try_with(|peer| *peer).ok();
+    if pin.is_some_and(|peer| peer.endpoint != endpoint) {
+        return Err(RuntimeError::OwnerChanged);
+    }
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::UnixStream::connect(&socket),
+    )
+    .await
+    .map_err(|_| RuntimeError::Unavailable)??;
+    let peer = probe.peer_cred()?;
+    let pid = peer
+        .pid()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or(RuntimeError::OwnerChanged)?;
+    let expected = std::env::current_exe()?
+        .canonicalize()?
+        .with_file_name("meshed-daemon");
+    let packaged = expected
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .is_some_and(|app| app.extension().is_some_and(|ext| ext == "app"));
+    if peer.uid() != unsafe { libc::geteuid() }
+        || pin.is_some_and(|pin| pin.pid != pid)
+        || !matches_daemon(pid, &expected, packaged)
+    {
+        return Err(RuntimeError::OwnerChanged);
+    }
+    drop(probe);
+    let (client, peer) = DaemonClient::connect_pinned(&socket, secret, endpoint, Some(pid))
+        .await
+        .map_err(session_error)?;
+    let stream = client
+        .authenticated_connection()
+        .await
+        .map_err(session_error)?;
+    Ok((stream, peer))
+}
+
+#[test]
+fn ssh_preview_discloses_the_separate_app_and_account_without_private_material() {
+    let setup = json!({
+        "repository_id": 45, "scope":"deploy_key",
+        "profile":{"owner":"acme","account":{"github":{"owner_id":89,"login":"test-user","user_id":123}},
+            "transport":{"isolated":{"grant":{"generation":81,"create":false,
+                "api":{"app":{"app_id":52,"installation_id":96,"signer_id":"not-for-display"}}}}}}
+    });
+    for stage in ["preview", "verify_preview"] {
+        let rendered = human(&json!({"preview":"abc","setup":setup,"stage":stage}));
+        for expected in [
+            "Repository ID 45",
+            "acme",
+            "89",
+            "test-user",
+            "123",
+            "generation 81",
+            "App 52",
+            "installation 96",
+            "creation false",
+            "deploy_key",
+        ] {
+            assert!(rendered.contains(expected), "{rendered}");
+        }
+        assert!(!rendered.contains("not-for-display"));
+    }
+}
+
+#[test]
+fn guided_ssh_import_requires_an_explicit_pin_and_protected_selection() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    assert!(!ssh_preparation(&json!({})).1);
+    let (question, import) = ssh_preparation(&json!({"import_fingerprint":"SHA256:reviewed"}));
+    assert!(import && question.contains("SHA256:reviewed") && question.contains("original"));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let path = dir.join("selected");
+    std::fs::write(&path, "fixture").unwrap();
+    let select = |p: &std::path::Path| protected_file("ssh-prepare", p.to_str().unwrap());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(select(&path).is_err());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(select(&path).is_ok());
+    symlink(&path, dir.join("link")).unwrap();
+    assert!(select(&dir.join("link")).is_err());
+}
+
+#[test]
+fn private_gh_preview_discloses_each_reviewed_scope_field() {
+    let profile = json!({
+        "profile_id": "copy-a",
+        "account": {"github": {"user_id": 9_007_199_254_740_993_u64, "owner_id": 87}},
+        "transport": {"isolated": {"grant": {"generation": 3, "create": false}}},
+    });
+    let preview = json!({"preview": "approved-scope", "revision": 9, "host": "fixture.ghe.com",
+        "owner": "team", "login": "test-user", "setup": profile});
+    let first = human(&preview);
+    for (field, changed, expected) in [
+        ("/setup/profile_id", json!("copy-b"), "Profile copy-b"),
+        ("/setup/account/github/user_id", json!(90), "account ID 90"),
+        ("/setup/account/github/owner_id", json!(91), "owner ID 91"),
+        (
+            "/setup/transport/isolated/grant/generation",
+            json!(4),
+            "generation 4",
+        ),
+        (
+            "/setup/transport/isolated/grant/create",
+            json!(true),
+            "repository creation true",
+        ),
+    ] {
+        let mut next = preview.clone();
+        *next.pointer_mut(field).unwrap() = changed;
+        let rendered = human(&next);
+        assert_ne!(first, rendered);
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    assert!(first.contains("account ID 9007199254740993"), "{first}");
 }

@@ -25,7 +25,7 @@ struct Branch {
     tip: Option<String>,
 }
 
-fn error(e: TransportError) -> BackupError {
+pub(super) fn error(e: TransportError) -> BackupError {
     match e {
         TransportError::Denied => BackupError::AccessDenied,
         TransportError::Changed => BackupError::Stale,

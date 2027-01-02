@@ -38,6 +38,7 @@ pub(crate) struct Review {
     details: PreviewDetails,
     pub scopes: BTreeMap<String, Scope>,
     access: Vec<(TargetId, Access)>,
+    rotated_tips: BTreeMap<String, String>,
 }
 
 /// Anonymous files belong to one review, including its client, revision and
@@ -451,6 +452,27 @@ impl Enrollment {
         }
         review.details.page(review.preview.revision, cursor)
     }
+    // A provider API response cannot establish access over the selected Git
+    // transport. Exercise each exact ref in fresh disposable object storage.
+    async fn rotation_tip(
+        &self,
+        profile: &Profile,
+        binding: &Binding,
+        revision: u64,
+    ) -> Result<String> {
+        let target =
+            crate::provision::transport_target(&self.provider, profile, binding, Some(revision))?;
+        let scratch = crate::provider::Transfer::new(&self.owner.state).await?;
+        let wire = &scratch.transport;
+        let tip = wire
+            .read_device(&target)
+            .await
+            .map_err(incoming::error)?
+            .ok_or(BackupError::Unverified)?;
+        wire.fetch(&target, &tip).await.map_err(incoming::error)?;
+        Ok(tip)
+    }
+
     pub(crate) async fn confirm(
         &self,
         ctx: &ActorContext,
@@ -481,6 +503,11 @@ impl Enrollment {
             let profile = &review.after.profiles[&b.profile_id.0];
             let access = self.provider.inspect_binding(profile, b).await?;
             if &access != expected {
+                return Err(BackupError::Stale);
+            }
+            if let Some(tip) = review.rotated_tips.get(&id.0)
+                && self.rotation_tip(profile, b, review.after.revision).await? != *tip
+            {
                 return Err(BackupError::Stale);
             }
             if !access.missing
@@ -801,6 +828,7 @@ impl Enrollment {
         let mut details = PreviewDetails::new(&self.owner.state).map_err(|_| BackupError::Io)?;
         let mut local = vec![];
         let mut accesses = vec![];
+        let mut rotated_tips = BTreeMap::new();
         let mut scopes = BTreeMap::new();
         for key in sources {
             let s = reg
@@ -933,6 +961,14 @@ impl Enrollment {
                     b.access.readers = a.readers.clone();
                     b.access.incomplete = a.incomplete;
                     preview.access = true;
+                    if reauthorize && changed {
+                        let tip = self.rotation_tip(p, b, reg.revision).await?;
+                        preview.effects.push(format!(
+                            "Verified {} {} at {tip}",
+                            b.binding_id.0, b.device_ref
+                        ));
+                        rotated_tips.insert(k.clone(), tip);
+                    }
                     accesses.push((b.binding_id.clone(), a));
                 }
                 preview.bindings.push(b.clone());
@@ -1029,6 +1065,7 @@ impl Enrollment {
             details: details.finish().map_err(|_| BackupError::Io)?,
             scopes,
             access: accesses,
+            rotated_tips,
         })
     }
 }

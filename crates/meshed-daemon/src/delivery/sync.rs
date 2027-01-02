@@ -388,10 +388,15 @@ impl Delivery {
         targets: &[TargetId],
     ) -> Result<Inputs> {
         let reg = self.sync_registry(runner, permit, source)?;
-        let authorized = reg
-            .sync_targets(source)
+        let reviewed = reviewed_source(&reg, source)?;
+        let authorized = reviewed
+            .sync_targets()
             .map_err(|_| BackupError::Unauthorized)?;
-        if targets.is_empty() || targets != authorized {
+        if targets
+            .iter()
+            .map(|id| &id.0)
+            .ne(authorized.iter().map(|id| &id.0))
+        {
             return Err(BackupError::Invalid);
         }
         let path = self.owner.state.join(format!("history-{}", source.0));
@@ -500,8 +505,17 @@ impl Delivery {
         inventory
             .recheck(&permit.root)
             .map_err(|_| BackupError::Stale)?;
-        if history.tip().await.map_err(|_| BackupError::Unverified)? != base
-            || self.sync_registry(runner, permit, source)? != reg
+        if history.tip().await.map_err(|_| BackupError::Unverified)? != base {
+            return Err(BackupError::Stale);
+        }
+        let latest = self.sync_registry(runner, permit, source)?;
+        if latest != reg
+            || !reviewed.matches_review(
+                &reviewed_source(&latest, source)?,
+                pending
+                    .iter()
+                    .map(|(row, _, _)| row.binding.binding_id.0.as_str()),
+            )
         {
             return Err(BackupError::Stale);
         }
@@ -935,4 +949,12 @@ impl Delivery {
         a.retry_at = None;
         Ok(a.verified(&row.binding, save, remote_id))
     }
+}
+
+fn reviewed_source(registry: &Registry, source: &RootId) -> Result<meshed_core::source::Source> {
+    registry
+        .normalized_sources()
+        .map_err(|_| BackupError::Unauthorized)?
+        .remove(&source.0)
+        .ok_or(BackupError::Unauthorized)
 }

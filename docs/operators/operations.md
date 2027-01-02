@@ -48,13 +48,13 @@ before moving an existing repository between writers.
 
 For an existing writer, acquire runner exclusion, confirm the prior writer exited and resolve any retained repository lock before replacing anything. Keep private verified backups of the executable, configuration, hooks and plist. Under exclusion, install to a temporary sibling, verify its hash and rename it over the destination. For a Node migration, render the plist with the installed Rust executable, preserve the existing paths, socket, label and interval, and hand off to a single scheduler. Version 1 configuration needs no schema conversion. Release the owned exclusion and verify the next scheduled exit and each live destination head before retiring the old writer. For rollback, recheck local edits, branches, remote advances and artifact identities, then restore the verified executable and matching scheduler definition under exclusion. [Release procedure](../spec/tech-release.md) · [Mac installation record](../releases/2026-12-09-rust-cli.md)
 
-### Handoff for a stopped managed trial
+### Switch between managed folder packages
 
-The development installer can switch a receipt-owned `mesh.backup.local` login definition between two signed, side-by-side Mesh versions in a common versions directory. Each version directory must match its bundle version. Both builds must use the same major and minor release numbers. Invoke the candidate's absolute CLI and choose the stopped-job upgrade only if the installer offers it.
+The development installer can switch a receipt-owned `mesh.backup.local` login definition between two signed, side-by-side Mesh versions in a common installation directory. The candidate must sit inside a version directory matching its bundle version. An existing bundle at the standard app path can stay there for rollback. Both builds must use the same major and minor release numbers and support managed handoff. Invoke the candidate's absolute CLI and choose **upgrade** when the wizard offers the managed handoff.
 
-The managed trial must have an empty version 2 registry and writer state, no active launcher or skill binding, and no loaded job or runtime owner. Review both executable paths before approving the exchange. Approval enables the new definition at the next login. Keep both versions installed for rollback.
+Review both executable paths and each owned launcher and skill path. Approval stops the exact managed registration if it is loaded, waits for runtime and runner exclusion, then switches the definition and its reviewed bindings. Enrolled sources, operation receipts and pending folder work stay in the same private state. Approval enables the replacement at the next login. Immediate startup has its own confirmation.
 
-For a separate rollback review, return to the stopped-job menu and choose **rollback**. An interrupted handoff resumes against the saved definition and original package pins. If runner exclusion is retained, resolve it against its original inputs before attempting recovery. The handoff leaves version 1 jobs and populated runtimes with their current owner.
+Keep both packages available. Rerun the installed package's absolute CLI and choose **rollback** for a separate review. An interrupted handoff resumes against the saved definition and original package pins. If runner exclusion is retained, resolve it against its original inputs before attempting recovery. Use the existing repository handoff procedure for a version 1 job.
 
 ## Installed tool reference
 

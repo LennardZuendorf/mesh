@@ -1,7 +1,7 @@
 use super::*;
 use meshed_protocol::Revision;
 
-fn setup() -> SshSetup {
+pub(in crate::provider) fn setup() -> SshSetup {
     let mut blob = vec![0, 0, 0, 11];
     blob.extend(b"ssh-ed25519");
     blob.extend([0, 0, 0, 32]);
@@ -71,14 +71,16 @@ async fn stages_one_real_key_and_keeps_app_and_prior_generation() {
 
     let mut input = setup();
     input.branch = "refs/heads/reviewed".into();
-    let approval = preview_token(&state, &input, now().unwrap() + RECEIPT_SECONDS).unwrap();
+    if let Transport::Isolated { grant } = &mut input.profile.transport {
+        grant.create = true;
+    }
     assert!(!generation.join("ssh").exists());
-    let saved = prepare(
+    let saved = prepare_key(
         &state,
         &input,
         None,
-        &approval,
         Path::new("/usr/bin/ssh-keygen"),
+        async { Ok(()) },
     )
     .await
     .unwrap();
@@ -88,12 +90,12 @@ async fn stages_one_real_key_and_keeps_app_and_prior_generation() {
     assert_eq!(saved.public_key, load(&state, &input).unwrap().public_key);
     assert_eq!(
         saved.public_key,
-        prepare(
+        prepare_key(
             &state,
             &input,
             None,
-            &approval,
-            Path::new("/usr/bin/ssh-keygen")
+            Path::new("/usr/bin/ssh-keygen"),
+            async { Ok(()) }
         )
         .await
         .unwrap()
@@ -182,7 +184,22 @@ async fn stages_one_real_key_and_keeps_app_and_prior_generation() {
     git(&["-C", repo, "commit", "--allow-empty", "-m", "reviewed"]);
     let reviewed = git(&["-C", repo, "rev-parse", "refs/heads/reviewed"]);
     assert_ne!(main, reviewed);
-    record_verification(&state, &saved, &reviewed).unwrap();
+    record_verification(&state, &saved, &reviewed, None).unwrap();
+    let mut recovery = saved.setup.profile.clone();
+    if let Transport::Isolated { grant } = &mut recovery.transport {
+        grant.create = false;
+    }
+    assert_eq!(
+        provider.verified_ssh_ref(&recovery, &input.location, Some(input.repository_id)),
+        Ok(Some(input.branch.clone()))
+    );
+    if let Transport::Isolated { grant } = &mut recovery.transport {
+        grant.api = None;
+    }
+    assert_eq!(
+        provider.verified_ssh_ref(&recovery, &input.location, Some(input.repository_id)),
+        Err(BackupError::IdentityMismatch)
+    );
     assert_eq!(
         provider.verified_ssh_ref(
             &saved.setup.profile,
@@ -219,20 +236,6 @@ async fn stages_one_real_key_and_keeps_app_and_prior_generation() {
         Err(BackupError::Unsupported)
     ));
 
-    if let Transport::Isolated { grant } = &mut input.profile.transport {
-        grant.generation = 2;
-    }
-    assert!(matches!(
-        prepare(
-            &state,
-            &input,
-            None,
-            &approval,
-            Path::new("/usr/bin/ssh-keygen")
-        )
-        .await,
-        Err(BackupError::Stale)
-    ));
     assert_eq!(fs::read(&key).unwrap(), bytes);
     assert!(!parent.join("2").exists());
 
@@ -245,18 +248,8 @@ async fn stages_one_real_key_and_keeps_app_and_prior_generation() {
 }
 
 #[test]
-fn rejects_changed_host_fingerprint_and_captures_scope_in_preview() {
-    let scratch = temp();
-    let root = scratch.path().canonicalize().unwrap();
+fn rejects_changed_host_fingerprint() {
     let mut input = setup();
-    let expires = now().unwrap() + RECEIPT_SECONDS;
-    let approval = preview_token(&root, &input, expires).unwrap();
-    assert!(validate_confirmation(&root, &input, &approval).is_ok());
-    input.scope = SshKeyScope::AccountKey;
-    assert_eq!(
-        validate_confirmation(&root, &input, &approval),
-        Err(BackupError::Stale)
-    );
     input.host_fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
     assert_eq!(input.known_hosts(), Err(BackupError::IdentityMismatch));
 }
@@ -272,8 +265,8 @@ fn descriptor_input_requires_a_private_regular_file() {
         b"disposable credential fixture"
     );
     assert_eq!(
-        protected_input(file.as_raw_fd()),
-        Err(BackupError::UnsafePath)
+        protected_input(file.as_raw_fd()).unwrap(),
+        b"disposable credential fixture"
     );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let file = fs::File::open(&path).unwrap();

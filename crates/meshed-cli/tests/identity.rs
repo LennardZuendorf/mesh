@@ -1,8 +1,11 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
-    process::{Command, Output, Stdio},
+    io::{Read, Write},
+    os::unix::{fs::PermissionsExt, net::UnixListener},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    time::Duration,
 };
 
 const LARGE: u64 = 9_007_199_254_740_993;
@@ -13,12 +16,71 @@ const PREVIEW: &str = "fixture-preview-reference";
 
 struct Cli {
     dir: tempfile::TempDir,
+    runtime: PathBuf,
+    daemon: Child,
+}
+
+impl Drop for Cli {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+// Run in a separate executable so the CLI verifies an actual socket peer PID.
+#[test]
+fn identity_fixture_daemon() {
+    let Some(runtime) = std::env::var_os("MESH_IDENTITY_FIXTURE_RUNTIME") else {
+        return;
+    };
+    let listener = UnixListener::bind(PathBuf::from(runtime).join("daemon.sock")).unwrap();
+    let bytes = serde_json::to_vec(&json!({"authenticated":{"client_id":"fixture"}})).unwrap();
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        let mut header = [0; 4];
+        if stream.read_exact(&mut header).is_err() {
+            continue;
+        }
+        let mut request = vec![0; u32::from_be_bytes(header) as usize];
+        stream.read_exact(&mut request).unwrap();
+        stream
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(&bytes).unwrap();
+    }
 }
 
 impl Cli {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::copy(env!("CARGO_BIN_EXE_mesh"), dir.path().join("mesh")).unwrap();
+        let runtime = dir.path().canonicalize().unwrap().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let credential = runtime.join("admin.credential");
+        fs::write(&credential, [1; 32]).unwrap();
+        fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();
+        let daemon = dir.path().join("meshed-daemon");
+        fs::copy(std::env::current_exe().unwrap(), &daemon).unwrap();
+        let daemon = Command::new(daemon)
+            .args(["--exact", "identity_fixture_daemon"])
+            .env("MESH_IDENTITY_FIXTURE_RUNTIME", &runtime)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let fixture = Self {
+            dir,
+            runtime,
+            daemon,
+        };
+        for _ in 0..200 {
+            if fixture.runtime.join("daemon.sock").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fixture.runtime.join("daemon.sock").exists());
+        let dir = &fixture.dir;
         let helper = dir.path().join("mesh-identity");
         fs::write(
             &helper,
@@ -27,14 +89,14 @@ root=${0%/*}
 /bin/cat > "$root/request.json"
 printf "%s\n" private-fixture-marker >&2
 case "$1" in
-    ssh-prepare|ssh-public|private-gh-login) /bin/cat "$root/reply.json" ;;
+    ssh-prepare|ssh-public|ssh-verify|private-gh-login) /bin/cat "$root/reply.json" ;;
     *) exit 2 ;;
 esac
 "#,
         )
         .unwrap();
         fs::set_permissions(helper, fs::Permissions::from_mode(0o700)).unwrap();
-        Self { dir }
+        fixture
     }
 
     fn set(&self, name: &str, value: &Value) {
@@ -53,6 +115,8 @@ esac
         let output = Command::new(self.dir.path().join("mesh"))
             .args(["identity", "ssh", command, "--state"])
             .arg(self.dir.path())
+            .arg("--runtime")
+            .arg(&self.runtime)
             .arg("--file")
             .arg(self.dir.path().join("input.json"))
             .args(args)
@@ -103,7 +167,10 @@ fn human_ssh_prepare_and_public_explain_the_two_destination_setup_pins() {
     cli.set("input.json", &setup);
     cli.set("reply.json", &registration(&setup));
     for (command, args) in [
-        ("prepare", ["--confirm", PREVIEW].as_slice()),
+        (
+            "prepare",
+            ["--confirm", PREVIEW, "--key", "one", "--revision", "3"].as_slice(),
+        ),
         ("public", [].as_slice()),
     ] {
         let output = cli.ssh(command, args);
@@ -150,11 +217,26 @@ fn ssh_preview_and_public_preserve_large_ids_when_used_as_the_next_input() {
 
     cli.set("input.json", preview_setup);
     cli.set("reply.json", &registration(&saved));
-    let prepared: Value =
-        serde_json::from_slice(&cli.ssh("prepare", &["--confirm", PREVIEW, "--json"]).stdout)
-            .unwrap();
+    let prepared: Value = serde_json::from_slice(
+        &cli.ssh(
+            "prepare",
+            &[
+                "--confirm",
+                PREVIEW,
+                "--key",
+                "one",
+                "--revision",
+                "3",
+                "--json",
+            ],
+        )
+        .stdout,
+    )
+    .unwrap();
     assert_eq!(cli.request()["setup"], draft);
     assert_eq!(cli.request()["approval"], PREVIEW);
+    assert_eq!(cli.request()["key"], "one");
+    assert_eq!(cli.request()["revision"], 3);
     let prepared_setup = &prepared["data"]["identity"]["setup"];
     assert_decimal_ids(prepared_setup);
 
@@ -189,6 +271,8 @@ fn private_gh_failures_guide_the_user_to_the_reviewed_git_hub_identity() {
             command
                 .args(["identity", "gh", "login", "--state"])
                 .arg(cli.dir.path())
+                .arg("--runtime")
+                .arg(&cli.runtime)
                 .arg("--file")
                 .arg(cli.dir.path().join("input.json"))
                 .stdin(Stdio::null());
@@ -210,4 +294,26 @@ fn private_gh_failures_guide_the_user_to_the_reviewed_git_hub_identity() {
             assert!(!text.contains("private-fixture-marker"), "{text}");
         }
     }
+}
+
+#[test]
+fn standalone_verification_refuses_missing_owner_before_starting_helper() {
+    let mut cli = Cli::new();
+    cli.daemon.kill().unwrap();
+    cli.daemon.wait().unwrap();
+    cli.set("input.json", &setup(KEY_FILE, HOSTS_FILE));
+    let output = Command::new(cli.dir.path().join("mesh"))
+        .args(["identity", "ssh", "verify", "--state"])
+        .arg(cli.dir.path())
+        .arg("--runtime")
+        .arg(&cli.runtime)
+        .arg("--file")
+        .arg(cli.dir.path().join("input.json"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6));
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["error"]["code"], "owner_required");
+    assert!(!cli.dir.path().join("request.json").exists());
 }

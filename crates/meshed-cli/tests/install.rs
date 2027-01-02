@@ -244,6 +244,110 @@ fn interrupted_install_can_retry_before_publication_and_uninstall_afterward() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn interrupted_uninstall_finishes_owned_reservation_cleanup_without_restoring_job() {
+    interrupted_uninstall_retires_startup_state(true);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interrupted_uninstall_retires_attempt_after_daemon_consumed_reservation() {
+    interrupted_uninstall_retires_startup_state(false);
+}
+
+#[cfg(target_os = "macos")]
+fn interrupted_uninstall_retires_startup_state(has_reservation: bool) {
+    use meshed_core::ownership::{MANAGED_START_FILE, ManagedStart};
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture();
+    let home = dir.path().canonicalize().unwrap();
+    let base = home.join(".local/share/mesh");
+    let job = home.join("Library/LaunchAgents/mesh.backup.local.plist");
+    let reservation_path = base.join(MANAGED_START_FILE);
+    let intent = base.join("login-uninstall.json");
+    let history = base.join("state/pending");
+    assert!(cli(&home, &["init"]).status.success());
+    approved(&home, "install");
+    fs::write(&history, b"retain").unwrap();
+    let owned_job = fs::read(&job).unwrap();
+    let job_sha256: String = Sha256::digest(&owned_job)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let reservation = ManagedStart {
+        daemon: home.join("meshed-daemon"),
+        job: job.clone(),
+        runtime_identity: [1, 2],
+        daemon_identity: [3, 4],
+        registry_sha256: "a".repeat(64),
+    };
+    if has_reservation {
+        fs::write(&reservation_path, serde_json::to_vec(&reservation).unwrap()).unwrap();
+        fs::set_permissions(&reservation_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let daemon_digest: String = Sha256::digest(reservation.daemon.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let attempt_path = base.join(format!("start-{daemon_digest}.json"));
+    let attempt_bytes = serde_json::to_vec(&serde_json::json!({
+        "daemon":reservation.daemon,
+        "approved_at":"2027-01-01T00:00:00Z",
+    }))
+    .unwrap();
+    let attempt_sha256: String = Sha256::digest(&attempt_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    fs::write(&attempt_path, attempt_bytes).unwrap();
+    fs::set_permissions(&attempt_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let plan = review(&home, "uninstall");
+    let id = plan["preview_id"].as_str().unwrap();
+    let archive = Path::new(plan["archive"].as_str().unwrap());
+    // Interrupt immediately after the exclusive move and before clearing the reservation.
+    fs::write(
+        &intent,
+        serde_json::to_vec(&serde_json::json!({
+            "job_sha256":job_sha256,
+            "reservation":has_reservation.then_some(&reservation),
+            "daemon":reservation.daemon,
+            "attempt_sha256":attempt_sha256,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&intent, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&job, archive).unwrap();
+    let pending = review(&home, "uninstall");
+    assert_eq!(pending["resuming"], true);
+    assert_eq!(pending["preview_id"], id);
+    assert!(
+        !cli(
+            &home,
+            &["service", "rollback", "--preview", id, "--approve"]
+        )
+        .status
+        .success()
+    );
+    let recovered = cli(
+        &home,
+        &["service", "uninstall", "--preview", id, "--approve"],
+    );
+    assert!(recovered.status.success(), "{recovered:?}");
+    assert!(!job.exists());
+    assert!(!reservation_path.exists());
+    assert!(!intent.exists());
+    assert_eq!(fs::read(archive).unwrap(), owned_job);
+    assert_eq!(fs::read(history).unwrap(), b"retain");
+    assert!(!attempt_path.exists());
+    approved(&home, "rollback");
+    assert_eq!(fs::read(&job).unwrap(), owned_job);
+    assert!(!attempt_path.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn moved_package_can_archive_a_verified_old_job_and_install_the_new_path() {
     let dir = fixture();
     let home = dir.path().canonicalize().unwrap();

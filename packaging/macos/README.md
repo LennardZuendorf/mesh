@@ -218,7 +218,7 @@ target directory. Extract to a fresh path. Verify the app before using it
 from that absolute location.
 
 The lock is JSON with `version` 1 and a `files` object keyed by installed
-basename. Include `git`, `git-remote-https`, `ssh`, `ssh-keygen`, `gh`, and
+basename. Include `curl`, `git`, `git-remote-https`, `ssh`, `ssh-keygen`, `gh`, and
 every non-system Mach-O library used by those programs. Each entry has a
 `binary` and `license` object, each with a `path` and lower-case SHA-256
 `sha256`. Paths may be absolute or relative to the lock. Each entry also
@@ -230,8 +230,11 @@ signing the app. It verifies the extracted archive and the final versions.
 
 `Mesh.app/Contents/MacOS` contains `mesh`, `meshed`, `meshed-daemon` and
 `mesh-identity`. Private tools live under `Contents/Helpers` and need no
-PATH entry. The network worker receives bounded Git packs and a pinned
-destination through the daemon's private pipes. Only the local grant holder
+PATH entry. The network worker receives bounded Git packs and authorized
+GitHub API requests through private pipes. GitHub App requests use the
+bundled curl inside the network worker. The daemon verifies the signed
+tool inventory, file digests and sandbox entitlements before it starts a
+packaged helper. Only the local grant holder
 can present a folder picker and reopen its scoped bookmark. Removing an
 owned bookmark receipt revokes future Mesh use of that receipt. The worker's
 sandbox has outbound network access and no folder grants.

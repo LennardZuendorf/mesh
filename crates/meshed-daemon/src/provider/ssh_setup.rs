@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    identity_owner::{self, Admission, Mutation, Owner},
+    *,
+};
 use base64::{Engine, engine::general_purpose};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,13 +12,12 @@ use std::{
         fd::{AsRawFd, FromRawFd, RawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+            fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt},
         },
     },
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const RECEIPT_SECONDS: u64 = 300;
 const KEY_LIMIT: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,40 +149,7 @@ pub(super) fn now() -> Result<u64, BackupError> {
         .map_err(|_| BackupError::Unavailable)
 }
 
-fn preview_token(state: &Path, setup: &SshSetup, expires: u64) -> Result<String, BackupError> {
-    let info = private_dir(state)?;
-    let scope = serde_json::to_vec(&(
-        "ssh-prepare",
-        info.uid(),
-        info.dev(),
-        info.ino(),
-        setup.staged_scope(),
-        expires,
-    ))
-    .map_err(|_| BackupError::Invalid)?;
-    Ok(format!("{expires}.{}", sha256(&scope)))
-}
-
-fn validate_confirmation(
-    state: &Path,
-    setup: &SshSetup,
-    approval: &str,
-) -> Result<(), BackupError> {
-    let expires: u64 = approval
-        .split_once('.')
-        .and_then(|(v, _)| v.parse().ok())
-        .ok_or(BackupError::Stale)?;
-    let instant = now()?;
-    if expires < instant
-        || expires > instant + RECEIPT_SECONDS
-        || approval != preview_token(state, setup, expires)?
-    {
-        return Err(BackupError::Stale);
-    }
-    Ok(())
-}
-
-fn private_directory(path: &Path) -> Result<(), BackupError> {
+pub(super) fn private_directory(path: &Path) -> Result<(), BackupError> {
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700);
     match builder.create(path) {
@@ -224,8 +193,16 @@ pub(super) fn protected_input(fd: RawFd) -> Result<Vec<u8>, BackupError> {
     if !allowed(&meta) || unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_CUR) } != 0 {
         return Err(BackupError::UnsafePath);
     }
-    let key = meshed_core::config::read_bounded(&file, KEY_LIMIT as usize)
+    let mut key = vec![0; meta.len() as usize];
+    file.read_exact_at(&mut key, 0)
         .map_err(|_| BackupError::Invalid)?;
+    if file
+        .read_at(&mut [0], meta.len())
+        .map_err(|_| BackupError::Invalid)?
+        != 0
+    {
+        return Err(BackupError::IdentityMismatch);
+    }
     let current = file.metadata().map_err(|_| BackupError::UnsafePath)?;
     if !allowed(&current)
         || meta.len() != current.len()
@@ -332,15 +309,14 @@ fn publish(dir: &fs::File, staging: &Path) -> Result<(), BackupError> {
     dir.sync_all().map_err(|_| BackupError::Io)
 }
 
-async fn prepare(
+pub(super) async fn prepare_key(
     state: &Path,
     setup: &SshSetup,
-    import: Option<RawFd>,
-    approval: &str,
+    import: Option<&[u8]>,
     keygen: &Path,
+    authorize_publication: impl Future<Output = Result<(), BackupError>>,
 ) -> Result<SshPublic, BackupError> {
     let known = setup.known_hosts()?;
-    validate_confirmation(state, setup, approval)?;
     if import.is_some() != setup.import_fingerprint.is_some() {
         return Err(BackupError::Invalid);
     }
@@ -367,11 +343,8 @@ async fn prepare(
     let key = scratch.path().join("ssh.key");
     let provider = Provider::new(state);
     let ctx = provider.context();
-    if let Some(fd) = import {
-        if fs::File::open("/dev/tty").is_err() {
-            return Err(BackupError::Invalid);
-        }
-        write_private(&key, &protected_input(fd)?)?;
+    if let Some(bytes) = import {
+        write_private(&key, bytes)?;
     } else {
         let mut cmd = credentials::command(keygen);
         cmd.args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
@@ -416,6 +389,7 @@ async fn prepare(
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(BackupError::Unavailable);
     }
+    authorize_publication.await?;
     let held = lock.metadata().map_err(|_| BackupError::Io)?;
     let current = private_dir(&generation)?;
     if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
@@ -437,7 +411,7 @@ async fn prepare(
     load(state, &reply.setup)
 }
 
-async fn verify(state: &Path, setup: &SshSetup) -> Result<Value, BackupError> {
+async fn verify(state: &Path, setup: &SshSetup) -> Result<(SshPublic, String), BackupError> {
     crate::isolation::bundled_tool("ssh").map_err(package_error)?;
     let saved = load(state, setup)?;
     let p = &saved.setup.profile;
@@ -478,58 +452,132 @@ async fn verify(state: &Path, setup: &SshSetup) -> Result<Value, BackupError> {
     if again.repository_id != access.repository_id || again.private != access.private {
         return Err(BackupError::IdentityMismatch);
     }
-    record_verification(state, &saved, &tip)?;
-    Ok(serde_json::json!({
+    Ok((saved, tip))
+}
+
+fn verification(saved: SshPublic, tip: &str) -> Value {
+    serde_json::json!({
         "read": "verified",
         "write": "unverified",
-        "branch": setup.branch,
+        "branch": saved.setup.branch,
         "tip": tip,
         "identity": saved,
-    }))
+    })
+}
+
+fn prepared(saved: SshPublic) -> Value {
+    serde_json::json!({"stage": "register_key", "registration": registration(&saved.setup), "identity": saved})
 }
 
 pub async fn ssh_setup(action: &str, state: &Path) -> Result<Value, BackupError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        setup: SshSetup,
-        approval: Option<String>,
-        import_fd: Option<RawFd>,
-    }
-    let input = meshed_core::config::read_bounded(std::io::stdin().lock(), KEY_LIMIT as usize)
-        .map_err(|_| BackupError::Invalid)?;
-    let value: StrictValue = serde_json::from_slice(&input).map_err(|_| BackupError::Invalid)?;
-    let Request {
+    let identity_owner::Request {
         setup,
         approval,
+        key,
+        revision,
         import_fd,
-    } = serde_json::from_value(value.0).map_err(|_| BackupError::Invalid)?;
+        session,
+    } = identity_owner::read_request::<SshSetup>()?;
     setup.known_hosts()?;
-    match (action, approval.as_deref(), import_fd) {
-        ("ssh-prepare", None, None) => {
+    if action == "ssh-public"
+        && approval.is_none()
+        && key.is_none()
+        && revision.is_none()
+        && import_fd.is_none()
+    {
+        return load(state, &setup).map(prepared);
+    }
+    let mut owner = Owner::connect(state, session).await?;
+    match (
+        action,
+        approval.as_deref(),
+        key.as_deref(),
+        revision,
+        import_fd,
+    ) {
+        ("ssh-prepare", None, None, None, None) => {
             keygen()?;
-            let expires = now()? + RECEIPT_SECONDS;
+            let (preview, expires) = owner.preview(action, &setup)?;
             Ok(serde_json::json!({
                 "stage": "preview",
-                "preview": preview_token(state, &setup, expires)?,
+                "preview": preview,
                 "expires_at": expires,
-                "setup": setup.staged_scope(),
+                "revision": owner.revision(),
+                "setup": setup,
                 "registration": registration(&setup),
             }))
         }
-        ("ssh-prepare", Some(approval), fd) => {
-            let prepared = prepare(state, &setup, fd, approval, &keygen()?).await?;
-            Ok(
-                serde_json::json!({"stage": "register_key", "registration": registration(&setup), "identity": prepared}),
-            )
+        ("ssh-verify", None, None, None, None) => {
+            let saved = load(state, &setup)?;
+            let (preview, expires) = owner.preview(action, &saved.setup)?;
+            Ok(serde_json::json!({
+                "stage": "verify_preview", "preview": preview, "expires_at": expires,
+                "revision": owner.revision(),
+                "setup": saved.setup, "identity": saved,
+            }))
         }
-        ("ssh-public", None, None) => {
-            let public = load(state, &setup)?;
-            Ok(
-                serde_json::json!({"stage": "register_key", "registration": registration(&setup), "identity": public}),
+        ("ssh-prepare" | "ssh-verify", Some(approval), Some(key), Some(revision), fd) => {
+            if (action == "ssh-verify" && fd.is_some())
+                || (action == "ssh-prepare" && fd.is_some() != setup.import_fingerprint.is_some())
+            {
+                return Err(BackupError::Invalid);
+            }
+            let import = fd.map(identity_owner::import).transpose()?;
+            let admission = Mutation::admit(
+                &mut owner,
+                state,
+                action,
+                &setup,
+                (approval, revision),
+                key,
+                import.as_deref(),
             )
+            .await?;
+            let mutation = match admission {
+                Admission::Replay(result) => return Ok(result),
+                Admission::Apply(mutation) => mutation,
+            };
+            if action == "ssh-prepare" {
+                // Publication is atomic and never replaces an existing identity. A
+                // lost reply can reopen the already staged key without generating one.
+                let saved = match load(state, &setup) {
+                    Ok(saved) => saved,
+                    Err(BackupError::Unavailable | BackupError::SignInRequired) => {
+                        mutation.authorize(&mut owner, state).await?;
+                        prepare_key(
+                            state,
+                            &setup,
+                            import.as_deref(),
+                            &keygen()?,
+                            mutation.authorize(&mut owner, state),
+                        )
+                        .await?
+                    }
+                    Err(error) => return Err(error),
+                };
+                return mutation.complete(prepared(saved));
+            }
+            let operation = mutation.operation()?;
+            let saved = load(state, &setup)?;
+            if setup != saved.setup {
+                return Err(BackupError::Stale);
+            }
+            let marker = identity_path(state, &saved.setup)?.join("ssh-verified.json");
+            if let Some(previous) = crate::backup::read_record::<VerifiedSsh>(&marker)?
+                && previous.operation.as_deref() == Some(operation.as_str())
+                && previous.setup == saved.setup
+            {
+                return mutation.complete(verification(saved, &previous.tip));
+            }
+            mutation.authorize(&mut owner, state).await?;
+            let (verified, tip) = verify(state, &setup).await?;
+            if verified.setup != saved.setup {
+                return Err(BackupError::Stale);
+            }
+            mutation.authorize(&mut owner, state).await?;
+            record_verification(state, &verified, &tip, Some(operation))?;
+            mutation.complete(verification(verified, &tip))
         }
-        ("ssh-verify", None, None) => verify(state, &setup).await,
         _ => Err(BackupError::Invalid),
     }
 }
@@ -557,13 +605,20 @@ fn scoped_identity(
     let record: SshPublic =
         crate::backup::read_record(&dir.join("ssh-setup.json"))?.ok_or(BackupError::Unverified)?;
     let pinned = &record.setup.profile;
+    // Recovery drops creation authority. All identity pins must still match.
+    let mut allowed = pinned.transport.clone();
+    if let (Transport::Isolated { grant }, Transport::Isolated { grant: requested }) =
+        (&mut allowed, &profile.transport)
+    {
+        grant.create &= requested.create;
+    }
     if repository_id.is_some_and(|id| id != record.setup.repository_id)
         || record.setup.location != *location
         || pinned.profile_id != profile.profile_id
         || pinned.host != profile.host
         || pinned.owner != profile.owner
         || pinned.account != profile.account
-        || pinned.transport != profile.transport
+        || allowed != profile.transport
     {
         return Err(BackupError::IdentityMismatch);
     }
@@ -584,13 +639,21 @@ pub(super) fn check_scope(
 struct VerifiedSsh {
     setup: SshSetup,
     tip: String,
+    #[serde(default)]
+    operation: Option<String>,
 }
 
-fn record_verification(state: &Path, saved: &SshPublic, tip: &str) -> Result<(), BackupError> {
+fn record_verification(
+    state: &Path,
+    saved: &SshPublic,
+    tip: &str,
+    operation: Option<String>,
+) -> Result<(), BackupError> {
     load(state, &saved.setup)?;
     let marker = VerifiedSsh {
         setup: saved.setup.clone(),
         tip: tip.into(),
+        operation,
     };
     crate::backup::write_record(
         &identity_path(state, &saved.setup)?.join("ssh-verified.json"),
@@ -622,4 +685,4 @@ pub(super) fn verified_ref(
 
 #[cfg(test)]
 #[path = "../../tests/provider/ssh_setup_setup.rs"]
-mod tests;
+pub(super) mod tests;

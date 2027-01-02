@@ -13,6 +13,34 @@ const TEST_PARENT: &str = r#"
 #include <unistd.h>
 
 int main(int argc, char **argv) {
+    const char *name = strrchr(argv[0], '/');
+    if (name && strcmp(name, "/curl") == 0) {
+        char auth[128];
+        char directory[4096];
+        int redirect_disabled = 0;
+        if (argc < 3 || strcmp(argv[1], "-q") ||
+            !getcwd(directory, sizeof(directory)) || !strstr(directory, "/mesh-transfer-") ||
+            !fgets(auth, sizeof(auth), stdin) || strcmp(auth, "Authorization: Bearer fixture\n"))
+            return 1;
+        for (int i = 1; i < argc; ++i) {
+            if (strstr(argv[i], "fixture")) return 1;
+            if (strcmp(argv[i], "--no-location") == 0) redirect_disabled = 1;
+        }
+        if (!redirect_disabled) return 1;
+        if (strcmp(argv[argc-1], "https://api.github.com/app/installations/12") == 0) {
+            printf("HTTP/2 200 OK\r\n\r\n{\"id\":12}");
+            return 0;
+        }
+        if (strcmp(argv[argc-1], "https://api.team-one.ghe.com/app/installations/12/access_tokens") == 0) {
+            char body[128];
+            FILE *input = fopen("body.json", "r");
+            if (!input || !fgets(body, sizeof(body), input) || fclose(input) != 0 ||
+                strcmp(body, "{\"permissions\":{\"metadata\":\"read\"}}")) return 1;
+            printf("HTTP/2 201 Created\r\n\r\n{\"token\":\"fixture-installation-token\"}");
+            return 0;
+        }
+        return 1;
+    }
     if (argc > 2 && strcmp(argv[1], "api") == 0) {
         const char *config = getenv("GH_CONFIG_DIR");
         const char *token = getenv("GH_TOKEN");
@@ -139,13 +167,15 @@ fn signed_identity_peer_can_probe_but_cannot_fetch_or_use_an_unpinned_executable
         "com.meshed.test.probe.git",
         Some(&entitlements.join("inherit.entitlements")),
     );
-    let gh = tools.join("gh");
-    std::fs::copy(&identity, &gh).unwrap();
-    sign(
-        &gh,
-        "com.meshed.test.probe.gh",
-        Some(&entitlements.join("inherit.entitlements")),
-    );
+    for name in ["curl", "gh"] {
+        let tool = tools.join(name);
+        std::fs::copy(&identity, &tool).unwrap();
+        sign(
+            &tool,
+            &format!("com.meshed.test.probe.{name}"),
+            Some(&entitlements.join("inherit.entitlements")),
+        );
+    }
     sign(&identity, "com.meshed.test.probe.identity", None);
     sign(&daemon, "com.meshed.test.probe.daemon", None);
     let pin = hash(&identity);
@@ -192,6 +222,39 @@ fn signed_identity_peer_can_probe_but_cannot_fetch_or_use_an_unpinned_executable
         );
     }
     assert!(!run(None, &worker, &api).status.success());
+
+    let app_get = json!({"github_app_api":{
+        "host":"github.com", "token":"fixture", "generation":2,
+        "endpoint":"/app/installations/12", "body":null
+    }});
+    let mut app_post = json!({"github_app_api":{
+        "host":"team-one.ghe.com", "token":"fixture", "generation":2,
+        "endpoint":"/app/installations/12/access_tokens",
+        "body":r#"{"permissions":{"metadata":"read"}}"#
+    }});
+    for (job, expected) in [
+        (&app_get, json!({"Ok":{"id":12}})),
+        (
+            &app_post,
+            json!({"Ok":{"token":"fixture-installation-token"}}),
+        ),
+    ] {
+        for peer in [&identity, &daemon] {
+            let response = run(Some(peer), &worker, job);
+            assert!(response.status.success(), "{response:?}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.stdout).unwrap(),
+                expected
+            );
+        }
+        assert!(!run(None, &worker, job).status.success());
+    }
+    app_post["github_app_api"]["body"] =
+        json!(r#"{"permissions":{"contents":"write"},"repository_ids":[12]}"#);
+    let denied = run(Some(&identity), &worker, &app_post);
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+
     let binding = json!({
         "source_revision": null, "repository_id": 291, "generation": 2,
         "url": "git@fixture.invalid:workspace/repo.git", "target_ref": "refs/heads/reviewed"

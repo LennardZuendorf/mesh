@@ -169,6 +169,19 @@ impl Source {
             .chain(copies)
             .collect())
     }
+
+    /// Applying a review is valid only for the same source, selected
+    /// generations, bindings and execution order that were inspected.
+    pub fn matches_review<'a>(
+        &self,
+        current: &Self,
+        order: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        self == current
+            && current
+                .reviewed_targets()
+                .is_ok_and(|targets| targets.iter().map(|id| id.0.as_str()).eq(order))
+    }
 }
 
 /// Read-back is evidence for just one exact binding. A failed guard is

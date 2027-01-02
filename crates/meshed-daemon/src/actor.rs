@@ -173,6 +173,7 @@ impl State {
 #[derive(Clone)]
 pub struct Actor {
     backup: Option<Arc<crate::activation::Activation>>,
+    identity_state: Option<[u64; 2]>,
     state: Arc<Mutex<State>>,
     runner: Option<Arc<dyn SyncRunner>>,
     mutations: Option<Arc<MutationGateway>>,
@@ -192,6 +193,7 @@ impl Actor {
                 preview_order: std::collections::VecDeque::new(),
             })),
             backup: None,
+            identity_state: None,
             runner: None,
             mutations: None,
             registry_state: Arc::new(std::sync::RwLock::new(None)),
@@ -1122,6 +1124,57 @@ impl Handler for Actor {
                         }
                     }
                     CommandV1::Status => Ok(CommandResultV1::Status(guard.journal.snapshot())),
+                    CommandV1::IdentityOwner { state }
+                        if request.idempotency_key.is_none()
+                            && context.grants == crate::ipc::ClientGrants::NativeAdmin
+                            && actor.identity_state == Some(state) =>
+                    {
+                        actor
+                            .backup
+                            .as_ref()
+                            .ok_or(ApiErrorV1::Unauthorized)
+                            .and_then(|service| {
+                                service
+                                    .enrollment
+                                    .registry()
+                                    .map_err(|_| ApiErrorV1::Internal)
+                            })
+                            .map(|registry| CommandResultV1::IdentityOwner {
+                                client_id: context.client_id,
+                                revision: meshed_protocol::Revision(registry.revision),
+                            })
+                    }
+                    CommandV1::IdentityOwner { .. } => Err(ApiErrorV1::Unauthorized),
+                    CommandV1::ReserveIdentityOperation {
+                        state,
+                        revision,
+                        payload,
+                    } if context.grants == crate::ipc::ClientGrants::NativeAdmin
+                        && actor.identity_state == Some(state) =>
+                    {
+                        actor
+                            .backup
+                            .as_ref()
+                            .ok_or(ApiErrorV1::Unauthorized)
+                            .and_then(|service| {
+                                let key = request
+                                    .idempotency_key
+                                    .as_ref()
+                                    .ok_or(ApiErrorV1::InvalidRequest)?;
+                                let registry = service
+                                    .enrollment
+                                    .registry()
+                                    .map_err(|_| ApiErrorV1::Internal)?;
+                                if registry.revision != revision.0 {
+                                    return Err(ApiErrorV1::InvalidRequest);
+                                }
+                                guard
+                                    .operations
+                                    .reserve_identity(&context.client_id, key, &payload)
+                            })
+                            .map(|()| CommandResultV1::IdentityOperationReserved)
+                    }
+                    CommandV1::ReserveIdentityOperation { .. } => Err(ApiErrorV1::Unauthorized),
                     CommandV1::GetOperation { operation_id } => guard
                         .operations
                         .get(&context.client_id, &operation_id)

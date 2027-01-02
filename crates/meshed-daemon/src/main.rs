@@ -96,8 +96,9 @@ async fn run() -> Result<(), String> {
   --version                   Print the daemon version and exit
 
 Without a mode the daemon observes existing state. Use mesh init for a fresh local trial.
-Run mesh service preview to review a foreground writer before starting sync.\n{}",
-            meshed_core::ownership::MANAGED_HANDOFF_SUPPORT
+Run mesh service preview to review a foreground writer before starting sync.\n{}\n{}",
+            meshed_core::ownership::MANAGED_HANDOFF_SUPPORT,
+            meshed_core::ownership::MANAGED_START_SUPPORT
         );
         return Ok(());
     }
@@ -250,8 +251,19 @@ Run mesh service preview to review a foreground writer before starting sync.\n{}
         eprintln!("meshed-daemon: startup deferred until managed handoff recovery is complete");
         return Ok(());
     }
+    if !matches!(
+        meshed_core::ownership::claim_managed_start(
+            &runtime,
+            &registry_path,
+            no_v1 && !setup_session && foreground.is_none(),
+        ),
+        Ok(true)
+    ) {
+        eprintln!("meshed-daemon: startup reserved for the approved managed login job");
+        return Ok(());
+    }
     // Hold through shutdown and detached worker drain, including startup recovery.
-    let _ownership = observation_state
+    let ownership = observation_state
         .as_deref()
         .map(|dir| transport.claim_writer(&registry_path, dir))
         .transpose()
@@ -277,7 +289,10 @@ Run mesh service preview to review a foreground writer before starting sync.\n{}
         Arc::new(meshed_daemon::activation::Activation::new(owner, provider))
     });
     if let Some(service) = &backup {
-        actor = actor.with_backup(service.clone());
+        let claim = ownership.as_ref().ok_or("writer state was not claimed")?;
+        actor = actor
+            .with_backup(service.clone())
+            .with_identity_owner(claim);
         actor
             .recover_backups()
             .await

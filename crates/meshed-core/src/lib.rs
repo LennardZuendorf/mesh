@@ -7,6 +7,7 @@ pub mod git;
 pub mod legacy;
 pub mod locks;
 pub mod ownership;
+pub mod peer;
 pub mod preflight;
 pub mod source;
 pub mod sync;

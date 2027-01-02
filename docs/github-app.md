@@ -18,7 +18,7 @@ Follow [Start a local daemon](operators/folder-backup.md#start-a-local-daemon) i
 disposable account. Keep the writer running. In your client terminal set
 `RUNTIME` to the printed runtime path and `WRITER_STATE` to the exact
 directory passed to `--writer-state`. Keep both paths across restarts.
-The App flow uses `/usr/bin/git`, `/usr/bin/curl` and `/usr/bin/openssl`.
+On macOS, use the signed isolation package. The sandboxed transfer worker runs bundled Git and curl. If the worker is missing or fails verification, App access stops. Linux uses `/usr/bin/git` and `/usr/bin/curl`. Both platforms use `/usr/bin/openssl` for local App signing.
 
 ## Register and install the App
 

@@ -1,5 +1,6 @@
 //! Installation authority. The signing key never leaves protected storage.
 use super::*;
+use crate::isolation::{AppApiJob, AppApiRequest, Error as IsolationError};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -9,47 +10,73 @@ async fn github(
     provider: &Provider,
     endpoint: &str,
     bearer: &str,
+    generation: u64,
     payload: Option<&[u8]>,
 ) -> Result<Option<Value>, BackupError> {
     if !github_host(host) || !credentials::valid_token(bearer) || !endpoint.starts_with('/') {
         return Err(BackupError::Unverified);
     }
-    // No config file, HTTP, redirects or proxy variables. The bearer travels over stdin.
-    let curl = PathBuf::from("/usr/bin/curl");
+    // Linux retains its existing system transport. This route cannot be
+    // selected by a failed package check or by profile configuration on macOS.
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(test)]
+        let system = provider.test_tools.is_none();
+        #[cfg(not(test))]
+        let system = true;
+        if system {
+            let mut cmd = crate::isolation::app_http_command(std::path::Path::new("/usr/bin/curl"));
+            cmd.current_dir("/")
+                .env("HOME", "/dev/null")
+                .env("LC_ALL", "C");
+            if let Some(body) = payload {
+                cmd.arg("--data-binary")
+                    .arg(std::str::from_utf8(body).map_err(|_| BackupError::Invalid)?);
+            }
+            cmd.arg(format!("https://api.{host}{endpoint}"));
+            let auth = format!("Authorization: Bearer {bearer}\n");
+            let output = run_bounded(cmd, TIMEOUT, Some(auth.as_bytes()), &provider.context())
+                .await
+                .map_err(|_| BackupError::Unavailable)?;
+            return Provider::decode_response(&output, payload.is_some());
+        }
+    }
+    let request = serde_json::to_vec(&AppApiJob {
+        github_app_api: AppApiRequest {
+            host: host.into(),
+            endpoint: endpoint.into(),
+            token: bearer.into(),
+            generation,
+            body: payload
+                .map(std::str::from_utf8)
+                .transpose()
+                .map_err(|_| BackupError::Invalid)?
+                .map(str::to_owned),
+        },
+    })
+    .map_err(|_| BackupError::Invalid)?;
+    let worker = crate::isolation::api_worker();
     #[cfg(test)]
-    let curl = provider
+    let worker = provider
         .test_tools
         .as_ref()
-        .map_or(curl, |d| d.join("curl"));
-    let mut cmd = credentials::command(&curl);
-    cmd.args([
-        "-q",
-        "--silent",
-        "--include",
-        "--fail-with-body",
-        "--proto",
-        "=https",
-        "--max-time",
-        "20",
-        "--user-agent",
-        "mesh-identity",
-        "--header",
-        "@-",
-        "--header",
-        "Accept: application/vnd.github+json",
-        "--header",
-        "Content-Type: application/json",
-    ]);
-    if let Some(body) = payload {
-        cmd.arg("--data-binary")
-            .arg(std::str::from_utf8(body).map_err(|_| BackupError::Invalid)?);
+        .map_or(worker, |d| Ok(d.join("mesh-transfer")));
+    let worker = worker.map_err(|error| match error {
+        IsolationError::MissingPackage => BackupError::Unsupported,
+        _ => BackupError::Unavailable,
+    })?;
+    let output = run_bounded(
+        credentials::command(&worker),
+        TIMEOUT,
+        Some(&request),
+        &provider.context(),
+    )
+    .await
+    .map_err(|_| BackupError::Unavailable)?;
+    if !output.status.success() {
+        return Err(BackupError::Unavailable);
     }
-    cmd.arg(format!("https://api.{host}{endpoint}"));
-    let auth = format!("Authorization: Bearer {bearer}\n");
-    let out = run_bounded(cmd, TIMEOUT, Some(auth.as_bytes()), &provider.context())
-        .await
-        .map_err(|_| BackupError::Unavailable)?;
-    Provider::decode_response(&out, payload.is_some())
+    serde_json::from_slice(&output.stdout).map_err(|_| BackupError::Unverified)?
 }
 
 fn check_installation(
@@ -194,6 +221,7 @@ async fn signed(
         provider,
         &format!("/app/installations/{installation_id}"),
         &jwt,
+        grant.generation,
         None,
     )
     .await?
@@ -274,6 +302,7 @@ async fn token(
         provider,
         &format!("/app/installations/{id}/access_tokens"),
         &jwt,
+        grant.generation,
         Some(body.to_string().as_bytes()),
     )
     .await?
@@ -329,7 +358,7 @@ pub(super) async fn request(
         json!({"metadata":"read"})
     };
     let auth = token(provider, p, grant, json!({"permissions":permissions}), None).await?;
-    github(&p.host, provider, endpoint, &auth, input).await
+    github(&p.host, provider, endpoint, &auth, grant.generation, input).await
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ const OUTER_TOOLS: &str = "Contents/Helpers/MeshTools";
 const TRANSFER_APP: &str = "Contents/Helpers/MeshTransfer.app";
 const WORKER: &str = "Contents/MacOS/mesh-transfer";
 
+mod package;
+
 fn context() -> OperationContext {
     OperationContext {
         operation_id: OperationId("packaged-transfer".into()),
@@ -48,25 +50,8 @@ fn package() -> Result<PathBuf, Error> {
     {
         return Err(Error::MissingPackage);
     }
-    let app = app.canonicalize().map_err(|_| Error::Invalid)?;
-    inside(app.join("Contents/Resources/mesh-tools.plist"))?;
-    inside(app.join(TRANSFER_APP).join(WORKER))?;
-    let mut verifier = {
-        let _guard = meshed_core::git::process_exec_lock().map_err(|_| Error::Unavailable)?;
-        std::process::Command::new("/usr/bin/codesign")
-            .env_clear()
-            .args(["--verify", "--deep", "--strict"])
-            .arg(&app)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Error::Unavailable)?
-    };
-    let status = verifier.wait().map_err(|_| Error::Unavailable)?;
-    if !status.success() {
-        return Err(Error::Invalid);
-    }
-    Ok(app)
+    package::verify(app)?;
+    Ok(app.to_path_buf())
 }
 
 pub fn bundled_grant() -> Result<PathBuf, Error> {
@@ -74,10 +59,7 @@ pub fn bundled_grant() -> Result<PathBuf, Error> {
 }
 
 pub fn bundled_tool(name: &str) -> Result<PathBuf, Error> {
-    if !matches!(
-        name,
-        "git" | "git-remote-https" | "ssh" | "ssh-keygen" | "gh"
-    ) {
+    if !package::TOOLS.contains(&name) {
         return Err(Error::Invalid);
     }
     inside(package()?.join(OUTER_TOOLS).join(name))
@@ -85,6 +67,52 @@ pub fn bundled_tool(name: &str) -> Result<PathBuf, Error> {
 
 pub(crate) fn api_worker() -> Result<PathBuf, Error> {
     inside(package()?.join(TRANSFER_APP).join(WORKER))
+}
+
+async fn github_app_api(parent: Parent, program: &Path, data: &[u8]) -> Result<(), Error> {
+    let request = serde_json::from_slice::<AppApiJob>(data)
+        .map_err(|_| Error::Invalid)?
+        .github_app_api;
+    if !request.allowed(parent) {
+        return Err(Error::Denied);
+    }
+    let tool = inside(
+        program
+            .ancestors()
+            .nth(2)
+            .ok_or(Error::Invalid)?
+            .join("Helpers/MeshTools/curl"),
+    )?;
+    let work = scratch()?;
+    let response = app_http(&tool, work.path(), &request).await?;
+    serde_json::to_writer(std::io::stdout().lock(), &response).map_err(|_| Error::Unavailable)
+}
+
+async fn app_http(
+    tool: &Path,
+    work: &Path,
+    request: &AppApiRequest,
+) -> Result<Result<Option<serde_json::Value>, meshed_protocol::backup::BackupError>, Error> {
+    let mut cmd = super::app_http_command(tool);
+    cmd.current_dir(work);
+    if let Some(body) = &request.body {
+        private_file(&work.join("body.json"), body.as_bytes())?;
+        cmd.args(["--data-binary", "@body.json"]);
+    }
+    cmd.arg(format!("https://api.{}{}", request.host, request.endpoint));
+    let auth = format!("Authorization: Bearer {}\n", request.token);
+    let output = meshed_core::git::run_bounded(
+        cmd,
+        Duration::from_secs(25),
+        Some(auth.as_bytes()),
+        &context(),
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?;
+    Ok(crate::provider::Provider::decode_response(
+        &output,
+        request.body.is_some(),
+    ))
 }
 
 async fn github_api(parent: Parent, program: &Path, data: &[u8]) -> Result<(), Error> {
@@ -243,6 +271,9 @@ pub async fn worker() -> Result<(), Error> {
         .map_err(|_| Error::Invalid)?;
     if data.len() as u64 > limit {
         return Err(Error::Invalid);
+    }
+    if data.len() <= MAX_HEADER && data.starts_with(b"{\"github_app_api\":") {
+        return github_app_api(parent, &program, &data).await;
     }
     if data.len() <= MAX_HEADER && data.starts_with(b"{\"github_api\":") {
         return github_api(parent, &program, &data).await;
@@ -754,6 +785,65 @@ async fn execute(job: &Job, program: &Path) -> Result<Reply, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn app_transport_passes_bearer_only_on_stdin_and_rejects_redirects() {
+        use meshed_protocol::backup::BackupError;
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let work = directory.path();
+        let tool = work.join("curl");
+        fs::write(
+            &tool,
+            br#"#!/bin/sh
+set -eu
+test "$1" = "-q"
+redirects=1
+for arg in "$@"; do
+    test "$arg" != "fixture-token"
+    if test "$arg" = "--no-location"; then redirects=0; fi
+done
+test "$redirects" = "0"
+read -r auth
+test "$auth" = 'Authorization: Bearer fixture-token'
+test -z "$(/usr/bin/printenv GH_TOKEN || true)"
+if test -f body.json; then
+    test "$(cat body.json)" = '{"permissions":{"metadata":"read"}}'
+    printf 'HTTP/2 201 Created\r\n\r\n{"token":"fixture-result"}'
+else
+    printf 'HTTP/2 302 Found\r\nLocation: https://example.invalid/\r\n\r\n{}'
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = AppApiRequest {
+            host: "team-one.ghe.com".into(),
+            endpoint: "/app/installations/12".into(),
+            token: "fixture-token".into(),
+            generation: 1,
+            body: None,
+        };
+        assert_eq!(
+            app_http(&tool, work, &req).await.unwrap(),
+            Err(BackupError::Unverified)
+        );
+        req.endpoint.push_str("/access_tokens");
+        req.body = Some(r#"{"permissions":{"metadata":"read"}}"#.into());
+        assert_eq!(
+            app_http(&tool, work, &req).await.unwrap(),
+            Ok(Some(serde_json::json!({"token":"fixture-result"})))
+        );
+        assert_eq!(
+            fs::metadata(work.join("body.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
 
     #[tokio::test]
     async fn guarded_push_requires_an_executable_hook_and_its_receipt() {

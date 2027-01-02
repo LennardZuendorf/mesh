@@ -1,9 +1,8 @@
 //! A Mesh-owned Keychain entry authorizes each bundled gh API process. No gh
 //! authentication command runs, so gh cannot use a personal login or fall
 //! back to writing a token into its configuration.
+use super::identity_owner::{self, Admission, Mutation, Owner};
 use super::*;
-use serde::Deserialize;
-use std::os::fd::RawFd;
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 
@@ -141,56 +140,61 @@ pub(super) async fn git_token(provider: &Provider, p: &Profile) -> Result<String
 }
 
 pub async fn private_gh_setup(state: &Path) -> Result<Value, BackupError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        setup: Profile,
-        approval: Option<String>,
-        import_fd: Option<RawFd>,
-    }
-    let input = meshed_core::config::read_bounded(std::io::stdin().lock(), 64 * 1024)
-        .map_err(|_| BackupError::Invalid)?;
-    let v: StrictValue = serde_json::from_slice(&input).map_err(|_| BackupError::Invalid)?;
-    let Request {
+    const ACTION: &str = "private-gh-login";
+    let identity_owner::Request {
         setup: p,
         approval,
+        key,
+        revision,
         import_fd,
-    } = serde_json::from_value(v.0).map_err(|_| BackupError::Invalid)?;
+        session,
+    } = identity_owner::read_request::<Profile>()?;
+    let mut owner = Owner::connect(state, session).await?;
     let scope = scope(state, &p)?;
     validate_profile(&p)?;
     let Account::Github { login: account, .. } = &p.account else {
         return Err(BackupError::Invalid);
     };
     let generation = grant(&p)?.generation;
-    let token_for = |until: u64| {
-        let data = serde_json::to_vec(&("private-gh-login", &scope, &p, until))
-            .map_err(|_| BackupError::Invalid)?;
-        Ok::<_, BackupError>(format!("{until}.{}", ssh_setup::sha256(&data)))
-    };
-    let now = ssh_setup::now()?;
-    match (approval, import_fd) {
-        (None, None) => {
+    match (approval, key, revision, import_fd) {
+        (None, None, None, None) => {
             bundle_tool()?;
-            let expires = now + 300;
+            let (preview, expires) = owner.preview(ACTION, &p)?;
             Ok(serde_json::json!({
-                "stage": "preview", "preview": token_for(expires)?,
+                "stage": "preview", "preview": preview, "revision": owner.revision(),
                 "expires_at": expires, "host": p.host, "login": account,
-                "generation": generation, "owner": p.owner,
+                "generation": generation, "owner": p.owner, "setup": p,
             }))
         }
-        (Some(approval), Some(fd)) => {
-            let expires: u64 = approval
-                .split_once('.')
-                .and_then(|(until, _)| until.parse().ok())
-                .ok_or(BackupError::Stale)?;
-            if !(now..=now + 300).contains(&expires) || approval != token_for(expires)? {
-                return Err(BackupError::Stale);
-            }
-            if fs::File::open("/dev/tty").is_err() {
-                return Err(BackupError::Invalid);
-            }
-            let token = credentials::token_line(ssh_setup::protected_input(fd)?)?;
+        (Some(approval), Some(key), Some(revision), Some(fd)) => {
+            let material = identity_owner::import(fd)?;
+            let token = credentials::token_line(material.clone())?;
+            let admission = Mutation::admit(
+                &mut owner,
+                state,
+                ACTION,
+                &p,
+                (&approval, revision),
+                &key,
+                Some(&material),
+            )
+            .await?;
+            let mut mutation = match admission {
+                Admission::Replay(result) => return Ok(result),
+                Admission::Apply(mutation) => mutation,
+            };
+            let token_account = token_account(&p)?;
+            let result = serde_json::json!({
+                "stage": "identity_ready", "host": p.host, "login": account,
+                "owner": p.owner, "generation": generation, "profile": p,
+            });
             bundle_tool()?;
+            if mutation.credential_verified()
+                && keychain::read(&scope, &token_account).is_ok_and(|saved| saved == token)
+            {
+                return mutation.complete(result);
+            }
+            mutation.authorize(&mut owner, state).await?;
             let provider = Provider::new(state);
             let user = gh_request(&provider, &p, &token, "/user", None)
                 .await?
@@ -217,11 +221,10 @@ pub async fn private_gh_setup(state: &Path) -> Result<Value, BackupError> {
                     return Err(BackupError::IdentityMismatch);
                 }
             }
-            keychain::store(&scope, &token_account(&p)?, &token)?;
-            Ok(serde_json::json!({
-                "stage": "identity_ready", "host": p.host, "login": account,
-                "owner": p.owner, "generation": generation,
-            }))
+            mutation.authorize(&mut owner, state).await?;
+            mutation.record_credential_verification()?;
+            keychain::store(&scope, &token_account, &token)?;
+            mutation.complete(result)
         }
         _ => Err(BackupError::Invalid),
     }

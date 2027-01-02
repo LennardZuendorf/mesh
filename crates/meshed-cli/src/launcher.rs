@@ -22,10 +22,133 @@ struct Launcher {
     bytes: Vec<u8>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Transition {
     before: Option<Launcher>,
     after: Option<Launcher>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Handoff(Option<Transition>);
+
+impl Handoff {
+    pub(super) fn path(&self) -> Option<PathBuf> {
+        self.0
+            .as_ref()
+            .and_then(|change| change.before.as_ref())
+            .map(|launcher| launcher.directory.join("mesh"))
+    }
+
+    pub(super) fn review(
+        profile: &Profile,
+        storage: Option<&File>,
+        old: &Binding,
+        new: &Binding,
+    ) -> io::Result<Self> {
+        let state = read_state(storage)?;
+        if state.pending.is_some() {
+            return Err(invalid());
+        }
+        let Some(before) = state.active else {
+            return Ok(Self::default());
+        };
+        if before.binding != *old {
+            return Err(invalid());
+        }
+        old.check_receipt(storage.ok_or_else(invalid)?)?;
+        let mut after = before.clone();
+        after.binding = new.clone();
+        after.bytes = new.launcher(profile)?;
+        let change = Transition {
+            before: Some(before),
+            after: Some(after),
+        };
+        let dir = pinned(profile, &change)?;
+        if read_launcher(&dir, NAME)?.as_ref() != change.before.as_ref().map(|item| &item.bytes)
+            || read_launcher(&dir, STAGE)?.is_some()
+        {
+            return Err(invalid());
+        }
+        check_handoff_resolution(profile, &change)?;
+        Ok(Self(Some(change)))
+    }
+
+    pub(super) fn validate(&self, profile: &Profile, storage: Option<&File>) -> io::Result<()> {
+        let state = read_state(storage)?;
+        if state.pending.is_some() {
+            return Err(invalid());
+        }
+        let Some(change) = &self.0 else {
+            return if state.active.is_none() {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        };
+        let active = state.active.as_ref().ok_or_else(invalid)?;
+        let dir = pinned(profile, change)?;
+        let current = read_launcher(&dir, NAME)?;
+        if (state.active != change.before && state.active != change.after)
+            || (current.as_ref() != change.before.as_ref().map(|item| &item.bytes)
+                && current.as_ref() != change.after.as_ref().map(|item| &item.bytes))
+        {
+            return Err(invalid());
+        }
+        active.binding.check_receipt(storage.ok_or_else(invalid)?)?;
+        check_handoff_resolution(profile, change)
+    }
+
+    pub(super) fn apply(&self, profile: &Profile, storage: &File) -> io::Result<()> {
+        self.validate(profile, Some(storage))?;
+        let Some(change) = &self.0 else { return Ok(()) };
+        let after = change.after.as_ref().ok_or_else(invalid)?;
+        after.binding.install_receipt(storage)?;
+        let dir = pinned(profile, change)?;
+        publish(
+            &dir,
+            change.before.as_ref().map(|item| &item.bytes),
+            Some(&after.bytes),
+        )?;
+        pinned(profile, change)?;
+        check_handoff_resolution(profile, change)?;
+        let mut state = read_state(Some(storage))?;
+        if state.active != change.after {
+            state.previous = state.active;
+            state.active = change.after.clone();
+            skills::save_json(storage, STATE, &state)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_applied(&self, profile: &Profile, storage: &File) -> io::Result<()> {
+        let Some(change) = &self.0 else {
+            return self.validate(profile, Some(storage));
+        };
+        let state = read_state(Some(storage))?;
+        let after = change.after.as_ref().ok_or_else(invalid)?;
+        let dir = pinned(profile, change)?;
+        if state.pending.is_some()
+            || state.active.as_ref() != Some(after)
+            || read_launcher(&dir, NAME)?.as_ref() != Some(&after.bytes)
+            || read_launcher(&dir, STAGE)?.is_some()
+        {
+            return Err(invalid());
+        }
+        after.binding.check_receipt(storage)?;
+        check_handoff_resolution(profile, change)
+    }
+}
+
+fn check_handoff_resolution(profile: &Profile, change: &Transition) -> io::Result<()> {
+    let before = change.before.as_ref().ok_or_else(invalid)?;
+    if !first_path(&profile.command_paths, &before.directory) {
+        return Err(invalid());
+    }
+    verify_resolution(
+        profile,
+        &profile.command_paths,
+        &before.directory.join("mesh"),
+    )
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -39,6 +162,19 @@ enum Action {
     Install,
     Remove,
     Restore,
+}
+
+pub(crate) fn can_manage_stopped() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let inspect = || -> io::Result<()> {
+        let profile = Profile::current()?;
+        let package = crate::package::verified_cli().map_err(io::Error::other)?;
+        let binding = Binding::from_package(package)?;
+        crate::handoff::check_binding_route(&profile, &binding)
+    };
+    inspect().is_ok()
 }
 
 pub(crate) fn wizard() -> Result<(), String> {
@@ -77,7 +213,10 @@ fn wizard_with_package(package: &Path) -> Result<bool, String> {
     };
     let profile = Profile::current().map_err(|_| unavailable())?;
     let binding = Binding::from_package(package.into()).map_err(|_| unavailable())?;
-    let paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    crate::handoff::check_binding_route(&profile, &binding).map_err(|_| {
+        "The managed job belongs to another package or has an interrupted handoff. Review the handoff before changing the launcher.".to_owned()
+    })?;
+    let paths = &profile.command_paths;
     let state = read_state(profile.storage(false).map_err(|_| location())?.as_ref())
         .map_err(|_| location())?;
     if let Some(pending) = state.pending {
@@ -86,7 +225,7 @@ fn wizard_with_package(package: &Path) -> Result<bool, String> {
             directory(&pending)?.join("mesh").display()
         );
         if read("Resume the approved launcher change? [y/N] ")?.as_str() == "y" {
-            return apply_from_wizard(&profile, &paths, pending, &binding);
+            return apply_from_wizard(&profile, paths, pending, &binding);
         }
         return Ok(false);
     }
@@ -96,7 +235,7 @@ fn wizard_with_package(package: &Path) -> Result<bool, String> {
         "restore" => Action::Restore,
         _ => return Ok(false),
     };
-    let change = preview(&profile, &paths, &state, action, &binding).map_err(|_| location())?;
+    let change = preview(&profile, paths, &state, action, &binding).map_err(|_| location())?;
     let Some(change) = change else {
         if let Some(active) = &state.active {
             println!(
@@ -116,7 +255,7 @@ fn wizard_with_package(package: &Path) -> Result<bool, String> {
         println!("Remove the owned launcher at {}.", path.display());
     }
     if read("Approve this launcher change? [y/N] ")?.as_str() == "y" {
-        return apply_from_wizard(&profile, &paths, change, &binding);
+        return apply_from_wizard(&profile, paths, change, &binding);
     }
     Ok(false)
 }
@@ -131,7 +270,11 @@ fn apply_from_wizard(
         .after
         .as_ref()
         .map(|launcher| launcher.directory.join("mesh"));
-    apply(profile, paths, change, binding, Binding::verify).map_err(|_| location())?;
+    apply(profile, paths, change, binding, |binding| {
+        binding.verify()?;
+        crate::handoff::check_binding_route(profile, binding)
+    })
+    .map_err(|_| location())?;
     if let Some(path) = published {
         verify_resolution(profile, paths, &path).map_err(|_| {
             "The owned launcher was published, but a fresh shell did not resolve it.".to_owned()
@@ -197,6 +340,24 @@ fn read_state(storage: Option<&File>) -> io::Result<State> {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
         None => Ok(State::default()),
     }
+}
+
+pub(super) fn owned_cli(storage: Option<&File>) -> io::Result<Option<PathBuf>> {
+    owned_binding(storage)?
+        .map(Binding::verified_cli)
+        .transpose()
+}
+
+pub(super) fn owned_binding(storage: Option<&File>) -> io::Result<Option<Binding>> {
+    let state = read_state(storage)?;
+    if state.pending.is_some() {
+        return Err(invalid());
+    }
+    let Some(active) = state.active else {
+        return Ok(None);
+    };
+    active.binding.check_receipt(storage.ok_or_else(invalid)?)?;
+    Ok(Some(active.binding))
 }
 
 fn first_path(paths: &[PathBuf], chosen: &Path) -> bool {
@@ -306,6 +467,8 @@ fn apply(
     binding: &Binding,
     verify: impl Fn(&Binding) -> io::Result<()>,
 ) -> io::Result<()> {
+    let store = profile.storage(true)?.ok_or_else(invalid)?;
+    let _exclusion = skills::lock(&store)?;
     verify(binding)?;
     let dir = pinned(profile, &change)?;
     if let Some(after) = &change.after {
@@ -314,8 +477,6 @@ fn apply(
         }
         verify(&after.binding)?;
     }
-    let store = profile.storage(true)?.ok_or_else(invalid)?;
-    let _exclusion = skills::lock(&store)?;
     let mut state = read_state(Some(&store))?;
     let before = change.before.as_ref().map(|old| &old.bytes);
     let after = change.after.as_ref().map(|new| &new.bytes);
@@ -415,6 +576,35 @@ fn publish(dir: &File, before: Option<&Vec<u8>>, after: Option<&Vec<u8>>) -> io:
 }
 
 #[cfg(test)]
+pub(super) fn fixture_owned(profile: &Profile, binding: &Binding) -> PathBuf {
+    let store = profile.storage(true).unwrap().unwrap();
+    binding.install_receipt(&store).unwrap();
+    let directory = profile.home.join("bin");
+    std::fs::create_dir(&directory).unwrap();
+    let parents = profile.walk(&directory, false).unwrap().0;
+    let bytes = binding.launcher(profile).unwrap();
+    let file = directory.join("mesh");
+    std::fs::write(&file, &bytes).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    skills::save_json(
+        &store,
+        STATE,
+        &State {
+            active: Some(Launcher {
+                directory,
+                parents,
+                bytes,
+                binding: binding.clone(),
+            }),
+            ..State::default()
+        },
+    )
+    .unwrap();
+    file
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -501,6 +691,65 @@ mod tests {
             .unwrap();
         assert_eq!(result.status.code(), Some(3));
         assert!(String::from_utf8_lossy(&result.stderr).contains("binding could not be verified"));
+    }
+
+    #[test]
+    fn managed_handoff_detects_shadowing_before_and_after_a_launcher_switch() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut profile = Profile::new(temp.path().canonicalize().unwrap()).unwrap();
+        let earlier = profile.home.join("earlier");
+        fs::create_dir(&earlier).unwrap();
+        profile.command_paths = vec![earlier.clone(), profile.home.join("bin")];
+        let old = binding(&profile, "0.3.2");
+        let new = binding(&profile, "0.3.3");
+        let launcher = fixture_owned(&profile, &old);
+        let original = fs::read(&launcher).unwrap();
+        let storage = profile.storage(false).unwrap().unwrap();
+        let review = Handoff::review(&profile, Some(&storage), &old, &new).unwrap();
+        let foreign = earlier.join("mesh");
+        let marker = earlier.join("called");
+        let shadow = || {
+            fs::write(
+                &foreign,
+                format!(
+                    "#!/bin/sh\n/usr/bin/touch {}\n",
+                    skills::quote(marker.to_str().unwrap())
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&foreign, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        shadow();
+        assert!(Handoff::review(&profile, Some(&storage), &old, &new).is_err());
+        assert!(review.validate(&profile, Some(&storage)).is_err());
+        assert!(review.apply(&profile, &storage).is_err());
+        assert_eq!(fs::read(&launcher).unwrap(), original);
+        assert!(new.check_receipt(&storage).is_err());
+
+        fs::remove_file(&foreign).unwrap();
+        // Simulate an interruption after the launcher was exchanged but
+        // before the handoff recorded the active binding.
+        let change = review.0.as_ref().unwrap();
+        let dir = pinned(&profile, change).unwrap();
+        let new_bytes = &change.after.as_ref().unwrap().bytes;
+        publish(&dir, Some(&original), Some(new_bytes)).unwrap();
+        shadow();
+        assert!(review.apply(&profile, &storage).is_err());
+        assert_eq!(owned_binding(Some(&storage)).unwrap(), Some(old.clone()));
+        assert_eq!(fs::read(&launcher).unwrap(), *new_bytes);
+
+        fs::remove_file(&foreign).unwrap();
+        review.apply(&profile, &storage).unwrap();
+        review.validate_applied(&profile, &storage).unwrap();
+        let rollback = Handoff::review(&profile, Some(&storage), &new, &old).unwrap();
+        shadow();
+        assert!(review.validate_applied(&profile, &storage).is_err());
+        assert!(rollback.apply(&profile, &storage).is_err());
+        fs::remove_file(&foreign).unwrap();
+        rollback.apply(&profile, &storage).unwrap();
+        rollback.validate_applied(&profile, &storage).unwrap();
+        assert_eq!(fs::read(&launcher).unwrap(), original);
+        assert!(!marker.exists());
     }
 
     #[test]

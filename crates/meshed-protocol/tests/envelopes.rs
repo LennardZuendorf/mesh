@@ -195,3 +195,32 @@ async fn rejects_unsupported_authentication_version() {
         ApiErrorV1::UnsupportedVersion
     );
 }
+
+#[test]
+fn identity_owner_command_survives_strict_request_decoding() {
+    use meshed_protocol::{
+        CommandV1, IdempotencyKey, RequestId, RequestV1, Revision, VERSION, decode_request,
+    };
+    for (command, key) in [
+        (CommandV1::IdentityOwner { state: [3, 5] }, None),
+        (
+            CommandV1::ReserveIdentityOperation {
+                state: [3, 5],
+                revision: Revision(7),
+                payload: "a".repeat(64),
+            },
+            Some(IdempotencyKey("identity-retry".into())),
+        ),
+    ] {
+        let request = RequestV1 {
+            version: VERSION,
+            request_id: RequestId("identity-owner".into()),
+            idempotency_key: key,
+            command,
+        };
+        assert_eq!(
+            decode_request(&serde_json::to_vec(&request).unwrap()),
+            Ok(request)
+        );
+    }
+}

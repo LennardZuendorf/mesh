@@ -16,8 +16,9 @@ assert not {"SSH_AUTH_SOCK", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN",
 
 
 def respond(data, code=200):
-    print(f"HTTP/2 {code} Response\r\n\r\n" + json.dumps(data))
-    sys.exit(int(code >= 400))
+    result = {"Ok": data} if code < 400 else {"Err": "access_denied"}
+    print(json.dumps(result))
+    sys.exit(0)
 
 
 def host(i):
@@ -49,24 +50,27 @@ if tool == "openssl":
     sys.stdout.write(fixture.ljust(256, "."))
     sys.exit(0)
 
-if tool == "curl":
-    token = sys.stdin.read().strip().split("Bearer ")[1]
+if tool == "mesh-transfer":
+    assert args == []
+    job = json.load(sys.stdin)["github_app_api"]
+    token = job["token"]
     if token.startswith("metadata-"):
         i = int(token.split("-")[1])
-        prefix = f"https://api.{host(i)}"
-        assert args[-1].startswith(prefix + "/")
-        api(i, args[-1][len(prefix):])
+        assert job["host"] == host(i) and job["body"] is None
+        api(i, job["endpoint"])
     data = base64.urlsafe_b64decode(token.split(".")[2]+"==").decode().rstrip(".")
     i, generation = map(int, data.split("-")[-2:])
-    url = f"https://api.{host(i)}/app/installations/{100+i}"
+    assert job["host"] == host(i) and job["generation"] == generation
+    endpoint = f"/app/installations/{100+i}"
     if revoked(i) and generation == 1 and i % 2 == 0:
         respond({}, 403)
-    if args[-1] == url:
+    if job["endpoint"] == endpoint:
+        assert job["body"] is None
         respond(dict(id=100+i, app_id=10+i, app_slug=f"app{i}", target_id=100+i,
                      account=dict(id=100+i, login=f"owner{i}", type="User"), suspended_at=None,
                      permissions={"contents":"write"} if i % 2 == 0 else {"metadata":"read"}))
-    assert args[-1] == url+"/access_tokens"
-    payload = json.loads(args[args.index("--data-binary")+1])
+    assert job["endpoint"] == endpoint+"/access_tokens"
+    payload = json.loads(job["body"])
     if "repository_ids" in payload:
         assert i % 2 == 0 and payload == {"permissions":{"contents":"write"}, "repository_ids":[200+i]}
         token = f"fixture-d{i}"

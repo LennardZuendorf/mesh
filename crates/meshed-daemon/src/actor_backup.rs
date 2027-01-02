@@ -12,6 +12,11 @@ impl Actor {
         self
     }
 
+    pub fn with_identity_owner(mut self, claim: &crate::ipc::WriterClaim) -> Self {
+        self.identity_state = Some(claim.state_identity);
+        self
+    }
+
     pub async fn recover_backups(&self) -> Result<(), ApiErrorV1> {
         let Some(service) = &self.backup else {
             return Ok(());

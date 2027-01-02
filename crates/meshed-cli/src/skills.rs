@@ -95,7 +95,10 @@ pub(crate) fn entry(args: &[OsString]) -> Result<u8, String> {
             .and_then(|path| Binding::from_package(path).map_err(|_| package_failure()));
         if let Some(approval) = approval {
             let binding = verified?;
-            apply(&profile, action, group, binding, approval, Binding::verify).map_err(failure)
+            apply(&profile, action, group, binding, approval, |binding| {
+                verify_route(&profile, binding)
+            })
+            .map_err(failure)
         } else {
             preview(&profile, action, group, verified.ok()).map_err(failure)
         }
@@ -141,7 +144,9 @@ pub(crate) fn wizard() -> Result<u8, String> {
         if !confirm("Resume the approved Mesh skill installation? [y/N] ")? {
             return Ok(0);
         }
-        return report_interactive(recover_interactive(&profile, binding, Binding::verify));
+        return report_interactive(recover_interactive(&profile, binding, |binding| {
+            verify_route(&profile, binding)
+        }));
     }
     let record = match preview(&profile, Action::Install, None, binding.clone()) {
         Ok(record) => record,
@@ -165,8 +170,13 @@ pub(crate) fn wizard() -> Result<u8, String> {
         None,
         binding,
         ((id, revision, &key), true),
-        Binding::verify,
+        |binding| verify_route(&profile, binding),
     ))
+}
+
+fn verify_route(profile: &Profile, binding: &Binding) -> io::Result<()> {
+    binding.verify()?;
+    crate::handoff::check_binding_route(profile, binding)
 }
 
 fn confirm(prompt: &str) -> Result<bool, String> {
@@ -417,6 +427,15 @@ fn owned_file(meta: &Metadata, private: bool) -> bool {
 }
 
 pub(super) fn entry_bytes(dir: &File, name: &CStr, private: bool) -> io::Result<Option<Vec<u8>>> {
+    entry_bytes_bounded(dir, name, private, MAX)
+}
+
+pub(super) fn entry_bytes_bounded(
+    dir: &File,
+    name: &CStr,
+    private: bool,
+    max: usize,
+) -> io::Result<Option<Vec<u8>>> {
     let file = match open_at(dir, name, libc::O_RDONLY, 0) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -425,7 +444,7 @@ pub(super) fn entry_bytes(dir: &File, name: &CStr, private: bool) -> io::Result<
     if !owned_file(&file.metadata()?, private) {
         return Err(invalid());
     }
-    meshed_core::config::read_bounded(file, MAX).map(Some)
+    meshed_core::config::read_bounded(file, max).map(Some)
 }
 fn write_new(dir: &File, name: &CStr, bytes: &[u8]) -> io::Result<()> {
     let mut file = open_at(
@@ -442,7 +461,7 @@ fn write_new(dir: &File, name: &CStr, bytes: &[u8]) -> io::Result<()> {
 pub(super) struct Profile {
     pub(super) home: PathBuf,
     root: File,
-    command_paths: Vec<PathBuf>,
+    pub(super) command_paths: Vec<PathBuf>,
     claude_home: PathBuf,
     hermes_home: PathBuf,
     detect_apps: bool,
@@ -477,18 +496,6 @@ impl Profile {
         let home = &profile.home;
         profile.command_paths =
             env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
-        profile.command_paths.extend(
-            [
-                ".local/bin",
-                ".npm-global/bin",
-                ".bun/bin",
-                ".hermes/hermes-agent/venv/bin",
-            ]
-            .map(|p| home.join(p)),
-        );
-        profile
-            .command_paths
-            .extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
         if let Some(path) = env::var_os("CLAUDE_CONFIG_DIR") {
             profile.claude_home = profile.path(&path, home);
         }
@@ -632,6 +639,18 @@ pub(super) struct Binding {
 
 impl Binding {
     pub(super) fn from_package(cli: PathBuf) -> io::Result<Self> {
+        let binding = Self::from_version(cli, env!("CARGO_PKG_VERSION"), None)?;
+        if binding.packaged_template()? != TEMPLATE {
+            return Err(invalid());
+        }
+        Ok(binding)
+    }
+
+    pub(super) fn from_version(
+        cli: PathBuf,
+        version: &str,
+        trusted_team: Option<&str>,
+    ) -> io::Result<Self> {
         let bundle = cli.ancestors().nth(3).ok_or_else(invalid)?;
         let output = codesign()
             .args(["-dv", "--verbose=4"])
@@ -649,12 +668,14 @@ impl Binding {
         let binding = Self {
             sha256: binary_digest(&cli)?,
             cli,
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: version.into(),
             team,
             uid: uid(),
         };
+        if trusted_team.is_some_and(|team| team != binding.team) {
+            return Err(invalid());
+        }
         binding.verify()?;
-        verify_skill_resources(&binding.cli)?;
         Ok(binding)
     }
     pub(super) fn same_team(&self, other: &Self) -> bool {
@@ -689,6 +710,10 @@ impl Binding {
         }
         Ok(())
     }
+    pub(super) fn verified_cli(self) -> io::Result<PathBuf> {
+        self.verify()?;
+        Ok(self.cli)
+    }
     fn receipt_name(&self) -> io::Result<CString> {
         CString::new(format!(
             "binding-{}.json",
@@ -696,6 +721,14 @@ impl Binding {
         ))
         .map_err(|_| invalid())
     }
+    pub(super) fn check_receipt(&self, storage: &File) -> io::Result<()> {
+        let found = entry_bytes(storage, &self.receipt_name()?, true)?;
+        if found.as_deref() != Some(&serde_json::to_vec(self)?) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(super) fn install_receipt(&self, storage: &File) -> io::Result<()> {
         let name = self.receipt_name()?;
         let bytes = serde_json::to_vec(self)?;
@@ -705,7 +738,15 @@ impl Binding {
             _ => Err(invalid()),
         }
     }
+    pub(super) fn packaged_template(&self) -> io::Result<String> {
+        skill_template(&self.cli, &self.version)
+    }
+
     fn body(&self, profile: &Profile) -> io::Result<Vec<u8>> {
+        self.render_body(profile, TEMPLATE)
+    }
+
+    fn render_body(&self, profile: &Profile, template: &str) -> io::Result<Vec<u8>> {
         // The installed skill may be outside the signed bundle. Keep the
         // guide bound to this package, including paths with Markdown delimiters.
         let guide = self
@@ -723,7 +764,7 @@ impl Binding {
                 write!(url, "%{byte:02X}").expect("writing to a string");
             }
         }
-        Ok(TEMPLATE
+        Ok(template
             .replace("](agents.md)", &format!("]({url})"))
             .replace("{{MESH_VERIFY}}", &self.verify_script(profile)?)
             .into_bytes())
@@ -781,7 +822,7 @@ struct SkillManifest {
     sha256: String,
 }
 
-fn verify_skill_resources(cli: &Path) -> io::Result<()> {
+fn skill_template(cli: &Path, version: &str) -> io::Result<String> {
     let resources = cli
         .ancestors()
         .nth(2)
@@ -794,14 +835,14 @@ fn verify_skill_resources(cli: &Path) -> io::Result<()> {
     let manifest =
         meshed_core::config::read_regular_bounded(&resources.join("manifest.json"), 4096)?;
     let manifest: SkillManifest = serde_json::from_slice(&manifest)?;
-    if manifest.schema != 1
-        || manifest.version != env!("CARGO_PKG_VERSION")
-        || manifest.sha256 != digest(&bytes)
-        || bytes != TEMPLATE.as_bytes()
-    {
+    if manifest.schema != 1 || manifest.version != version || manifest.sha256 != digest(&bytes) {
         return Err(invalid());
     }
-    Ok(())
+    let template = String::from_utf8(bytes).map_err(|_| invalid())?;
+    if template.matches("{{MESH_VERIFY}}").count() != 1 {
+        return Err(invalid());
+    }
+    Ok(template)
 }
 
 pub(super) fn quote(value: &str) -> String {
@@ -844,8 +885,21 @@ impl std::fmt::Debug for Group {
 }
 
 fn targets(profile: &Profile) -> Vec<Target> {
+    let mut discovery_paths = profile.command_paths.clone();
+    if profile.detect_apps {
+        discovery_paths.extend(
+            [
+                ".local/bin",
+                ".npm-global/bin",
+                ".bun/bin",
+                ".hermes/hermes-agent/venv/bin",
+            ]
+            .map(|p| profile.home.join(p)),
+        );
+        discovery_paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
     let found = |command: &str| {
-        detected(command, &profile.command_paths)
+        detected(command, &discovery_paths)
             || (profile.detect_apps
                 && match command {
                     "claude" => ["Claude.app"].as_slice(),
@@ -1038,13 +1092,135 @@ struct Owned {
     readers: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Change {
     path: PathBuf,
     group: Group,
     before: Option<Owned>,
     after: Option<Owned>,
     parents: Vec<Pin>,
+}
+
+const HANDOFF_STAGE: &CStr = c".mesh-stage-managed-handoff";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Handoff(Vec<Change>);
+
+impl Handoff {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.0.iter().map(|change| change.path.as_path())
+    }
+
+    pub(super) fn review(
+        profile: &Profile,
+        storage: Option<&File>,
+        old: &Binding,
+        new: &Binding,
+        template: &str,
+    ) -> io::Result<Self> {
+        let state = read_state(storage)?;
+        if state.pending.is_some() {
+            return Err(invalid());
+        }
+        let mut changes = Vec::new();
+        for (path, owned) in state.owned {
+            let storage = storage.ok_or_else(invalid)?;
+            if owned.current.binding != *old || path.file_name() != Some("SKILL.md".as_ref()) {
+                return Err(invalid());
+            }
+            old.check_receipt(storage)?;
+            let (parents, dir) = profile.walk(path.parent().ok_or_else(invalid)?, false)?;
+            let dir = dir.ok_or_else(invalid)?;
+            if entry_bytes(&dir, SKILL, true)?.as_ref() != Some(&owned.current.body)
+                || entry_bytes(&dir, HANDOFF_STAGE, true)?.is_some()
+            {
+                return Err(invalid());
+            }
+            let mut after = owned.clone();
+            after.previous = Some(owned.current.clone());
+            let body = new.render_body(profile, template)?;
+            after.current = Artifact {
+                binding: new.clone(),
+                sha256: digest(&body),
+                body,
+            };
+            changes.push(Change {
+                path,
+                group: owned.group,
+                before: Some(owned),
+                after: Some(after),
+                parents,
+            });
+        }
+        Ok(Self(changes))
+    }
+
+    pub(super) fn validate(&self, profile: &Profile, storage: Option<&File>) -> io::Result<()> {
+        let state = read_state(storage)?;
+        if state.pending.is_some() || state.owned.len() != self.0.len() {
+            return Err(invalid());
+        }
+        for change in &self.0 {
+            let before = change.before.as_ref().ok_or_else(invalid)?;
+            let after = change.after.as_ref().ok_or_else(invalid)?;
+            let owned = state.owned.get(&change.path).ok_or_else(invalid)?;
+            let (parents, dir) = profile.walk(change.path.parent().ok_or_else(invalid)?, false)?;
+            if parents != change.parents || (owned != before && owned != after) {
+                return Err(invalid());
+            }
+            let dir = dir.ok_or_else(invalid)?;
+            let current = entry_bytes(&dir, SKILL, true)?;
+            let stage = entry_bytes(&dir, HANDOFF_STAGE, true)?;
+            let retained_matches =
+                |bytes: &Vec<u8>| bytes == &before.current.body || bytes == &after.current.body;
+            if !current.as_ref().is_some_and(retained_matches)
+                || stage.as_ref().is_some_and(|bytes| !retained_matches(bytes))
+            {
+                return Err(invalid());
+            }
+            owned
+                .current
+                .binding
+                .check_receipt(storage.ok_or_else(invalid)?)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(&self, profile: &Profile, storage: &File) -> io::Result<()> {
+        self.validate(profile, Some(storage))?;
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let mut state = read_state(Some(storage))?;
+        for change in &self.0 {
+            let after = change.after.as_ref().ok_or_else(invalid)?;
+            after.current.binding.install_receipt(storage)?;
+            publish(profile, change, HANDOFF_STAGE)?;
+            state.owned.insert(change.path.clone(), after.clone());
+        }
+        save_state(storage, &state)
+    }
+
+    pub(super) fn validate_applied(&self, profile: &Profile, storage: &File) -> io::Result<()> {
+        let state = read_state(Some(storage))?;
+        if state.pending.is_some() || state.owned.len() != self.0.len() {
+            return Err(invalid());
+        }
+        for change in &self.0 {
+            let after = change.after.as_ref().ok_or_else(invalid)?;
+            let (parents, dir) = profile.walk(change.path.parent().ok_or_else(invalid)?, false)?;
+            let dir = dir.ok_or_else(invalid)?;
+            if parents != change.parents
+                || state.owned.get(&change.path) != Some(after)
+                || entry_bytes(&dir, SKILL, true)?.as_ref() != Some(&after.current.body)
+                || entry_bytes(&dir, HANDOFF_STAGE, true)?.is_some()
+            {
+                return Err(invalid());
+            }
+            after.current.binding.check_receipt(storage)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1078,6 +1254,29 @@ fn read_state(dir: Option<&File>) -> io::Result<State> {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
         None => Ok(State::default()),
     }
+}
+
+pub(super) fn owned_cli(storage: Option<&File>) -> io::Result<Option<PathBuf>> {
+    owned_binding(storage)?
+        .map(Binding::verified_cli)
+        .transpose()
+}
+
+pub(super) fn owned_binding(storage: Option<&File>) -> io::Result<Option<Binding>> {
+    let state = read_state(storage)?;
+    if state.pending.is_some() {
+        return Err(invalid());
+    }
+    let mut current = None;
+    for owned in state.owned.into_values() {
+        let binding = owned.current.binding;
+        if current.as_ref().is_some_and(|loaded| *loaded != binding) {
+            return Err(invalid());
+        }
+        binding.check_receipt(storage.ok_or_else(invalid)?)?;
+        current = Some(binding);
+    }
+    Ok(current)
 }
 
 fn save_state(dir: &File, state: &State) -> io::Result<()> {
@@ -1502,12 +1701,15 @@ fn apply_approved(
         Some(_) => return Err(conflict()),
         None => {
             let plan = validate(&state)?;
+            verify(&binding)?;
             for target in &plan.changes {
                 if let Some(after) = &target.after {
                     if after.current.binding.team != binding.team {
                         return Err(invalid());
                     }
-                    verify(&after.current.binding)?;
+                    if after.current.binding != binding {
+                        verify(&after.current.binding)?;
+                    }
                 }
             }
             state.pending = Some(Pending {
@@ -1618,6 +1820,41 @@ fn publish(profile: &Profile, change: &Change, stage: &CStr) -> io::Result<()> {
     }
     let (observed, _) = profile.walk(parent, false)?;
     if observed != pins || entry_bytes(&dir, SKILL, true)?.as_ref() != after {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn fixture_owned(profile: &Profile, binding: &Binding) -> PathBuf {
+    let storage = profile.storage(true).unwrap().unwrap();
+    binding.install_receipt(&storage).unwrap();
+    let path = profile.home.join(".agents/skills/mesh/SKILL.md");
+    let (_, parent) = profile.walk(path.parent().unwrap(), true).unwrap();
+    let current = Artifact::new(binding, profile).unwrap();
+    write_new(&parent.unwrap(), SKILL, &current.body).unwrap();
+    save_state(
+        &storage,
+        &State {
+            owned: BTreeMap::from([(
+                path.clone(),
+                Owned {
+                    group: Group::Shared,
+                    current,
+                    previous: None,
+                    readers: vec![String::from("Codex")],
+                },
+            )]),
+            ..State::default()
+        },
+    )
+    .unwrap();
+    path
+}
+
+#[cfg(test)]
+fn verify_skill_resources(cli: &Path) -> io::Result<()> {
+    if skill_template(cli, env!("CARGO_PKG_VERSION"))? != TEMPLATE {
         return Err(invalid());
     }
     Ok(())

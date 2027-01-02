@@ -84,10 +84,10 @@ tools its identity uses before starting setup.
 
 | Identity | Requirements |
 | --- | --- |
-| GitHub App | `/usr/bin/curl`, `/usr/bin/openssl` and a dedicated App signer. See [GitHub App setup](../github-app.md). |
+| GitHub App | Signed macOS isolation package with bundled curl, or system curl on Linux. Both need `/usr/bin/openssl` and a dedicated App signer. See [GitHub App setup](../github-app.md). |
 | Private GitHub CLI (development) | Signed macOS isolation package, bundled gh and a dedicated Mesh Keychain entry. |
 | Containerized GitHub CLI | Docker Desktop or Kiri on macOS, or `/usr/bin/docker` on Linux. Provide the local Docker socket and reviewed image described below. |
-| SSH | `/usr/bin/ssh`, a dedicated key and independently verified host keys. |
+| SSH | For guided handover use the signed macOS isolation package with bundled OpenSSH, a dedicated key, independently verified host keys and separate GitHub App access. |
 | Standard HTTPS | macOS Keychain via `/usr/bin/security`, or Linux Secret Service via `/usr/bin/secret-tool` and the private user bus at `/run/user/<uid>/bus`. |
 
 For HTTPS, `mesh-identity` must be a regular executable beside the actual

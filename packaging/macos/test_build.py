@@ -110,6 +110,11 @@ class PackageTests(unittest.TestCase):
         } for name in build.isolation.TOOLS}
         lock.write_text(json.dumps({"version": 1, "files": files}))
         self.assertEqual(set(build.isolation.load_lock(lock)), build.isolation.TOOLS)
+        without_api_tool = {name: entry for name, entry in files.items() if name != "curl"}
+        lock.write_text(json.dumps({"version": 1, "files": without_api_tool}))
+        with self.assertRaisesRegex(SystemExit, "missing a required tool"):
+            build.isolation.load_lock(lock)
+        lock.write_text(json.dumps({"version": 1, "files": files}))
         path.write_bytes(b"replacement binary")
         with self.assertRaisesRegex(SystemExit, "checksum mismatch"):
             build.isolation.load_lock(lock)

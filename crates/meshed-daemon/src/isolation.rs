@@ -239,6 +239,143 @@ pub(crate) fn api_worker() -> Result<PathBuf, Error> {
     Err(Error::MissingPackage)
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AppApiRequest {
+    pub(crate) host: String,
+    pub(crate) endpoint: String,
+    pub(crate) token: String,
+    pub(crate) generation: u64,
+    pub(crate) body: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AppApiJob {
+    pub(crate) github_app_api: AppApiRequest,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn app_http_command(tool: &std::path::Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(tool);
+    cmd.env_clear().args([
+        "-q",
+        "--silent",
+        "--include",
+        "--fail-with-body",
+        "--proto",
+        "=https",
+        "--no-location",
+        "--noproxy",
+        "*",
+        "--max-time",
+        "20",
+        "--user-agent",
+        "mesh-transfer",
+        "--header",
+        "@-",
+        "--header",
+        "Accept: application/vnd.github+json",
+        "--header",
+        "Content-Type: application/json",
+    ]);
+    cmd
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl AppApiRequest {
+    fn allowed(&self, parent: Parent) -> bool {
+        use meshed_core::backup::transport::remote_component as component;
+
+        if self.generation == 0
+            || !meshed_protocol::backup::github_host(&self.host)
+            || !(1..=8192).contains(&self.token.len())
+            || !self.token.bytes().all(|b| b.is_ascii_graphic())
+            || self.endpoint.len() > 1024
+        {
+            return false;
+        }
+        let (path, query) = self
+            .endpoint
+            .split_once('?')
+            .unwrap_or((&self.endpoint, ""));
+        let parts: Vec<_> = path.split('/').collect();
+        if let Some(body) = &self.body {
+            if !query.is_empty() || body.len() > 4096 {
+                return false;
+            }
+            let Ok(value) = serde_json::from_str::<meshed_protocol::StrictValue>(body) else {
+                return false;
+            };
+            let Some(fields) = value.0.as_object() else {
+                return false;
+            };
+            return match parts.as_slice() {
+                ["", "app", "installations", id, "access_tokens"] if installation_id(id) => {
+                    let Some(permissions) = fields.get("permissions").and_then(|v| v.as_object())
+                    else {
+                        return false;
+                    };
+                    if permissions.len() != 1 {
+                        return false;
+                    }
+                    let is = |name, access| permissions.get(name).is_some_and(|v| v == access);
+                    match fields.get("repository_ids") {
+                        Some(repos) => {
+                            matches!(parent, Parent::Daemon)
+                                && fields.len() == 2
+                                && is("contents", "write")
+                                && repos.as_array().is_some_and(|ids| {
+                                    ids.len() == 1 && ids[0].as_u64().is_some_and(|id| id != 0)
+                                })
+                        }
+                        None => {
+                            fields.len() == 1
+                                && (is("metadata", "read")
+                                    || is("members", "read")
+                                    || (matches!(parent, Parent::Daemon)
+                                        && is("administration", "write")))
+                        }
+                    }
+                }
+                ["", "orgs", owner, "repos"] if component(owner) => {
+                    matches!(parent, Parent::Daemon)
+                        && fields.len() == 3
+                        && fields
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(component)
+                        && value.0["private"] == true
+                        && value.0["auto_init"] == false
+                }
+                _ => false,
+            };
+        }
+        match parts.as_slice() {
+            ["", "app", "installations", id] => query.is_empty() && installation_id(id),
+            ["", "orgs", owner] => query.is_empty() && component(owner),
+            ["", "orgs", owner, "members"] => {
+                query == "role=admin&per_page=100" && component(owner)
+            }
+            ["", "repos", owner, repo] => query.is_empty() && component(owner) && component(repo),
+            ["", "repos", owner, repo, "collaborators"] => {
+                component(owner)
+                    && component(repo)
+                    && matches!(query, "per_page=100" | "affiliation=outside&per_page=100")
+            }
+            ["", "repos", owner, repo, "teams"] => {
+                component(owner) && component(repo) && query == "per_page=100"
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn installation_id(id: &str) -> bool {
+    !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()
+}
+
 #[cfg(any(target_os = "macos", test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -318,6 +455,50 @@ pub fn check_push_advertisement(input: &str, reference: &str, old: &str, new: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_api_accepts_exact_installation_and_metadata_requests_for_the_identity_helper() {
+        let mut req = AppApiRequest {
+            host: "team-one.ghe.com".into(),
+            endpoint: "/app/installations/9007199254740993".into(),
+            token: "fixture".into(),
+            generation: 1,
+            body: None,
+        };
+        assert!(req.allowed(Parent::Daemon));
+        assert!(req.allowed(Parent::Identity));
+        req.endpoint.push_str("/access_tokens");
+        req.body = Some(r#"{"permissions":{"metadata":"read"}}"#.into());
+        assert!(req.allowed(Parent::Identity));
+        req.body = Some(
+            r#"{"permissions":{"contents":"write"},"repository_ids":[9007199254740995]}"#.into(),
+        );
+        assert!(!req.allowed(Parent::Identity));
+        assert!(req.allowed(Parent::Daemon));
+        req.body = Some(r#"{"permissions":{"contents":"write"},"repository_ids":[1,2]}"#.into());
+        assert!(!req.allowed(Parent::Daemon));
+        req.endpoint = "/orgs/example/repos".into();
+        req.body = Some(r#"{"name":"new","private":true,"auto_init":false}"#.into());
+        assert!(req.allowed(Parent::Daemon));
+        assert!(!req.allowed(Parent::Identity));
+        req.body = Some(r#"{"name":"new","private":false,"auto_init":false}"#.into());
+        assert!(!req.allowed(Parent::Daemon));
+        req.body = None;
+        for endpoint in [
+            "https://api.evil.example/repos/o/r",
+            "/repos/o/%2e%2e",
+            "/repos/o/r/contents",
+            "/repos/o/r/teams?per_page=100&redirect=other",
+            "/repos/o/r#fragment",
+        ] {
+            req.endpoint = endpoint.into();
+            assert!(!req.allowed(Parent::Daemon), "{endpoint}");
+        }
+        req.endpoint = "/repos/o/r/collaborators?affiliation=outside&per_page=100".into();
+        assert!(req.allowed(Parent::Identity));
+        req.host = "evil.example".into();
+        assert!(!req.allowed(Parent::Daemon));
+    }
 
     #[test]
     fn private_api_binds_host_and_separates_read_from_creation() {

@@ -81,7 +81,7 @@ mesh install --preview --json
 mesh install
 ```
 
-The preview is passive. On a terminal the wizard offers private storage, a local trial or GitHub setup, a folder, a first delivery and a restore trial. Approve the temporary writer, optional launcher, agent skill and login startup separately. Check the [candidate transfer limits](docs/operators/install.md#transfer-limits-in-this-candidate) before selecting a branch. On a clean Mac, use the [absolute command inside the signed package](docs/operators/install.md) until you have verified which executable your shell selects.
+The preview is passive. On a terminal the wizard offers private storage, a local trial or GitHub setup, a folder, a first delivery and a restore trial. Approve the temporary writer, optional launcher, agent skill and login startup separately. After publishing the login job, you can separately approve immediate startup. Check live delivery status after the daemon starts. Check the [candidate transfer limits](docs/operators/install.md#transfer-limits-in-this-candidate) before selecting a branch. On a clean Mac, use the [absolute command inside the signed package](docs/operators/install.md) until you have verified which executable your shell selects.
 
 [First run and upgrades](docs/operators/install.md) · [SSH and private GitHub CLI](docs/operators/ssh-handover.md) · [Agent skill](docs/operators/agents.md)
 

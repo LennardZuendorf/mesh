@@ -237,9 +237,22 @@ pub async fn inspect(kind: &'static str, args: &[OsString]) -> Result<u8, String
     for step in &steps {
         human.push_str(&format!("\n{step}"))
     }
+    // Installation previews need paths for consent. Health reports are
+    // shareable and only need the readers and ownership state.
+    let mut skills = crate::skills::inventory();
+    if let Some(targets) = skills["targets"].as_array_mut() {
+        for row in targets {
+            if let Some(obj) = row.as_object_mut() {
+                obj.remove("paths_to_create");
+                if let Some(target) = obj.get_mut("target").and_then(Value::as_object_mut) {
+                    target.remove("path");
+                }
+            }
+        }
+    }
     let data = json!({
         "mode":mode, "version":env!("CARGO_PKG_VERSION"), "healthy":healthy,
-        "skills":crate::skills::inventory(), "scheduled":job, "daemon":daemon_status, "binaries":binaries, "viewer":viewer, "next_steps":steps
+        "skills":skills, "scheduled":job, "daemon":daemon_status, "binaries":binaries, "viewer":viewer, "next_steps":steps
     });
     let record = Record {
         kind,

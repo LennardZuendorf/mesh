@@ -11,7 +11,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGING = Path(__file__).resolve().parent
-TOOLS = {"git", "git-remote-https", "ssh", "ssh-keygen", "gh"}
+TOOLS = {"curl", "git", "git-remote-https", "ssh", "ssh-keygen", "gh"}
 SIBLINGS = {"mesh", "meshed", "meshed-daemon", "mesh-identity"}
 WORKER_PEERS = {"meshed-daemon": "daemon-cdhash", "mesh-identity": "identity-cdhash"}
 TRANSFER_ID = "com.meshed.transfer"
@@ -279,7 +279,8 @@ def check(app, version, run):
                       check=True, text=True, capture_output=True, timeout=15)
         if process.stdout.strip() != f"{name} {version}":
             raise SystemExit(f"Incorrect packaged version for {name}")
-    for name, arguments in (("git", ["--version"]), ("ssh", ["-V"]), ("gh", ["--version"])):
+    for name, arguments in (("curl", ["--version"]), ("git", ["--version"]),
+                            ("ssh", ["-V"]), ("gh", ["--version"])):
         process = run(tools / name, *arguments, cwd=app.parent, env={},
                       check=True, text=True, capture_output=True, timeout=15)
         if manifest["thirdParty"][name]["version"] not in (process.stdout + process.stderr):

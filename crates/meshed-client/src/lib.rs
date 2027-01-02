@@ -181,6 +181,14 @@ impl DaemonClient {
         Ok((client, pin))
     }
 
+    /// Open an authenticated connection for an operation delegated to a local helper.
+    pub async fn authenticated_connection(&self) -> Result<UnixStream, ClientError> {
+        if self.pin.is_none() {
+            return Err(ClientError::UntrustedPeer);
+        }
+        by_deadline(Instant::now() + DEFAULT_TIMEOUT, self.open()).await
+    }
+
     async fn open(&self) -> Result<UnixStream, ClientError> {
         let endpoint = self.pin.map(|pin| pin.endpoint);
         let pid = self.pin.map(|pin| pin.pid);

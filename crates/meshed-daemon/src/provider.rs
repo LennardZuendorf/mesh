@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 mod app;
 mod container_gh;
 mod credentials;
+mod identity_owner;
 pub(crate) mod private_gh;
 mod ssh_setup;
 mod standard_git;

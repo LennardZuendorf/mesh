@@ -192,6 +192,14 @@ pub enum RelativePath {
 #[serde(rename_all = "snake_case")]
 pub enum CommandV1 {
     Backup(backup::BackupCommand),
+    IdentityOwner {
+        state: [u64; 2],
+    },
+    ReserveIdentityOperation {
+        state: [u64; 2],
+        revision: Revision,
+        payload: String,
+    },
     Status,
     ListRepositories,
     Pause {
@@ -247,6 +255,11 @@ pub enum ApiErrorV1 {
 #[serde(rename_all = "snake_case")]
 pub enum CommandResultV1 {
     Backup(backup::BackupReply),
+    IdentityOwner {
+        client_id: ClientId,
+        revision: Revision,
+    },
+    IdentityOperationReserved,
     Status(StatusSnapshotV1),
     Event(StatusEventV1),
     Repositories(serde_json::Value),
@@ -359,6 +372,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<RequestV1, ApiErrorV1> {
         name,
         "status"
             | "backup"
+            | "identity_owner"
+            | "reserve_identity_operation"
             | "list_repositories"
             | "pause"
             | "resume"

@@ -1713,3 +1713,6 @@ async fn missing_index_blocks_unchanged_retry_with_an_outstanding_copy() {
     assert!(git(&f.path("copy.git"), &["for-each-ref"]).is_empty());
     assert_eq!(f.pushes(), 1);
 }
+
+#[path = "common/layout_parity.rs"]
+mod layout_parity;

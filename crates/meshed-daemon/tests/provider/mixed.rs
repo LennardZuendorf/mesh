@@ -223,7 +223,7 @@ async fn mixed_managed_delivery_survives_revocation_and_rotation() {
     provider.ssh = root.join("ssh");
     provider.test_tools = Some(root.clone());
     for name in [
-        "curl",
+        "mesh-transfer",
         "openssl",
         "ssh",
         "mesh-identity",
@@ -265,6 +265,35 @@ async fn mixed_managed_delivery_survives_revocation_and_rotation() {
     }
     // Revoke one installation and one dedicated key.
     let pending = capture(&owner, &history, &source, "pending").await;
+    // Metadata and permission checks can stay valid while the exact
+    // branch changes between reviewing and confirming a rotation.
+    let enrollment = crate::enrollment::Enrollment::new(owner.clone(), provider.clone());
+    let ctx = crate::ipc::ActorContext {
+        client_id: meshed_protocol::ClientId("rotation".into()),
+        grants: crate::ipc::ClientGrants::NativeAdmin,
+    };
+    let (replacement, _) = pair(&state, 1, 2);
+    let review = enrollment
+        .preview(&ctx, Change::Profile(Box::new(replacement)))
+        .await
+        .unwrap();
+    let approval = Confirmation {
+        category: Some(ConfirmationCategory::Destination),
+        preview_id: review.preview_id,
+        expected_revision: review.revision,
+        access: true,
+        history: true,
+    };
+    enrollment.confirm(&ctx, &approval).await.unwrap();
+    worker
+        .attempt(&TargetId("d1".into()), &pending)
+        .await
+        .unwrap();
+    assert!(matches!(
+        enrollment.confirm(&ctx, &approval).await,
+        Err(BackupError::Stale)
+    ));
+    assert_eq!(enrollment.registry().unwrap(), reg);
     let revoked = [0, 3];
     for i in revoked {
         fs::write(root.join(format!("d{i}.revoked")), "").unwrap();

@@ -69,6 +69,11 @@ pub struct Runtime {
     fresh_auth: bool,
     session: Option<Session>,
 }
+pub struct WriterClaim {
+    _locks: Vec<std::fs::File>,
+    pub state_identity: [u64; 2],
+}
+
 impl Runtime {
     pub fn create(path: &Path) -> io::Result<Self> {
         Self::acquire(path, true)
@@ -266,12 +271,13 @@ impl Runtime {
     /// Keep a single writer for the private registry and state directories,
     /// even when the registry or a lock file is atomically replaced. These
     /// directories can coincide with each other or the locked runtime.
-    pub fn claim_writer(&self, registry: &Path, state: &Path) -> io::Result<Vec<std::fs::File>> {
+    pub fn claim_writer(&self, registry: &Path, state: &Path) -> io::Result<WriterClaim> {
         let parent = registry
             .parent()
             .ok_or_else(|| io::Error::other("missing registry parent"))?;
         let mut identities = vec![self.dir_identity];
         let mut locks = Vec::new();
+        let mut state_identity = self.dir_identity;
         for path in [parent, state] {
             if !path.is_absolute() || std::fs::canonicalize(path)? != path {
                 return Err(io::Error::other("noncanonical writer directory"));
@@ -285,6 +291,9 @@ impl Runtime {
                 return Err(io::Error::other("writer directory is not private"));
             }
             let identity = (meta.dev(), meta.ino());
+            if path == state {
+                state_identity = identity;
+            }
             if !identities.contains(&identity) {
                 dir.try_lock()?;
                 identities.push(identity);
@@ -295,7 +304,10 @@ impl Runtime {
                 return Err(io::Error::other("writer directory changed"));
             }
         }
-        Ok(locks)
+        Ok(WriterClaim {
+            _locks: locks,
+            state_identity: [state_identity.0, state_identity.1],
+        })
     }
 
     pub fn fresh_auth(&self) -> bool {
@@ -624,7 +636,9 @@ fn setup_allowed(command: &meshed_protocol::CommandV1, owner: bool) -> bool {
             | B::Details { .. }
             | B::Confirm(_),
         )
-        | C::GetOperation { .. } => owner,
+        | C::GetOperation { .. }
+        | C::IdentityOwner { .. }
+        | C::ReserveIdentityOperation { .. } => owner,
         _ => false,
     }
 }
@@ -675,17 +689,33 @@ async fn connection(
         },
     )
     .await?;
+    let mut identity_connection = false;
     let subscription = loop {
-        let frame = timeout(DEADLINE, read_client_frame(&mut stream))
+        let deadline = if identity_connection {
+            Duration::from_secs(310)
+        } else {
+            DEADLINE
+        };
+        let frame = timeout(deadline, read_client_frame(&mut stream))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "read timeout"))?
             .map_err(io::Error::other)?;
         match frame {
             Ok(ClientFrameV1::Request(request)) => {
                 let id = request.request_id.clone();
-                if session
-                    .as_ref()
-                    .is_some_and(|session| !session.allows(&request.command, peer.pid()))
+                let reserves_identity = matches!(
+                    request.command,
+                    meshed_protocol::CommandV1::ReserveIdentityOperation { .. }
+                );
+                let checks_identity = matches!(
+                    request.command,
+                    meshed_protocol::CommandV1::IdentityOwner { .. }
+                );
+                if (identity_connection && !checks_identity && !reserves_identity)
+                    || (reserves_identity && !identity_connection)
+                    || session
+                        .as_ref()
+                        .is_some_and(|session| !session.allows(&request.command, peer.pid()))
                     || context.grants == ClientGrants::Observer
                         && (!matches!(request.command, meshed_protocol::CommandV1::Status)
                             || request.idempotency_key.is_some())
@@ -702,14 +732,18 @@ async fn connection(
                     continue;
                 }
                 let mut response = handler.request(context.clone(), request).await;
+                identity_connection |= matches!(
+                    response.result,
+                    Ok(meshed_protocol::CommandResultV1::IdentityOwner { .. })
+                );
                 response.version = VERSION;
                 response.request_id = id;
                 send(&mut stream, &ServerFrameV1::Response(response)).await?;
             }
-            Ok(ClientFrameV1::Subscribe { after_sequence }) => {
+            Ok(ClientFrameV1::Subscribe { after_sequence }) if !identity_connection => {
                 break handler.subscribe(context, after_sequence);
             }
-            Ok(ClientFrameV1::SubscribeConfirmed { after_sequence }) => {
+            Ok(ClientFrameV1::SubscribeConfirmed { after_sequence }) if !identity_connection => {
                 break handler.subscribe_confirmed(context, after_sequence);
             }
             Ok(_) => {

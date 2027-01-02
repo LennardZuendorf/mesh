@@ -12,11 +12,53 @@ use std::{
     process::Command,
 };
 
+#[path = "login_activation.rs"]
+mod activation;
+pub(crate) use activation::{pending as activation_pending, wizard as start_now};
+
 const HELP: &str = "mesh init [--json]\nmesh service preview [--json]\nmesh service install|uninstall|rollback --preview ID --approve [--json] (macOS, starts at login)\nInitialize private folder storage once, then inspect the foreground launch command. Preview does not install or start sync.";
+pub(super) const REGISTRY_LIMIT: usize = 16 * 1024 * 1024;
 const STORAGE: &str = "Expected private canonical Mesh storage owned by this account.";
 const DAEMON: &str = "Install the matching meshed-daemon beside mesh.";
 const INSPECT: &str =
     "Inspect ~/.local/share/mesh before retrying. Keep any existing runtime and history.";
+
+const UNINSTALL_INTENT: &std::ffi::CStr = c"login-uninstall.json";
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct UninstallIntent {
+    job_sha256: String,
+    #[serde(default)]
+    reservation: Option<meshed_core::ownership::ManagedStart>,
+    #[serde(default)]
+    daemon: Option<std::path::PathBuf>,
+    #[serde(default)]
+    attempt_sha256: Option<String>,
+}
+
+impl UninstallIntent {
+    fn daemon(&self) -> Option<&Path> {
+        self.daemon.as_deref().or_else(|| {
+            self.reservation
+                .as_ref()
+                .map(|reservation| reservation.daemon.as_path())
+        })
+    }
+}
+
+fn uninstall_intent(base: &fs::File) -> io::Result<Option<UninstallIntent>> {
+    crate::skills::entry_bytes(base, UNINSTALL_INTENT, true)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
+        .transpose()
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 pub(crate) fn entry(args: &[OsString]) -> Result<u8, String> {
     let json_mode = args.iter().any(|a| a == "--json");
@@ -329,16 +371,13 @@ pub(crate) fn prepare_bound(
     let mut xml = launch_agent(&argv);
     let mut managed = daemon.clone();
     let removing = !missing(&job);
-    if !removing && crate::handoff::loaded() != Some(false) {
+    let base_file = fs::File::open(&base).map_err(|_| storage())?;
+    let unfinished = uninstall_intent(&base_file).map_err(|_| conflict())?;
+    let archived_uninstall = !removing && unfinished.is_some();
+    if !removing && !archived_uninstall && crate::handoff::loaded() != Some(false) {
         return Err(conflict());
     }
-    let receipt_path = |bytes: &[u8]| {
-        let digest: String = Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        base.join(format!("login-{digest}.path"))
-    };
+    let receipt_path = |bytes: &[u8]| base.join(format!("login-{}.path", digest(bytes)));
     if removing {
         if !private(&job, false) {
             return Err(conflict());
@@ -358,6 +397,9 @@ pub(crate) fn prepare_bound(
         if bytes != xml.as_bytes() {
             return Err(conflict());
         }
+    } else if let Some(intent) = &unfinished {
+        managed = intent.daemon().ok_or_else(conflict)?.to_owned();
+        xml = managed_job(home, &managed);
     } else {
         // Recompute ownership for every preview and approval, including rollback.
         use meshed_core::ownership::{ExistingOwner, existing_owner};
@@ -393,15 +435,54 @@ pub(crate) fn prepare_bound(
             && meshed_core::config::read_regular_bounded(&receipt, 4096)
                 .is_ok_and(|bytes| bytes == managed.as_os_str().as_encoded_bytes())
     };
+    let active_reservation =
+        meshed_core::ownership::managed_start(&base).map_err(|_| conflict())?;
+    let active_attempt = if removing || unfinished.is_some() {
+        activation::owned_attempt(&base_file, &managed).map_err(|_| conflict())?
+    } else {
+        None
+    };
+    let (uninstall_reservation, uninstall_attempt) = match &unfinished {
+        Some(intent) => {
+            if intent.job_sha256 != digest(xml.as_bytes())
+                || intent.daemon() != Some(managed.as_path())
+                || intent
+                    .reservation
+                    .as_ref()
+                    .is_some_and(|pending| pending.job != job || pending.daemon != managed)
+                || active_reservation
+                    .as_ref()
+                    .is_some_and(|active| Some(active) != intent.reservation.as_ref())
+                || active_attempt.as_ref().is_some_and(|active| {
+                    intent
+                        .attempt_sha256
+                        .as_ref()
+                        .is_some_and(|approved| active != approved)
+                })
+                || !matches_receipt()
+                || (archived_uninstall && !matches_job(&archive))
+                || (removing && !missing(&archive))
+            {
+                return Err(conflict());
+            }
+            (
+                intent.reservation.as_ref(),
+                intent.attempt_sha256.as_ref().or(active_attempt.as_ref()),
+            )
+        }
+        None if removing => (active_reservation.as_ref(), active_attempt.as_ref()),
+        None => (None, None),
+    };
     let action = match (removing, missing(&archive)) {
         (false, true) if missing(&receipt) || matches_receipt() => "install",
         (true, true) => "uninstall",
+        (false, false) if archived_uninstall => "uninstall",
         (false, false) if matches_job(&archive) && matches_receipt() => "rollback",
         _ => return Err(conflict()),
     };
     // A draining writer can outlive its socket. Hold exclusion through
     // publication so login cannot inherit an unfinished operation.
-    let _runner = if approval.is_none() || removing {
+    let _runner = if approval.is_none() || action == "uninstall" {
         None
     } else {
         Some(
@@ -413,8 +494,14 @@ pub(crate) fn prepare_bound(
     let mut hash = Sha256::new();
     hash.update(action);
     hash.update(xml.as_bytes());
+    if let Some(reservation) = uninstall_reservation {
+        hash.update(serde_json::to_vec(reservation).map_err(|_| conflict())?);
+    }
+    if let Some(attempt) = uninstall_attempt {
+        hash.update(attempt);
+    }
     // Archiving a verified job needs neither the daemon nor a readable registry.
-    let count = if removing {
+    let count = if action == "uninstall" {
         None
     } else {
         if !private(&registry, false) {
@@ -429,7 +516,7 @@ pub(crate) fn prepare_bound(
             }
             hash.update(&buf[..n]);
         }
-        let registry_bytes = meshed_core::config::read_regular_bounded(&registry, 16 * 1024 * 1024)
+        let registry_bytes = meshed_core::config::read_regular_bounded(&registry, REGISTRY_LIMIT)
             .map_err(|_| storage())?;
         let config: serde_json::Value =
             serde_json::from_slice(&registry_bytes).map_err(|_| storage())?;
@@ -456,6 +543,24 @@ pub(crate) fn prepare_bound(
                 "Review mesh service preview again.",
             ));
         }
+        let profile = crate::skills::Profile::current().map_err(|_| storage())?;
+        let store = profile
+            .storage(true)
+            .map_err(|_| storage())?
+            .ok_or_else(storage)?;
+        let _bindings = crate::skills::lock(&store).map_err(|_| conflict())?;
+        if crate::handoff::pending_at(&base).unwrap_or(true) {
+            return Err(conflict());
+        }
+        if matches!(action, "install" | "rollback") {
+            check_service_bindings(
+                &managed,
+                [
+                    crate::launcher::owned_cli(Some(&store)),
+                    crate::skills::owned_cli(Some(&store)),
+                ],
+            )?;
+        }
         let agents = job.parent().expect("LaunchAgents");
         for parent in [home.join("Library"), agents.to_owned()] {
             if let Err(e) = dir.create(&parent)
@@ -468,32 +573,100 @@ pub(crate) fn prepare_bound(
                 return Err(storage());
             }
         }
-        if action != "install" {
-            let (src, dst) = if action == "uninstall" {
-                (&job, &archive)
-            } else {
-                (&archive, &job)
-            };
-            if !matches_job(src)
+        if action == "uninstall" {
+            if uninstall_intent(&base_file).map_err(|_| conflict())? != unfinished
+                || meshed_core::ownership::managed_start(&base).map_err(|_| conflict())?
+                    != active_reservation
+                || activation::owned_attempt(&base_file, &managed).map_err(|_| conflict())?
+                    != active_attempt
                 || !matches_receipt()
-                || (action == "rollback" && crate::handoff::loaded() != Some(false))
+                || uninstall_reservation
+                    .is_some_and(|pending| pending.daemon != managed || pending.job != job)
             {
                 return Err(conflict());
             }
-            move_exclusive(src, dst).map_err(|_| conflict())?;
+            let retire_activation = uninstall_reservation.is_some() || uninstall_attempt.is_some();
+            if archived_uninstall {
+                if !missing(&job) || !matches_job(&archive) {
+                    return Err(conflict());
+                }
+            } else if !matches_job(&job) || !missing(&archive) {
+                return Err(conflict());
+            }
+            if retire_activation
+                && unfinished
+                    .as_ref()
+                    .is_none_or(|intent| intent.attempt_sha256.as_ref() != uninstall_attempt)
+            {
+                crate::skills::save_json(
+                    &base_file,
+                    UNINSTALL_INTENT,
+                    &UninstallIntent {
+                        job_sha256: digest(xml.as_bytes()),
+                        reservation: uninstall_reservation.cloned(),
+                        daemon: Some(managed.clone()),
+                        attempt_sha256: uninstall_attempt.cloned(),
+                    },
+                )
+                .map_err(|_| conflict())?;
+            }
+            if !archived_uninstall {
+                move_exclusive(&job, &archive).map_err(|_| conflict())?;
+            }
+            if retire_activation {
+                if !matches_job(&archive) || !matches_receipt() {
+                    return Err(conflict());
+                }
+                base_file.sync_all().map_err(|_| storage())?;
+                fs::File::open(agents)
+                    .and_then(|directory| directory.sync_all())
+                    .map_err(|_| storage())?;
+                activation::clear_owned_reservation(&base, &base_file, &job, &managed)
+                    .map_err(|_| conflict())?;
+                activation::clear_owned_attempt(
+                    &base_file,
+                    &managed,
+                    uninstall_attempt.map(String::as_str),
+                )
+                .map_err(|_| conflict())?;
+                crate::skills::unlink_at(&base_file, UNINSTALL_INTENT).map_err(|_| conflict())?;
+            }
             return Ok(Record {
-                kind: if action == "uninstall" {
-                    "service_uninstalled"
-                } else {
-                    "service_restored"
-                },
+                kind: "service_uninstalled",
                 exit: 0,
-                data: json!({"job":job,"archive":archive,"runtime":runtime,"started":false,"starts_at_login":action=="rollback"}),
+                data: json!({"job":job,"archive":archive,"runtime":runtime,"started":false,"starts_at_login":false}),
+                human: format!("Archived the login job at {}.", archive.display()),
+            });
+        }
+        if action == "rollback" {
+            if !matches_job(&archive)
+                || !matches_receipt()
+                || crate::handoff::loaded() != Some(false)
+            {
+                return Err(conflict());
+            }
+            if meshed_core::ownership::managed_start(&base)
+                .map_err(|_| conflict())?
+                .is_some()
+            {
+                return Err(conflict());
+            }
+            move_exclusive(&archive, &job).map_err(|_| conflict())?;
+            return Ok(Record {
+                kind: "service_restored",
+                exit: 0,
+                data: json!({"job":job,"archive":archive,"runtime":runtime,"started":false,"starts_at_login":true}),
                 human: format!(
-                    "Moved login job to {}. No loaded service or history was changed.",
-                    dst.display()
+                    "Restored the login job at {}. The daemon starts at next login.",
+                    job.display()
                 ),
             });
+        }
+        if meshed_core::ownership::managed_start(&base)
+            .map_err(|_| conflict())?
+            .is_some()
+        {
+            return Err(conflict());
         }
         // A crash before publication may leave a private scratch file. A
         // retry uses a fresh name, and a published file always has one link.
@@ -530,12 +703,19 @@ pub(crate) fn prepare_bound(
         return Ok(Record {
             kind: "service_preview",
             exit: 0,
-            data: json!({"runtime":runtime,"managed_daemon":managed,"action":action,"started":false,"requires_no_v1":false,"preview_id":id,"sources":null,"login_job":job,"archive":archive}),
-            human: format!(
-                "Archive {} for {}. Loaded jobs are unaffected.\nmesh service uninstall --preview {id} --approve",
-                job.display(),
-                managed.display()
-            ),
+            data: json!({"runtime":runtime,"managed_daemon":managed,"action":action,"started":false,"requires_no_v1":false,"preview_id":id,"sources":null,"login_job":job,"archive":archive,"resuming":unfinished.is_some()}),
+            human: if archived_uninstall {
+                format!(
+                    "Finish uninstall for the archived job {}.\nmesh service uninstall --preview {id} --approve",
+                    archive.display()
+                )
+            } else {
+                format!(
+                    "Archive {} for {}. Loaded jobs are unaffected.\nmesh service uninstall --preview {id} --approve",
+                    job.display(),
+                    managed.display()
+                )
+            },
         });
     };
     let shell = argv
@@ -561,22 +741,35 @@ pub(crate) fn prepare_bound(
     })
 }
 
+pub(super) fn managed_argv(home: &Path, daemon: &Path) -> Vec<std::path::PathBuf> {
+    meshed_core::ownership::managed_login_argv(&home.join(".local/share/mesh"), daemon)
+}
+
+fn check_service_bindings(
+    daemon: &Path,
+    bindings: [io::Result<Option<std::path::PathBuf>>; 2],
+) -> Result<(), Failure> {
+    let expected = daemon.with_file_name("mesh");
+    for binding in bindings {
+        if !binding.is_ok_and(|cli| cli.is_none_or(|cli| cli == expected)) {
+            return Err(Failure::new(
+                3,
+                "service_binding_conflict",
+                "The owned Mesh launcher or skill bindings could not be verified for this service package.",
+                "Use the installed package's absolute mesh install command to review the managed handoff or finish the pending binding change.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn managed_job(home: &Path, daemon: &Path) -> String {
-    let base = home.join(".local/share/mesh");
-    launch_agent(&[
-        daemon,
-        Path::new("--runtime"),
-        &base.join("runtime"),
-        Path::new("--registry"),
-        &base.join("registry.json"),
-        Path::new("--writer-state"),
-        &base.join("state"),
-        Path::new("--writer-logs"),
-        &base.join("logs"),
-        Path::new("--interval-seconds"),
-        Path::new("300"),
-        Path::new("--no-v1"),
-    ])
+    launch_agent(
+        &managed_argv(home, daemon)
+            .iter()
+            .map(|arg| arg.as_path())
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn launch_agent(argv: &[&Path]) -> String {
@@ -607,7 +800,7 @@ fn launch_agent(argv: &[&Path]) -> String {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn move_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
+pub(super) fn move_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from = CString::new(src.as_os_str().as_bytes())?;
     let to = CString::new(dst.as_os_str().as_bytes())?;
@@ -642,6 +835,48 @@ fn move_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn move_exclusive(_: &Path, _: &Path) -> io::Result<()> {
+pub(super) fn move_exclusive(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skills::{Binding, Profile};
+
+    #[test]
+    fn service_install_and_rollback_require_the_package_in_owned_binding_receipts() {
+        for (installed, selected) in [("0.3.2", "0.3.3"), ("0.3.3", "0.3.2")] {
+            let temp = tempfile::tempdir().unwrap();
+            let profile = Profile::new(temp.path().canonicalize().unwrap()).unwrap();
+            let kit = |version: &str| Binding {
+                cli: profile
+                    .home
+                    .join(version)
+                    .join("Mesh.app/Contents/MacOS/mesh"),
+                sha256: "a".repeat(64),
+                version: version.into(),
+                team: "A1B2C3D4E5".into(),
+                // SAFETY: geteuid has no preconditions.
+                uid: unsafe { libc::geteuid() },
+            };
+            let old = kit(installed);
+            let new = kit(selected);
+            let old_daemon = old.cli.with_file_name("meshed-daemon");
+            let new_daemon = new.cli.with_file_name("meshed-daemon");
+            crate::launcher::fixture_owned(&profile, &old);
+            let store = profile.storage(false).unwrap().unwrap();
+            let receipt_paths = || {
+                [
+                    crate::launcher::owned_binding(Some(&store)).map(|row| row.map(|b| b.cli)),
+                    crate::skills::owned_binding(Some(&store)).map(|row| row.map(|b| b.cli)),
+                ]
+            };
+            assert!(check_service_bindings(&old_daemon, receipt_paths()).is_ok());
+            assert!(check_service_bindings(&new_daemon, receipt_paths()).is_err());
+            crate::skills::fixture_owned(&profile, &new);
+            assert!(check_service_bindings(&old_daemon, receipt_paths()).is_err());
+            assert!(check_service_bindings(&new_daemon, receipt_paths()).is_err());
+        }
+    }
 }
